@@ -1,0 +1,17 @@
+[project]
+name = "g1-deploy"
+version = "0.1.0"
+description = "Deployment + rerun logging for Unitree G1 (Insulate the Wall hackathon)"
+requires-python = ">=3.10,<3.11"
+dependencies = [
+    "unitree-sdk2py",
+    "rerun-sdk",
+    "numpy",
+    "opencv-python",
+]
+
+[tool.uv.sources]
+unitree-sdk2py = { git = "https://github.com/unitreerobotics/unitree_sdk2_python.git" }
+
+[tool.uv]
+package = false
