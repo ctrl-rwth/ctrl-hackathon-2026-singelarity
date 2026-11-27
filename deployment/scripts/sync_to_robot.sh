@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# Rsync this deployment folder to the G1's onboard PC2 (Jetson Orin NX) and install deps there.
-# Default robot address per Unitree docs: 192.168.123.164, user "unitree", password "123".
+# Rsync the WHOLE repo to the G1's onboard PC2 (Jetson Orin NX) and install deployment deps there.
+# Default per Unitree docs: 192.168.123.164, user "unitree", password "123".
 # Usage: scripts/sync_to_robot.sh [user@host]
 set -euo pipefail
 ROBOT="${1:-unitree@192.168.123.164}"
-HERE="$(cd "$(dirname "$0")/.." && pwd)"
-DEST="~/hackathon/deployment"
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+DEST="~/hackathon"
 
 rsync -av --delete \
-  --exclude .venv --exclude logs/'*.rrd' --exclude __pycache__ \
-  "$HERE/" "$ROBOT:$DEST/"
+  --exclude .git --exclude '.venv' --exclude '*.rrd' --exclude __pycache__ --exclude '*.egg-info' \
+  "$REPO/" "$ROBOT:$DEST/"
 
 ssh "$ROBOT" "command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh; \
-  cd $DEST && ~/.local/bin/uv sync"
+  export PATH=\$HOME/.local/bin:\$PATH; cd $DEST/deployment && uv sync"
 
-echo "done. on robot:  ssh $ROBOT 'cd $DEST && uv run scripts/log_rerun.py --iface eth0 --save logs/run.rrd'"
-echo "pull logs back: rsync -av $ROBOT:$DEST/logs/ $HERE/logs/"
+echo
+echo "synced $REPO -> $ROBOT:$DEST"
+echo "run:        ssh $ROBOT 'cd $DEST/deployment && uv run run_policy.py --policy hold --iface eth0'"
+echo "pull logs:  rsync -av $ROBOT:$DEST/deployment/logs/ $REPO/deployment/logs/"

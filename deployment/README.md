@@ -1,71 +1,108 @@
 # deployment
 
-Code that runs against the real Unitree G1 (+ Inspire RH56DFQ hands) and logs everything to [rerun](https://rerun.io).
+Code that runs against the real Unitree G1 (+ Inspire RH56DFQ hands). One wrapper, `G1Robot`, sits between a policy and the robot and logs every observation and action to [rerun](https://rerun.io).
+
+```
+policy.act(obs) -> Action        G1Robot.observe() -> Obs
+        |                                 ^
+        v                                 |
+   G1Robot.act()  ---> backend (sim | dds) ---> robot
+        |                                 |
+        +-------- rerun (.rrd) <----------+
+```
 
 ## Setup (laptop)
 
 ```bash
+git submodule update --init          # pulls unitree_sdk2_python into third_party/
 cd deployment
-uv sync            # python 3.10 venv, unitree_sdk2py (git), rerun-sdk, cyclonedds 0.10.2
+uv sync                              # python 3.10 venv: unitree_sdk2py (editable), rerun-sdk, cyclonedds 0.10.2
 ```
 
 Python is pinned to 3.10 because `cyclonedds==0.10.2` (hard dep of unitree_sdk2py) only ships wheels up to 3.10.
+The SDK is a submodule installed editable because its `setup.py` forgets to ship the CRC `.so` files.
+
+## Run a policy
+
+```bash
+uv run run_policy.py --policy wave --sim --spawn              # no robot, fake backend, opens viewer
+uv run run_policy.py --policy hold --iface <nic>              # robot: observe + log, sends NOTHING
+uv run run_policy.py --policy hold --iface <nic> --send       # robot: actually commands arms + hands
+uv run rerun logs/<file>.rrd                                  # open a recording
+```
+
+Every run writes `logs/<policy>_<backend>_<timestamp>.rrd`. On the real robot nothing is published unless `--send` is given, and `--send` asks for Enter first. The arm_sdk blend weight ramps 0 to 1 over 2 s on start and back to 0 on exit, so the built-in controller always gets the arms back.
+
+## Layout
+
+| path | what |
+|---|---|
+| `g1/types.py` | `Obs` and `Action` dataclasses, the policy contract |
+| `g1/robot.py` | `G1Robot`: `wait_ready()`, `observe()`, `act()`, `close()`. Logs everything. |
+| `g1/backends.py` | `SimBackend` (first-order lag, no robot) and `DdsBackend` (real) |
+| `g1/logger.py` | rerun entity layout |
+| `g1/joints.py` | 29-DoF joint names, arm_sdk joint order, hand motor order |
+| `policies/` | `noop`, `hold`, `wave`. Add yours to `REGISTRY` in `policies/__init__.py` |
+| `run_policy.py` | the loop |
+| `scripts/sync_to_robot.sh` | rsync whole repo to PC2 + `uv sync` there |
+| `third_party/unitree_sdk2_python` | submodule |
+
+## Policy contract
+
+```python
+class MyPolicy:
+    name = "mine"
+    def reset(self, obs: Obs): ...
+    def act(self, obs: Obs) -> Action | None: ...
+```
+
+`Obs` (all numpy): `t`, `q/dq/tau` (29), `quat_xyzw`, `gyro`, `accel`, `rpy`, `hand_q` (12, nan until hand service talks), `motor_temp`. `obs.arm_q` gives the 17 arm_sdk joints in action order.
+
+`Action`: `arm_q` (17 target rad, order = `ARM_SDK_JOINTS`: L arm 7, R arm 7, waist yaw/roll/pitch), `arm_kp`/`arm_kd` (default 60/1.5, from Unitree's example), `arm_tau_ff`, `hand_q` (12 in [0,1], 0 closed 1 open, RIGHT 0-5 then LEFT 6-11, each pinky ring middle index thumb_bend thumb_rot), `weight` (arm_sdk blend), `info` (dict, logged as text). `None` fields are not sent. Return `None` from `act()` to send nothing.
+
+## What goes over DDS (real backend)
+
+| direction | topic | type | note |
+|---|---|---|---|
+| in | `rt/lowstate` | `unitree_hg.LowState_` | ~500 Hz, 29 motors + IMU |
+| in | `rt/inspire/state` | `unitree_go.MotorStates_` | 12 finger motors. Needs `inspire_g1` service on PC2 |
+| out | `rt/arm_sdk` | `unitree_hg.LowCmd_` | arms + waist targets, motor 29 `.q` = weight. Legs stay with built-in controller |
+| out | `rt/inspire/cmd` | `unitree_go.MotorCmds_` | 12 finger targets |
+
+Never publishes `rt/lowcmd` (that would kill balance).
+
+Hand data only flows if the `inspire_g1` binary from [dfx_inspire_service](https://github.com/unitreerobotics/dfx_inspire_service) runs on PC2. It bridges the two USB serial ports (`/dev/ttyUSB1`, `/dev/ttyUSB2`, 115200) to DDS. Written for RH56DFX; DFQ is the same RH56 family and register map, expected to work. If `hand_data=n` stays in the console, the service is not running.
+
+## Rerun entity paths
+
+| path | content |
+|---|---|
+| `obs/joints/{q,dq,tau}/<limb>` | per limb group |
+| `obs/imu/{rpy,gyro,accel,pose}` | |
+| `obs/hand/{right,left}` | |
+| `act/arm_q`, `act/arm_err` | commanded target and target minus current |
+| `act/hand/{right,left}` | |
+| `act/weight`, `act/sent` | ramped blend weight, whether it was published |
+| `act/info`, `log`, `meta` | text |
+
+Two timelines: `t` (seconds since connect) and `wall` (unix time).
 
 ## Network
 
-- Ethernet to the G1. Set your NIC to a static IP in `192.168.123.0/24`, e.g. `192.168.123.99`.
-- Robot PC2 (Jetson): `192.168.123.164`, user `unitree`, pw `123`.
-- Find your NIC name: `ip -br a`.
-- Sanity check: `ping 192.168.123.164`.
-
-## Log robot state to rerun
-
-```bash
-# live viewer + recording
-uv run scripts/log_rerun.py --iface <nic> --spawn --save logs/run.rrd
-
-# no robot available: fake data, same pipeline
-uv run scripts/log_rerun.py --sim --spawn
-
-# open a recording later
-uv run rerun logs/run.rrd
-```
-
-What gets logged (entity paths in rerun):
-
-| path | content | source topic |
-|---|---|---|
-| `g1/joints/{q,dq,tau_est}/<limb>` | 29 joints, grouped left_leg/right_leg/waist/left_arm/right_arm | `rt/lowstate` (unitree_hg `LowState_`) |
-| `g1/imu/{rpy,gyro,accel}` | IMU | `rt/lowstate` |
-| `g1/imu/pose` | orientation as 3D frame | `rt/lowstate` |
-| `g1/motor_temp_max` | hottest motor | `rt/lowstate` |
-| `g1/hand/{left,right}/q` | 6 finger motors per hand | `rt/inspire/state` (unitree_go `MotorStates_`), or `rt/dex3/*/state` if Dex3 |
-
-Joint index map: `scripts/g1_joints.py`.
-
-Hand data only flows if the `inspire_g1` service from [dfx_inspire_service](https://github.com/unitreerobotics/dfx_inspire_service) runs on PC2 (it bridges the hands' serial ports to DDS). Motor order on `rt/inspire/state`: ids 0-5 RIGHT hand, 6-11 LEFT hand, each pinky, ring, middle, index, thumb_bend, thumb_rotation. Values 0..1 (0 closed, 1 open). If `hand msgs: 0` in the console, that service is not running.
-
-Camera not logged yet (G1 head RealSense is on PC2, not on DDS by default).
-
-## Remote viewer (robot headless, viewer on laptop)
-
-```bash
-# laptop
-uv run rerun --serve-web          # or: rerun --port 9876
-# robot
-uv run scripts/log_rerun.py --iface eth0 --connect <laptop-ip>:9876
-```
+- Ethernet to the G1. Static IP on your NIC in `192.168.123.0/24`, e.g. `192.168.123.99`. Find NIC: `ip -br a`.
+- Robot PC2 (Jetson): `192.168.123.164`, user `unitree`, pw `123`. `ping` it first.
+- Remote viewer: on laptop `uv run rerun --port 9876`, on robot add `--connect <laptop-ip>:9876`.
 
 ## Deploy to the robot
 
 ```bash
-scripts/sync_to_robot.sh                       # rsync + uv sync on PC2
+scripts/sync_to_robot.sh                       # rsync whole repo + uv sync on PC2
 ssh unitree@192.168.123.164
-cd ~/hackathon/deployment && uv run scripts/log_rerun.py --iface eth0 --save logs/run.rrd
+cd ~/hackathon/deployment && uv run run_policy.py --policy hold --iface eth0
 ```
 
 Pull recordings back: `rsync -av unitree@192.168.123.164:~/hackathon/deployment/logs/ logs/`.
 
-## Safety
+## Camera
 
-Logging only subscribes, it never publishes to `rt/lowcmd`. Any future control script must release the high-level motion service first (`MotionSwitcherClient.ReleaseMode()`), see `unitree_sdk2_python/example/g1/low_level/g1_low_level_example.py`.
+Not logged yet. Head RealSense is on PC2, not on DDS. Next step: grab on PC2 with pyrealsense2 and log `rr.Image` from the same loop.

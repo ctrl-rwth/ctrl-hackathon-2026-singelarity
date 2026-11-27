@@ -1,0 +1,71 @@
+"""G1Robot: the one object a policy runner talks to. Every observe()/act() is logged."""
+import time
+
+import numpy as np
+
+from .backends import Backend, DdsBackend, SimBackend
+from .logger import RerunLogger
+from .types import Action, Obs
+
+
+class G1Robot:
+    def __init__(self, backend: str = "sim", iface: str | None = None, send: bool = False,
+                 hz: float = 50.0, weight_ramp_s: float = 2.0,
+                 save: str | None = None, spawn: bool = False, connect: str | None = None, app_id: str = "g1"):
+        self.hz = hz
+        self.dt = 1.0 / hz
+        self.weight_ramp_s = weight_ramp_s
+        self.send = send if backend == "dds" else True
+        self.log = RerunLogger(app_id=app_id, save=save, spawn=spawn, connect=connect)
+        self.backend: Backend = SimBackend(hz=hz) if backend == "sim" else DdsBackend(iface, send)
+        self.log.meta(backend=backend, iface=iface, send=self.send, hz=hz, started=time.strftime("%Y-%m-%d %H:%M:%S"))
+        self._t_first_act = None
+        self._last_obs: Obs | None = None
+        self.step = 0
+
+    # -- loop API -----------------------------------------------------------
+    def wait_ready(self, timeout: float = 10.0) -> Obs:
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            o = self.backend.read()
+            if o is not None:
+                self.log.text("robot ready")
+                return o
+            time.sleep(0.1)
+        raise TimeoutError("no state from robot. Check --iface, 192.168.123.x subnet, robot powered.")
+
+    def observe(self) -> Obs:
+        o = self.backend.read()
+        if o is None:
+            o = self._last_obs
+        self._last_obs = o
+        self.log.obs(o)
+        return o
+
+    def act(self, a: Action | None) -> float:
+        """Apply action. Returns the arm_sdk weight actually applied (ramped in from 0)."""
+        o = self._last_obs
+        if a is None:
+            a = Action.noop()
+        if self._t_first_act is None:
+            self._t_first_act = o.t
+        ramp = min(1.0, (o.t - self._t_first_act) / self.weight_ramp_s) if self.weight_ramp_s > 0 else 1.0
+        w = float(np.clip(a.weight, 0, 1)) * ramp
+        if a.arm_q is not None:
+            self.backend.send_arm(a.arm_q, a.arm_kp, a.arm_kd, a.arm_tau_ff, w)
+        if a.hand_q is not None:
+            self.backend.send_hand(a.hand_q)
+        self.log.act(a, o, sent=self.send, weight_applied=w)
+        self.step += 1
+        return w
+
+    def sleep_to_rate(self, t_loop_start: float):
+        rem = self.dt - (time.time() - t_loop_start)
+        if rem > 0:
+            time.sleep(rem)
+
+    def close(self):
+        self.log.text("closing, releasing arm_sdk")
+        self.backend.close()
+        if self.log.save_path:
+            print(f"saved {self.log.save_path}  ->  uv run rerun {self.log.save_path}")

@@ -1,0 +1,3 @@
+[submodule "deployment/third_party/unitree_sdk2_python"]
+	path = deployment/third_party/unitree_sdk2_python
+	url = https://github.com/unitreerobotics/unitree_sdk2_python.git

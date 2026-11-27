@@ -1,0 +1,76 @@
+"""Everything observed and commanded goes through here into rerun."""
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import rerun as rr
+
+from .joints import ARM_SDK_NAMES, GROUPS, HAND_NAMES, JOINT_NAMES
+from .types import Action, Obs
+
+
+class RerunLogger:
+    def __init__(self, app_id: str = "g1", save: str | None = None, spawn: bool = False, connect: str | None = None):
+        rr.init(app_id, spawn=spawn)
+        if connect:
+            rr.connect_grpc(connect)
+        self.save_path = save
+        if save:
+            Path(save).parent.mkdir(parents=True, exist_ok=True)
+            rr.save(save)
+        self._static()
+
+    def _static(self):
+        for group, idxs in GROUPS.items():
+            names = [JOINT_NAMES[i] for i in idxs]
+            for f in ("q", "dq", "tau"):
+                rr.log(f"obs/joints/{f}/{group}", rr.SeriesLines(names=names), static=True)
+        rr.log("obs/imu/rpy", rr.SeriesLines(names=["roll", "pitch", "yaw"]), static=True)
+        rr.log("obs/imu/gyro", rr.SeriesLines(names=["x", "y", "z"]), static=True)
+        rr.log("obs/imu/accel", rr.SeriesLines(names=["x", "y", "z"]), static=True)
+        rr.log("obs/imu/pose", rr.TransformAxes3D(0.3), static=True)
+        rr.log("obs/hand/right", rr.SeriesLines(names=HAND_NAMES[:6]), static=True)
+        rr.log("obs/hand/left", rr.SeriesLines(names=HAND_NAMES[6:]), static=True)
+        rr.log("act/arm_q", rr.SeriesLines(names=ARM_SDK_NAMES), static=True)
+        rr.log("act/arm_err", rr.SeriesLines(names=ARM_SDK_NAMES), static=True)
+        rr.log("act/hand/right", rr.SeriesLines(names=HAND_NAMES[:6]), static=True)
+        rr.log("act/hand/left", rr.SeriesLines(names=HAND_NAMES[6:]), static=True)
+
+    def meta(self, **kv):
+        """One-off run metadata (policy name, backend, send flag...)."""
+        rr.log("meta", rr.TextDocument(json.dumps(kv, indent=2, default=str)), static=True)
+
+    def obs(self, o: Obs):
+        rr.set_time("t", duration=o.t)
+        rr.set_time("wall", timestamp=time.time())
+        for group, idxs in GROUPS.items():
+            idxs = list(idxs)
+            rr.log(f"obs/joints/q/{group}", rr.Scalars(o.q[idxs]))
+            rr.log(f"obs/joints/dq/{group}", rr.Scalars(o.dq[idxs]))
+            rr.log(f"obs/joints/tau/{group}", rr.Scalars(o.tau[idxs]))
+        rr.log("obs/imu/rpy", rr.Scalars(o.rpy))
+        rr.log("obs/imu/gyro", rr.Scalars(o.gyro))
+        rr.log("obs/imu/accel", rr.Scalars(o.accel))
+        rr.log("obs/imu/pose", rr.Transform3D(rotation=rr.Quaternion(xyzw=o.quat_xyzw)))
+        if not np.isnan(o.hand_q).all():
+            rr.log("obs/hand/right", rr.Scalars(o.hand_q[:6]))
+            rr.log("obs/hand/left", rr.Scalars(o.hand_q[6:]))
+        rr.log("obs/motor_temp_max", rr.Scalars([float(o.motor_temp.max())]))
+
+    def act(self, a: Action, o: Obs, sent: bool, weight_applied: float):
+        rr.set_time("t", duration=o.t)
+        rr.set_time("wall", timestamp=time.time())
+        if a.arm_q is not None:
+            rr.log("act/arm_q", rr.Scalars(a.arm_q))
+            rr.log("act/arm_err", rr.Scalars(a.arm_q - o.arm_q))
+        if a.hand_q is not None:
+            rr.log("act/hand/right", rr.Scalars(a.hand_q[:6]))
+            rr.log("act/hand/left", rr.Scalars(a.hand_q[6:]))
+        rr.log("act/weight", rr.Scalars([weight_applied]))
+        rr.log("act/sent", rr.Scalars([1.0 if sent else 0.0]))
+        if a.info:
+            rr.log("act/info", rr.TextLog(json.dumps(a.info, default=str)))
+
+    def text(self, msg: str, level: str = "INFO"):
+        rr.log("log", rr.TextLog(msg, level=level))
