@@ -20,7 +20,7 @@ def vec(values):
     return " ".join(str(float(x)) for x in values)
 
 
-def load_model(rim_height=.798, *, rigid=False):
+def scene_xml(rim_height=.798, *, rigid=False, split_stands=False):
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     root = ET.Element("mujoco", model="measured_insulation_trays")
     ET.SubElement(root, "compiler", angle="radian")
@@ -38,15 +38,20 @@ def load_model(rim_height=.798, *, rigid=False):
     ET.SubElement(world, "light", pos="0 -1 3", dir="0 0 -1", directional="true", diffuse=".3 .3 .3")
     ET.SubElement(world, "geom", name="floor", type="plane", size="3 3 .1", rgba=".15 .18 .20 1")
     table_top = rim_height - dims["outer_depth"]
-    ET.SubElement(world, "geom", name="stand", type="box", pos=vec((0, 0, table_top - .025)),
-                  size=".71 .7 .025", rgba=".17 .21 .25 1")
-    for x in (-.58, .58):
-        for y in (-.56, .56):
-            ET.SubElement(world, "geom", type="box", pos=vec((x, y, (table_top - .05) / 2)),
-                          size=vec((.025, .025, (table_top - .05) / 2)), rgba=".15 .18 .2 1")
+    stations = (-.53, .53) if split_stands else (-.33375, .33375)
+    for index, station in enumerate(stations if split_stands else (0,)):
+        half_width = dims["outer_width"] / 2 if split_stands else .7
+        ET.SubElement(world, "geom", name=f"stand_{index}" if split_stands else "stand",
+                      type="box", pos=vec((0, station, table_top - .025)),
+                      size=vec((.67 if split_stands else .71, half_width, .025)), rgba=".17 .21 .25 1")
+        leg_y = half_width - (.04 if split_stands else .14)
+        for x in (-.58, .58):
+            for dy in (-leg_y, leg_y):
+                ET.SubElement(world, "geom", type="box", pos=vec((x, station + dy, (table_top - .05) / 2)),
+                              size=vec((.025, .025, (table_top - .05) / 2)), rgba=".15 .18 .2 1")
     equality = ET.SubElement(root, "equality")
     centers = []
-    for i, y in enumerate((-.33375, .33375)):
+    for i, y in enumerate(stations):
         name = f"panel_{i + 1}"
         center = (0, y, rim_height - dims["outer_depth"] / 2)
         centers.append(center)
@@ -83,6 +88,11 @@ def load_model(rim_height=.798, *, rigid=False):
     ET.SubElement(world, "body", name="slab_handle", pos=vec(slab_center), mocap="true")
     ET.SubElement(equality, "weld", name="slab_hold", body1="slab_handle", body2="slab",
                   relpose="0 0 0 1 0 0 0", active="false", solref=".01 1")
+    return root
+
+
+def load_model(rim_height=.798, *, rigid=False):
+    root = scene_xml(rim_height, rigid=rigid)
     return mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
 
 

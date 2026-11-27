@@ -1,7 +1,33 @@
 # Singelarity: Insulate the Wall
 
 Explore two measured wall trays and a separate insulation slab in MuJoCo.
-The earlier G1 arm-reach experiment is also available below.
+The G1 can lift the flexible slab with both hands and set it into the empty tray.
+
+## G1 two-hand transfer
+
+From the team repo on macOS, run the demo with the Python environment described below.
+
+```bash
+.venv/bin/mjpython g1_transfer.py
+.venv/bin/python g1_transfer.py --headless
+```
+
+The viewer plays the transfer once. Press **R** to replay. Both commands use the organizers'
+`insulate-the-wall/inspire-hand-dfq` model. Pass `--model-dir /path/to/inspire-hand-dfq`
+if the organizers' checkout is elsewhere.
+
+For this trial the two level trays sit on separate stands, with their centers 1.06 m
+apart and both rims 79.8 cm above the floor. The G1 stands between them with its pelvis
+fixed. It reaches from above, closes both hands and activates one temporary grip
+constraint per hand after both hands contact the insulation. The arms lift the flexible
+slab, the waist turns 180 degrees, and the wrists level and center the slab using its
+simulated pose. The robot releases both constraints, opens its hands and withdraws.
+
+The headless check requires clearance throughout the turn, contact with the destination
+backing after release, and all slab sections seated inside the cavity. The assisted
+grip represents the fingers catching the fibers. Finger retention, slip and standing
+balance still need physical validation. The robot uses simulation-specific servo gains
+and gravity compensation, with collisions against the scene and self-collision disabled.
 
 ## Measured tray scene
 
@@ -152,7 +178,6 @@ for the palm position. Position motors follow a smooth joint trajectory to that
 pose, with gravity compensation. The pelvis stays fixed, as in the supplied model.
 The target is a visual marker without collisions.
 
-This experiment controls palm position only. Hand orientation, collision-free path
-planning, grasping, balance, and insulation deformation are future work. Some
+The single-arm target experiment controls palm position only. Some
 targets are unreachable, and paths can intersect the robot. The estimated gains
 and gravity compensation are for this simulation; this is not a hardware controller.
