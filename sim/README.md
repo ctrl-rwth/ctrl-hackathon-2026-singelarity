@@ -317,3 +317,25 @@ the one-second hands-off seating check. Holding the initial pose for the same
 26 simulated seconds left the edge 115 mm above the rim. This is one trial
 with the one-piece deformable batt. A timed-out query at decision 24 was
 retried after reproducing the first 23 camera frames and arm readings.
+
+### Where the hands carried load
+
+In the 50-decision replay, **neither palm carried any slab load**. The left
+and right thumbs reached 30.7 and 41.4 N respectively and accounted for about
+98% of the hand-to-slab normal impulse. Terra commanded only the arms. The
+thumb references stayed at zero while contact deflected the simulated thumb
+joints. The distal left thumb flexed up to 31.5°.
+
+Replaying the same arm targets with the organizers' original position-servo
+gains on the same fixture left the slab 109.9 mm above the rim. The right
+thumb peaked at 54.3 N. Both sets of gains are simulation estimates. The
+fixture also fixes the pelvis and applies bias compensation to the robot
+joint degrees of freedom. The bottle indentation measurement constrains one
+local compression case, while thumb contact and large edge loads still need
+calibration.
+
+Terra run reports now include peak normal load and integrated normal load
+for each hand's palm link, thumb links and remaining fingers at 100 Hz.
+These sum contact-normal magnitudes on the slab. A wrist sensor would measure
+a resultant wrench. Evaluate the contact distribution alongside seating when
+selecting a motion for a broad palm press.

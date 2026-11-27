@@ -17,6 +17,7 @@ LEG = 65
 WITHDRAWN = SETTLE + 6 * LEG
 END = WITHDRAWN + 100
 PANEL = "panel_2"
+HAND_PARTS = ("palm", "thumb", "other_fingers")
 
 
 def build(directory, friction=SLAB_TRAY_FRICTION, hands=2):
@@ -39,6 +40,17 @@ class RaisedEdge(G1Scene):
         self.rail = model.geom(f"{PANEL}_end_rail_-1")
         self.backing = model.geom(f"{PANEL}_backing").id
         self.robot_geoms = set(np.flatnonzero(model.geom_bodyid >= model.body("pelvis").id))
+        self.hand_contact_parts = {}
+        for side, hand in enumerate(self.hand_geoms):
+            for geom in hand:
+                body = model.body(model.geom_bodyid[geom]).name
+                if body.endswith("_hand_base_link"):
+                    part = "palm"
+                elif "_thumb_" in body:
+                    part = "thumb"
+                else:
+                    part = "other_fingers"
+                self.hand_contact_parts[geom] = (side, HAND_PARTS.index(part))
         shift = aim_shift_mm / 1000
         self.poses = self.arm_path(shift)
         self.retries = []
@@ -123,9 +135,10 @@ class RaisedEdge(G1Scene):
         lip = self.rail.pos + self.rail.size
         return 1000 * np.array([max(0, lip[0] - corners[:, 0].min()), max(0, corners[:, 2].max() - lip[2])])
 
-    def slab_contacts(self):
+    def slab_contact_loads(self):
+        """Sum contact-normal magnitudes in N by hand and anatomical link group."""
         other = set()
-        normal_force = np.zeros(2)
+        normal_force = np.zeros((2, len(HAND_PARTS)))
         wrench = np.empty(6)
         for i, contact in enumerate(self.data.contact):
             a, b = contact.geom
@@ -136,11 +149,14 @@ class RaisedEdge(G1Scene):
             else:
                 continue
             other.add(partner)
-            for side, hand in enumerate(self.hand_geoms):
-                if partner in hand:
-                    mujoco.mj_contactForce(self.model, self.data, i, wrench)
-                    normal_force[side] += wrench[0]
+            if partner in self.hand_contact_parts:
+                mujoco.mj_contactForce(self.model, self.data, i, wrench)
+                normal_force[self.hand_contact_parts[partner]] += wrench[0]
         return other, normal_force
+
+    def slab_contacts(self):
+        other, loads = self.slab_contact_loads()
+        return other, loads.sum(axis=1)
 
     def advance_physics(self):
         d = self.data

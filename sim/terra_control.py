@@ -12,7 +12,7 @@ import mujoco
 import numpy as np
 from PIL import Image
 
-from .raised_edge import PANEL, SETTLE, RaisedEdge, build, model_directory
+from .raised_edge import HAND_PARTS, PANEL, SETTLE, RaisedEdge, build, model_directory
 from .reach_demo import ARM
 
 
@@ -124,14 +124,19 @@ def run(args, output):
     initial = sim.edge_mm().tolist()
     bimanual_ticks = 0
     clear_seated_ticks = 0
+    peak_load = np.zeros((2, len(HAND_PARTS)))
+    impulse = np.zeros_like(peak_load)
 
     def advance():
         nonlocal bimanual_ticks, clear_seated_ticks
+        before = sim.data.time
         sim.advance_physics()
         if sim.data.warning.number.any() or not np.isfinite(sim.data.qpos).all():
             raise RuntimeError("Invalid physics state")
-        contacts, forces = sim.slab_contacts()
-        bimanual_ticks += int(np.all(forces >= 1))
+        contacts, loads = sim.slab_contact_loads()
+        np.maximum(peak_load, loads, out=peak_load)
+        impulse[:] += loads * (sim.data.time - before)
+        bimanual_ticks += int(np.all(loads.sum(axis=1) >= 1))
         seated, _ = sim.check_seating(PANEL)
         clear_seated_ticks = clear_seated_ticks + 1 if seated and not contacts & sim.robot_geoms else 0
 
@@ -168,6 +173,13 @@ def run(args, output):
                   steps=args.steps, offset_mm=args.offset_mm, initial_overhang_height_mm=initial,
                   final_overhang_height_mm=sim.edge_mm().tolist(), bimanual_loaded_s=bimanual_ticks * .01,
                   seated_hands_off_1s=bool(clear_seated_ticks >= 100))
+    report["hand_slab_contact"] = {
+        side: {
+            part: {"peak_normal_N": peak_load[i, j], "normal_impulse_Ns": impulse[i, j]}
+            for j, part in enumerate(HAND_PARTS)
+        }
+        for i, side in enumerate(SIDES)
+    }
     (output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report), flush=True)
 
