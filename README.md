@@ -65,10 +65,11 @@ approximation. Slab deformation, physical finger gripping, and an automatic
 robot placement controller are not implemented in this scene. Density and
 friction are estimates, not measured material properties.
 
-To rebuild assets from the original reference photographs:
+The [capture set](assets/captures/README.md) includes the original scene photos and
+selected frames from both videos. Rebuild the measured assets from this checkout:
 
 ```bash
-.venv/bin/python tools/build_panel_assets.py --photos-dir /path/to/reference-photos
+.venv/bin/python tools/build_panel_assets.py --photos-dir assets/captures/photos
 ```
 
 ## G1 arm reach
