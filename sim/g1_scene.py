@@ -8,8 +8,8 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
-from flexible_slab import SEGMENTS
-from reach_demo import ARM
+from .flexible_slab import SEGMENTS
+from .reach_demo import ARM
 
 
 SIDES = (("L", "left", 3), ("R", "right", 9))

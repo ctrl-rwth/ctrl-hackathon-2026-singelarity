@@ -6,10 +6,10 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
-from g1_pickup import HOLD_START, Pickup, blend, build as build_pickup
-from g1_scene import BOTTOM_CORNERS, G1Scene, RIM, SIDES, TURN, add_robot, run_demo
-from panel_scene import scene_xml
-from reach_demo import model_directory
+from .g1_pickup import HOLD_START, Pickup, blend, build as build_pickup
+from .g1_scene import BOTTOM_CORNERS, G1Scene, RIM, SIDES, TURN, add_robot, run_demo
+from .panel_scene import scene_xml
+from .reach_demo import model_directory
 
 FINISH = 17.0
 GRIP_HEIGHT = RIM + 0.005

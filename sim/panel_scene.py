@@ -10,10 +10,10 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
-from flexible_slab import add_flexible_slab
+from .flexible_slab import add_flexible_slab
 
 
-ASSETS = Path(__file__).resolve().parent / "assets/panels"
+ASSETS = Path(__file__).resolve().parents[1] / "assets/panels"
 
 
 def vec(values):

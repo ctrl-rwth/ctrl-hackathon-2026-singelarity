@@ -6,9 +6,9 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
-from g1_scene import G1Scene, RIM, TURN, add_robot, run_demo
-from panel_scene import scene_xml, vec
-from reach_demo import model_directory
+from .g1_scene import G1Scene, RIM, TURN, add_robot, run_demo
+from .panel_scene import scene_xml, vec
+from .reach_demo import model_directory
 
 
 REST_TOP = 0.900

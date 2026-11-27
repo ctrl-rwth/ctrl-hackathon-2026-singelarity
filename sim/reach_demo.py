@@ -23,7 +23,7 @@ def model_directory(value):
     if value:
         candidates = [Path(value).expanduser().resolve()]
     else:
-        repo = Path(__file__).resolve().parent
+        repo = Path(__file__).resolve().parents[1]
         candidates = [
             parent / "ctrl-hackathon-2026/insulate-the-wall/inspire-hand-dfq"
             for parent in (repo.parent, repo.parent.parent)
