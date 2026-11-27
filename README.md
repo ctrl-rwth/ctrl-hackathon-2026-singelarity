@@ -4,7 +4,9 @@ We are building a Unitree G1 policy for fitting deformable insulation into a tim
 
 | Directory | What lives here |
 | --- | --- |
-| [sim/](sim/) | MuJoCo scenes, slab calibration and headless evaluations |
+| [sim/](sim/) | MuJoCo scenes, slab calibration, training and headless evaluations |
+| [policies/](policies/) | Learned policies and standalone inference |
+| [robot/](robot/) | Hardware deployment and calibration handoff |
 | [assets/](assets/) | Measured dimensions, captures, reconstructed meshes and demo previews |
 | [tools/](tools/) | Capture and mesh reconstruction tools |
 | [notes/](notes/) | Project and hardware reference notes |
