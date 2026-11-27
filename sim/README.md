@@ -261,3 +261,50 @@ The target is a visual marker without collisions.
 The single-arm target experiment controls palm position only. Some
 targets are unreachable, and paths can intersect the robot. The estimated gains
 and gravity compensation are for this simulation; this is not a hardware controller.
+
+## Terra direct joint control
+
+Run a closed-loop vision experiment on the raised-edge fixture. At each decision
+the local Codex CLI sends one 640 × 480 RGB image and arm telemetry to
+`gpt-6.1-terra` using the current ChatGPT login. The image comes from a fixed
+external camera looking across the near rim. On hardware this would require a
+camera in a comparable position. The telemetry contains encoder positions and
+velocities, previous joint targets, joint limits, and palm positions and
+Jacobians computed from robot kinematics in the pelvis frame.
+
+From the worktree root, with [the simulation dependencies installed](#measured-tray-scene)
+and the organizers' robot model available, run a matched pair:
+
+```bash
+codex login status
+python -m sim.terra_control --controller hold --steps 6
+python -m sim.terra_control --controller terra --steps 6
+```
+
+Use the Python interpreter from the simulation environment. If the CLI needs
+authentication, run `codex login` and select ChatGPT. The local CLI handles
+the credentials. Model access depends on the signed-in account. This follows
+the subscription-based CLI approach in [PostTrainBench](https://github.com/aisa-group/posttrainbench#subscription-based-agents-non-api).
+
+The fixture starts in the existing two-hand hover with a slab edge caught on
+the near rail. Terra chooses seven position increments per arm in radians.
+Each increment is limited to ±0.18 rad and the resulting target is clipped to
+the joint and actuator ranges. The position servos interpolate for 0.36 s and
+hold for 0.14 s per decision. Fingers, torso reference and base stay fixed.
+The sim pauses during inference. Invalid replies or a model timeout end the
+trial before that command reaches the servos.
+
+Each run prints its own directory under `.build/terra/`. It contains the
+camera frames, observations, requested increments, applied targets, inference
+times, and the final evaluation. The evaluator measures overhang, height above
+the rim, simultaneous loading of both hands, and whether the entire slab stays
+seated without robot contact for the final simulated second. The model receives
+only the color frame and robot telemetry. Use `--offset-mm` to repeat at other
+starts with the same setting for both controllers.
+
+In the first live six-decision trial at a 25 mm release offset, Terra reduced
+overhang from 22.4 to 0.4 mm and both hands carried load together for 2.17
+simulated seconds. The edge finished 109.9 mm above the rim and failed the
+hands-off seating check. Holding the initial pose finished at 21.4 mm overhang
+and 116.7 mm above the rim. Each subscription query took 4.65–5.15 wall-clock
+seconds. These figures describe one matched start.
