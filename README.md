@@ -19,4 +19,6 @@ uv pip install -r sim/requirements.txt
 .venv/bin/mjpython -m sim.raised_edge --watch recover
 ```
 
+To replay or train the learned bimanual controller in mjlab, follow the [two-hand policy guide](policies/README.md#two-hand-raised-edge-policy).
+
 The [simulation guide](sim/README.md) covers model setup, the headless checks and the other demos.

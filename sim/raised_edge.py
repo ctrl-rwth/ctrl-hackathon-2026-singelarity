@@ -174,7 +174,7 @@ class RaisedEdge(G1Scene):
             if seated and not contacts & self.robot_geoms:
                 self.seated_ticks += 1
         if self.tick == self.release_tick + 100:
-            self.heights.append(round(self.edge_mm()[1], 1))
+            self.heights.append(round(float(self.edge_mm()[1]), 1))
             if self.seated_ticks == 100 or self.retry_index == len(self.retries):
                 self.done = True
             else:
