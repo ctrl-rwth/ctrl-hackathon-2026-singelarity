@@ -59,7 +59,8 @@ so those scans were not used as complete tray meshes.
 
 Separate box collision shapes represent the backing and four rails, preserving
 the cavity opening. Visual meshes are excluded from collision calculations.
-The insulation visual dimensions equal the cavity dimensions; its rigid collision
+The team confirmed that the insulation slab measures 121 × 51.75 × 11.6 cm, matching
+the cavity length, width and depth. Its rigid collision
 proxy has 2 mm clearance per side to avoid a zero-clearance rigid fit. This is an explicit
 approximation. Slab deformation, physical finger gripping, and an automatic
 robot placement controller are not implemented in this scene. Density and

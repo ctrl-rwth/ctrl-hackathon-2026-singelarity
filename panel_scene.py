@@ -135,7 +135,7 @@ def main():
     scene = Scene(load_model(args.rim_height))
     print("1/2: select tray | 3: select slab | WASD/QE: move | Arrows: tilt | Z/X: yaw",
           "\nH: hold/release | R: reset | Space: pause. Lift an object before tilting it.", flush=True)
-    print("Tray dimensions measured; stand shape, masses, friction, and slab size are approximations.", flush=True)
+    print("Tray and slab dimensions confirmed. Stand shape, masses and friction are estimates.", flush=True)
     if args.headless:
         for _ in range(2500):
             scene.step()

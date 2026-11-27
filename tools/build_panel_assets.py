@@ -54,7 +54,7 @@ def slab_mesh():
     xs = np.linspace(-INNER_LENGTH / 2, INNER_LENGTH / 2, nx)
     ys = np.linspace(-INNER_WIDTH / 2, INNER_WIDTH / 2, ny)
     vertices, uv, faces = [], [], []
-    # Small deterministic undulations are appearance only; dimensions are nominal.
+    # Small deterministic undulations provide surface detail.
     for j, y in enumerate(ys):
         for i, x in enumerate(xs):
             ripple = .0014 * np.sin(55*x + 17*y) * np.sin(29*y - 8*x)
@@ -124,7 +124,7 @@ def build(photos, output):
         "measured_rim_height": .798,
         "height_note": "Measured starting rim height is 79.8 cm; panel position and tilt remain adjustable.",
         "geometry_method": "Measured rigid tray; photo-derived surface textures.",
-        "insulation_note": "Nominal size equals cavity dimensions. Uncompressed slab dimensions and physical properties are unmeasured. Surface ripples are illustrative.",
+        "insulation_note": "The team confirmed that the slab length, width and thickness match the cavity dimensions. Mass and deformation properties remain unmeasured. Surface ripples are illustrative.",
         "components": [{"name": n, "material": m, "center": c, "size": s} for n, m, c, s in components],
         "texture_sources": ["IMG_3457.jpg", "IMG_3462.jpg"],
     }
