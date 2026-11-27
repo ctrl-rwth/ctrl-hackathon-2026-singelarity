@@ -3,7 +3,31 @@
 Explore two measured wall trays and a separate insulation slab in MuJoCo.
 The G1 can lift the flexible slab with both hands and set it into the empty tray.
 
-## G1 two-hand transfer
+## Contact-only pickup
+
+Run this trial on the Mac to see the fingers from the side. Press **R** to replay.
+The headless command runs the same physics and checks the grip.
+
+![Side view of the G1 closing both hands and lifting the insulation](assets/previews/g1-contact-pickup.gif)
+
+```bash
+.venv/bin/mjpython g1_pickup.py
+.venv/bin/python g1_pickup.py --headless
+```
+
+Two timber rests present the stock slab 10.2 cm above the source tray rim,
+leaving room for the G1 to slide its left hand underneath. Its right hand closes
+from above. The simulated fingers and palms transmit the load through contact and
+friction. This scene contains no hand-to-slab attachment or slab handle. It uses
+the same slab dimensions, mass and bending model as the tray scene.
+
+The trial ends holding the slab. During the final 2.5 seconds, the check requires
+finger contact on each hand, opposing vertical forces, at least 10 cm of center
+lift and no load-bearing contact with any other object or robot link. The two
+rests are a staging assumption. Picking a slab that sits flush in a full tray
+would require a different way to get underneath it.
+
+## G1 assisted transfer
 
 From the team repo on macOS, run the demo with the Python environment described below.
 

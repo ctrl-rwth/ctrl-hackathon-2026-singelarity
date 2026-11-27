@@ -23,8 +23,8 @@ BOX_CORNERS = np.array(list(product((-1, 1), repeat=3)))
 BOTTOM_CORNERS = BOX_CORNERS[BOX_CORNERS[:, 2] < 0]
 
 
-def build(directory):
-    scene = scene_xml(RIM, split_stands=True)
+def add_robot(scene, directory):
+    """Add the fixed G1, hand sites and position actuators to a panel scene."""
     world = scene.find("worldbody")
     ET.SubElement(
         world, "light", directional="true", dir="-.6 .3 -.8", diffuse=".55 .55 .55", castshadow="false"
@@ -59,15 +59,21 @@ def build(directory):
         ):
             motor.set("kp", "500")
             motor.set("kv", "15")
-    for prefix, _, index in SIDES:
+    for prefix, _, _ in SIDES:
         hand = pelvis.find(f".//body[@name='{prefix}_hand_base_link']")
         ET.SubElement(hand, "site", name=f"{prefix}_palm", pos="0 -.09 0", size=".004", rgba="0 0 0 0")
+
+
+def build(directory):
+    scene = scene_xml(RIM, split_stands=True)
+    add_robot(scene, directory)
+    for prefix, _, index in SIDES:
         ET.SubElement(
             scene.find("equality"),
             "weld",
             torquescale=".18",
             name=f"{prefix}_grasp",
-            body1=hand.get("name"),
+            body1=f"{prefix}_hand_base_link",
             body2=f"section_{index}",
             active="false",
             solref=".008 1",
@@ -75,9 +81,9 @@ def build(directory):
     return mujoco.MjModel.from_xml_string(ET.tostring(scene, encoding="unicode"))
 
 
-class Transfer:
+class G1Scene:
     def __init__(self, model):
-        self.model = model = model
+        self.model = model
         self.data = mujoco.MjData(model)
         self.ik = mujoco.MjData(model)
         self.arm = [
@@ -86,8 +92,6 @@ class Transfer:
         self.joints = model.actuator_trnid[:, 0]
         self.qpos_addresses = model.jnt_qposadr[self.joints]
         self.palms = [model.site(f"{p}_palm").id for p, _, _ in SIDES]
-        self.grips = [model.equality(f"{p}_grasp").id for p, _, _ in SIDES]
-        self.sections = [model.body(f"section_{i}").id for _, _, i in SIDES]
         self.hand_geoms = []
         for p, _, _ in SIDES:
             self.hand_geoms.append(
@@ -103,6 +107,13 @@ class Transfer:
         self.yaw = model.actuator("waist_yaw").id
         self.pitch = model.actuator("waist_pitch").id
         self.fingers = [i for i in range(model.nu) if model.actuator(i).name.startswith(("L_", "R_"))]
+
+
+class Transfer(G1Scene):
+    def __init__(self, model):
+        super().__init__(model)
+        self.grips = [model.equality(f"{p}_grasp").id for p, _, _ in SIDES]
+        self.sections = [model.body(f"section_{i}").id for _, _, i in SIDES]
         self.reset()
 
     def reset(self):
@@ -297,26 +308,32 @@ def main():
     parser.add_argument("--headless", action="store_true")
     args = parser.parse_args()
     sim = Transfer(build(model_directory(args.model_dir)))
-    if args.headless:
-        while sim.data.time < FINISH and not sim.failure:
+    return run_demo(
+        sim, args.headless, FINISH, "Two-hand assisted transfer", (0, 0, 0.72), (3.25, 155, -25)
+    )
+
+
+def run_demo(sim, headless, duration, title, lookat, camera):
+    if headless:
+        while sim.data.time < duration and not sim.failure:
             sim.step()
         return int(not sim.report())
     import mujoco.viewer as viewer
 
     keys = deque()
-    print("Two-hand assisted transfer. Press R to replay.", flush=True)
+    print(f"{title}. Press R to replay.", flush=True)
     with viewer.launch_passive(sim.model, sim.data, key_callback=keys.append) as window:
-        window.cam.lookat[:] = (0, 0, 0.72)
-        window.cam.distance, window.cam.azimuth, window.cam.elevation = 3.25, 155, -25
+        window.cam.lookat[:] = lookat
+        window.cam.distance, window.cam.azimuth, window.cam.elevation = camera
         while window.is_running():
             start = time.monotonic()
             with window.lock():
                 while keys:
                     if keys.popleft() == ord("R"):
                         sim.reset()
-                if not sim.failure and sim.data.time < FINISH:
+                if not sim.failure and sim.data.time < duration:
                     sim.step()
-                    if sim.failure or sim.data.time >= FINISH:
+                    if sim.failure or sim.data.time >= duration:
                         sim.report()
             window.sync()
             time.sleep(max(0, 0.01 - time.monotonic() + start))
