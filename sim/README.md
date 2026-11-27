@@ -1,11 +1,44 @@
 # MuJoCo simulation
 
 Explore two measured wall trays and a separate insulation slab in MuJoCo.
-The G1 can lift the flexible slab with both hands and set it into the empty tray.
+The G1 grasps the flexible slab with two hands. The recovery benchmark tests how it behaves when a short edge catches on the tray rim.
 
 Run these commands from the repository root.
 
+## Raised-edge recovery
+
+The fixed G1 faces the short end of a level tray. The slab settles under gravity with the near end on the rail and the far end on the backing. Both palms approach 26 cm apart. Three scripted baselines share each start: wait, press straight down, or sweep 9 cm inward and press. We sum the normal contact forces on each hand separately. For an active maneuver to pass, all selected hands must exert at least 1 N simultaneously for a total of at least 0.1 seconds, and the whole slab must stay seated without robot contact for the final second. Sampling is at 100 Hz.
+
+```bash
+.venv/bin/mjpython -m sim.raised_edge --watch recover
+.venv/bin/python -m sim.raised_edge
+.venv/bin/python -m sim.raised_edge --aim-shift-mm 25
+```
+
+Press **R** to replay. Use `--hands 1` for the earlier right-hand diagnostic. With the revised friction and bend damping, none of the three baselines seated the slab across the five release offsets. In the nominal 25 mm sweep, the hands carried load together for 1.76 s. The edge was still 110 mm above the rim after withdrawal. In `recover` mode the controller checks seating after withdrawal. If it fails, it changes wrist pitch for a sustained two-handed tuck, then tries a short finishing press if needed. This hand-coded controller seated 4 of the 5 starts in native MuJoCo 3.2.7. For the 25 mm release, successive post-release heights were 110, 38 and 0 mm. The largest offset failed the full one-second seating check. These are deterministic fixed-pelvis trials assessed with simulator state. The [separate press policy](../policies/README.md) is the learned controller.
+
+![Two-hand sweep, tuck and finishing press with left and right hand contact forces](../assets/previews/g1-raised-edge.gif)
+
+The provisional slab-to-wood sliding friction coefficient is **1.4**, raised from 0.8 following observation at the rig. The coefficient applies to the OSB backing and four timber rails on both trays. Use `--slab-tray-friction 0.8` in the benchmark or panel viewer to compare. Both the flexible and rigid slabs use the contact override. Finger-to-slab contact retains its own parameters. The [hardware measurement notes](../notes/g1-sim2real.md) describe a free-slide test to calibrate this estimate.
+
+### Evaluate with mjlab
+
+Install the alternative physics backend in a separate environment. From the repository root:
+
+```bash
+uv venv --python 3.12 .venv-mjlab
+uv pip install --python .venv-mjlab/bin/python -r sim/requirements-mjlab.txt
+.venv-mjlab/bin/python -m sim.mjlab_edge --device cpu --ticks 155
+.venv-mjlab/bin/python -m sim.mjlab_edge --device cpu --action recover
+```
+
+The adapter uses mjlab Simulation and MuJoCo Warp for every physics step. Both engines use the same two-hand controller, fixture, and release check. This single-world evaluator reads contacts back to the CPU for scoring. It provides a reference for Juell's training environment. On a CUDA machine, select `--device cuda:0`. Upstream supports Mac CPU evaluation and recommends Linux with an NVIDIA GPU for training. [mjlab installation guide](https://mujocolab.github.io/mjlab/v1.6.0/source/installation.html)
+
+In the 25 mm case, mjlab 1.6.1 on the Mac CPU reported post-release heights of 110, 95 and 2.1 mm. The slab failed the seating check after the last press. Native MuJoCo passed the same case. Both runs used the same scripted actions and feedback rules.
+
 ## Contact-only carry and placement
+
+The replay below was recorded with the earlier material model. Under the higher wood friction and revised bend damping, the pickup alone still passes, but the contact-only carry fails its exclusive hand-support check at 5.55 s. The assisted transfer also fails its rim-clearance check. The headless commands report these failures.
 
 ```bash
 .venv/bin/mjpython -m sim.g1_transfer
@@ -162,13 +195,13 @@ bottle mass and contact footprint are still unknown.
 Run `.venv/bin/python -m sim.check_slab` to compare the model with these experiments.
 The overhang check lets the whole slab settle on a straight table edge under gravity,
 then measures the free tip. A single effective bending rigidity of 1.15 N m² gives
-tip drops of 2.1, 6.2 and 15.5 cm for the three overhangs. This underestimates the
+tip drops of 2.1, 6.1 and 14.8 cm for the three overhangs. This underestimates the
 shortest test by 1.4 cm.
 
 The center indentation check uses a vertically guided 0.50 kg load with an assumed
 5 × 5 cm flat base on one pad. Its base settles about 2.2 cm below the unloaded
 nominal surface. The spring stiffness comes from the center bottle measurement.
-Compression under other footprints and rebound speed still need independent tests.
+Bending rigidity stays at 1.15 N m². Hinge damping was raised from 0.08 to 2.25 N m s/rad after the team observed excessive spring-back. The free-rebound check fixes the centre of the slab in zero gravity and releases a 134 mm tip deflection. Peak travel past flat fell from 110 mm to 0.5 mm. This isolates bending from wood friction. The coefficient is provisional. Physical recovery time, permanent creasing, and compression under other footprints still need measurement.
 
 The [capture set](../assets/captures/README.md) includes the original scene photos and
 selected frames from both videos. The [SAM 3D visual meshes](../assets/sam3d/README.md)

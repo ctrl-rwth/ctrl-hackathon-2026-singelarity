@@ -62,8 +62,6 @@ def blend(t, start, end):
 class Pickup(G1Scene):
     def __init__(self, model):
         super().__init__(model)
-        self.jac_pos = np.zeros((3, model.nv))
-        self.jac_rot = np.zeros_like(self.jac_pos)
         self.digit_geoms = {
             g
             for hand in self.hand_geoms
@@ -98,38 +96,7 @@ class Pickup(G1Scene):
         self.failure = None
 
     def position_palm(self, side, target):
-        model, ik = self.model, self.ik
-        arm, site = self.arm[side], self.palms[side]
-        joints = self.joints[arm]
-        q, dofs = self.qpos_addresses[arm], model.jnt_dofadr[joints]
-        lo, hi = model.jnt_range[joints].T
-        for _ in range(25):
-            mujoco.mj_kinematics(model, ik)
-            mujoco.mj_comPos(model, ik)
-            quat, angle = np.empty(4), np.empty(3)
-            rotation = self.rotations[side] @ ik.site_xmat[site].reshape(3, 3).T
-            mujoco.mju_mat2Quat(quat, rotation.ravel())
-            mujoco.mju_quat2Vel(angle, quat, 1.0)
-            error = np.r_[target - ik.site_xpos[site], 0.15 * angle]
-            if np.linalg.norm(error) < 0.0003:
-                break
-            mujoco.mj_jacSite(model, ik, self.jac_pos, self.jac_rot, site)
-            jacobian = np.vstack((self.jac_pos[:, dofs], 0.15 * self.jac_rot[:, dofs]))
-            # Re-solve using the remaining joints when a step hits an angular limit.
-            free = np.ones(len(arm), dtype=bool)
-            for _ in arm:
-                jac = jacobian[:, free]
-                delta = np.zeros(len(arm))
-                delta[free] = jac.T @ np.linalg.solve(jac @ jac.T + 0.00008 * np.eye(6), error)
-                blocked = ((ik.qpos[q] < lo + 0.0001) & (delta < 0)) | (
-                    (ik.qpos[q] > hi - 0.0001) & (delta > 0)
-                )
-                if not blocked.any():
-                    break
-                free[blocked] = False
-            if np.linalg.norm(delta) < 1e-7:
-                break
-            ik.qpos[q] = np.clip(ik.qpos[q] + delta * min(1.0, 0.18 / max(abs(delta))), lo, hi)
+        self.solve_palm(side, target, self.rotations[side])
 
     @staticmethod
     def pickup_targets(t):

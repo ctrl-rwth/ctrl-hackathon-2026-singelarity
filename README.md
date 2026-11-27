@@ -9,14 +9,14 @@ We are building a Unitree G1 policy for fitting deformable insulation into a tim
 | [robot/](robot/) | Hardware deployment and calibration handoff |
 | [assets/](assets/) | Measured dimensions, captures, reconstructed meshes and demo previews |
 | [tools/](tools/) | Capture and mesh reconstruction tools |
-| [notes/](notes/) | Project and hardware reference notes |
+| [notes/](notes/) | Project notes, including [G1 sim-to-real findings](notes/g1-sim2real.md) |
 
-From the repository root on macOS, run the scripted two-hand transfer with the organizers' G1 model installed locally.
+From the repository root on macOS, run the two-hand raised-edge experiment with the organizers' G1 model installed locally.
 
 ```bash
 uv venv --python 3.12
 uv pip install -r sim/requirements.txt
-.venv/bin/mjpython -m sim.g1_transfer
+.venv/bin/mjpython -m sim.raised_edge --watch recover
 ```
 
 The [simulation guide](sim/README.md) covers model setup, the headless checks and the other demos.
