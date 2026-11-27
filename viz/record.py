@@ -66,6 +66,8 @@ def hook_player(recorder, g1_arms, target=True):
         clock, label, weight, force, q, _, q_des, _ = self.records[-1]
         body = self.body
         stream, ghost = streams(self)
+        if stream is None:                                  # past the scene limit: not recorded
+            return
         if hasattr(self, "_rr_measured") and stream.data is self._rr_measured:  # robot: pose from the state
             stream.data.qpos[body.qadr] = q
             stream.data.time = clock
@@ -118,6 +120,7 @@ def main(argv=None):
     parser.add_argument("--no-target", action="store_true", help="Leave out the ghost of the commanded pose")
     parser.add_argument("--batch", type=int, default=60, help="Frames sent at once; lower for a livelier live view")
     parser.add_argument("--exact-skin", action="store_true", help="Send deformed skins per frame (large files)")
+    parser.add_argument("--scenes", type=int, default=8, help="Most models recorded, side by side (default 8)")
     args = parser.parse_args(options)
 
     if kind == "script":
@@ -133,7 +136,8 @@ def main(argv=None):
     mjrr.start(application=f"singelarity/{name}", out=out, spawn=args.spawn, connect=args.connect)
     groups = (0, 1, 2, 3) if args.collision else (0, 1, 2)
     recorder = mjrr.Recorder(fps=args.fps, groups=groups, contacts=args.contacts, batch=args.batch,
-                             skin="exact" if args.exact_skin else "rigid", collision=args.collision).install()
+                             skin="exact" if args.exact_skin else "rigid", collision=args.collision,
+                             scenes=args.scenes).install()
 
     sys.path.insert(0, str(home))
     if (home / "g1_arms.py").is_file() and name != "g1_arms":

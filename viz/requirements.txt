@@ -1,1 +1,1 @@
-rerun-sdk==0.44.0
+rerun-sdk==0.39.0   # same as deployment/uv.lock, so one viewer opens every recording

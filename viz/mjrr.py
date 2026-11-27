@@ -7,7 +7,8 @@
 
 `install()` wraps mujoco.mj_step, mj_resetData, mj_getState and mj_setState, so scripts are
 recorded without changes. Each MjData that gets stepped becomes one scene in rerun (`sim`, then
-`sim2`, ...). Sim time goes on one timeline, `sim_time`, that keeps running across resets, and
+`sim2`, ...), placed 2 m apart along y so evaluations over several models read as a row of
+trials; past `scenes` (default 8) further models run unrecorded. Sim time goes on one timeline, `sim_time`, that keeps running across resets, and
 an `episode` timeline counts the resets.
 
 Look-ahead planners that save the state, try something and restore it (slab_env.py does this) do
@@ -271,6 +272,7 @@ class Stream:
 
     def __init__(self, recorder, model, data, root, alpha=1.0):
         self.recorder, self.model, self.data = recorder, model, data
+        self.auto = False
         self.scene = Scene(model, data, root, recorder.groups, recorder.contacts, alpha, recorder.rec, recorder.skin,
                            collision=recorder.collision)
         self.period = 1.0 / recorder.fps
@@ -365,11 +367,12 @@ class Recorder:
     """Records every MjData that gets stepped while installed. See the module docstring."""
 
     def __init__(self, fps=30, groups=(0, 1, 2), contacts=False, batch=60, skin="rigid", collision=False,
-                 recording=None):
+                 scenes=8, spacing=2.0, recording=None):
         """`skin`: "rigid" attaches skin pieces to their bones (small files), "exact" sends the
         deformed skin at 10 frames per second (about 1.5 MB per second for Derck's slab)."""
         self.fps, self.groups, self.contacts, self.batch, self.rec = fps, tuple(groups), contacts, batch, recording
         self.skin, self.collision = skin, collision
+        self.scenes, self.spacing, self.skipped = scenes, spacing, set()   # several models: one row of scenes
         self.streams = {}
         self._real = {}
         self._queue = self._writer = None
@@ -377,12 +380,21 @@ class Recorder:
 
     # ---- streams
     def stream(self, model, data, root=None, alpha=1.0):
-        """The stream for `data`, made on first use. Call it yourself for data you pose by hand
-        (mj_kinematics instead of mj_step) and call capture(t) on it."""
+        """The stream for `data`, made on first use, or None past the `scenes` limit. Call it yourself
+        for data you pose by hand (mj_kinematics instead of mj_step), then stepped() on it."""
         key = id(data)
         if key not in self.streams:
-            root = root or ("sim" if not self.streams else f"sim{len(self.streams) + 1}")
+            if root is None:
+                count = sum(1 for s in self.streams.values() if s.auto)
+                if count >= self.scenes:
+                    self.skipped.add(key)
+                    return None
+                root = "sim" if count == 0 else f"sim{count + 1}"
+                if count:                                    # side by side, like a grid of trials
+                    rr.log(root, rr.Transform3D(translation=[0, count * self.spacing, 0]), static=True,
+                           recording=self.rec)
             self.streams[key] = Stream(self, model, data, root, alpha)
+            self.streams[key].auto = root.startswith("sim") and alpha >= 1
         return self.streams[key]
 
     def primary(self):
@@ -395,7 +407,9 @@ class Recorder:
         recorder = self
 
         def mj_step(m, d, nstep=1):
-            stream = recorder.stream(m, d)
+            stream = None if id(d) in recorder.skipped else recorder.stream(m, d)
+            if stream is None:
+                return real["mj_step"](m, d, nstep)
             left = int(nstep)
             while left > 0:               # step in chunks that end where the next frame is due
                 due = stream.last_frame + stream.period - stream.now()
@@ -482,7 +496,7 @@ def start(application="singelarity", out=None, spawn=False, connect=None, bluepr
 def default_blueprint():
     return rrb.Blueprint(
         rrb.Horizontal(
-            rrb.Spatial3DView(name="Scene", origin="/", contents=["/sim/**", "/sim2/**", "/target/**", "/marks/**"]),
+            rrb.Spatial3DView(name="Scene", origin="/", contents=["/**", "- /plots/**", "- /events/**"]),
             rrb.Vertical(rrb.TimeSeriesView(name="Plots", origin="/plots"),
                          rrb.TextLogView(name="Events", origin="/events"), row_shares=[3, 1]),
             column_shares=[3, 2]),
