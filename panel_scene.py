@@ -73,7 +73,7 @@ def load_model(rim_height=.798):
     # Leave 2 mm clearance per side for the rigid proxy. Real insulation compresses.
     collision_size = slab_size - (.004, .004, 0)
     ET.SubElement(slab, "geom", name="slab_collision", type="box", size=vec(collision_size / 2),
-                  mass=str(float(np.prod(slab_size) * 25)), rgba="0 0 0 0", group="3",
+                  mass=str(float(np.mean(dims["slab_mass_samples_kg"]))), rgba="0 0 0 0", group="3",
                   friction=".8 .01 .001", solref=".01 1")
     ET.SubElement(world, "body", name="slab_handle", pos=vec(slab_center), mocap="true")
     ET.SubElement(equality, "weld", name="slab_hold", body1="slab_handle", body2="slab",
@@ -135,7 +135,7 @@ def main():
     scene = Scene(load_model(args.rim_height))
     print("1/2: select tray | 3: select slab | WASD/QE: move | Arrows: tilt | Z/X: yaw",
           "\nH: hold/release | R: reset | Space: pause. Lift an object before tilting it.", flush=True)
-    print("Tray and slab dimensions confirmed. Stand shape, masses and friction are estimates.", flush=True)
+    print("Tray and slab dimensions confirmed. Slab mass uses the sample mean. Stand shape, timber densities and friction are estimates.", flush=True)
     if args.headless:
         for _ in range(2500):
             scene.step()

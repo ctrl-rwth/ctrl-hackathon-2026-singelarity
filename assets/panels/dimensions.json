@@ -11,7 +11,25 @@
   "measured_rim_height": 0.798,
   "height_note": "Measured starting rim height is 79.8 cm; panel position and tilt remain adjustable.",
   "geometry_method": "Measured rigid tray; photo-derived surface textures.",
-  "insulation_note": "The team confirmed that the slab length, width and thickness match the cavity dimensions. Mass and deformation properties remain unmeasured. Surface ripples are illustrative.",
+  "insulation_note": "The team confirmed that the slab length, width and thickness match the cavity dimensions. Surface ripples are illustrative.",
+  "slab_mass_samples_kg": [
+    1.44,
+    1.515
+  ],
+  "slab_bending_samples": [
+    {
+      "overhang_m": 0.3,
+      "tip_drop_m": 0.035
+    },
+    {
+      "overhang_m": 0.4,
+      "tip_drop_m": 0.07
+    },
+    {
+      "overhang_m": 0.5,
+      "tip_drop_m": 0.15
+    }
+  ],
   "components": [
     {
       "name": "backing",

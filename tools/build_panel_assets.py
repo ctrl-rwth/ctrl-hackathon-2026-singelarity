@@ -124,7 +124,14 @@ def build(photos, output):
         "measured_rim_height": .798,
         "height_note": "Measured starting rim height is 79.8 cm; panel position and tilt remain adjustable.",
         "geometry_method": "Measured rigid tray; photo-derived surface textures.",
-        "insulation_note": "The team confirmed that the slab length, width and thickness match the cavity dimensions. Mass and deformation properties remain unmeasured. Surface ripples are illustrative.",
+        "insulation_note": "The team confirmed that the slab length, width and thickness match the cavity dimensions. Surface ripples are illustrative.",
+        "slab_mass_samples_kg": [1.440, 1.515],
+        # Interpret the team's distance pairs as unsupported length and tip drop.
+        "slab_bending_samples": [
+            {"overhang_m": .30, "tip_drop_m": .035},
+            {"overhang_m": .40, "tip_drop_m": .070},
+            {"overhang_m": .50, "tip_drop_m": .150},
+        ],
         "components": [{"name": n, "material": m, "center": c, "size": s} for n, m, c, s in components],
         "texture_sources": ["IMG_3457.jpg", "IMG_3462.jpg"],
     }

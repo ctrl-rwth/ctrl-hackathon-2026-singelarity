@@ -63,8 +63,21 @@ The team confirmed that the insulation slab measures 121 × 51.75 × 11.6 cm, ma
 the cavity length, width and depth. Its rigid collision
 proxy has 2 mm clearance per side to avoid a zero-clearance rigid fit. This is an explicit
 approximation. Slab deformation, physical finger gripping, and an automatic
-robot placement controller are not implemented in this scene. Density and
-friction are estimates, not measured material properties.
+robot placement controller are not implemented in this scene. The slab body uses the mean of two weighed slabs (1.440 kg and
+1.515 kg), giving a simulation mass of 1.4775 kg. Frame densities and friction
+are estimates.
+
+The team recorded the following bending measurements. We interpret the first
+distance as the length hanging over the edge and the second as the vertical drop
+at the free tip. The notes do not identify which slab or spot each pair came from.
+
+| Overhang (cm) | Drop (cm) |
+| ---: | ---: |
+| 30 | 3.5 |
+| 40 | 7 |
+| 50 | 15 |
+
+These are calibration targets for a future deformable model.
 
 The [capture set](assets/captures/README.md) includes the original scene photos and
 selected frames from both videos. The [SAM 3D visual meshes](assets/sam3d/README.md)
