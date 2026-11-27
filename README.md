@@ -66,7 +66,9 @@ robot placement controller are not implemented in this scene. Density and
 friction are estimates, not measured material properties.
 
 The [capture set](assets/captures/README.md) includes the original scene photos and
-selected frames from both videos. Rebuild the measured assets from this checkout:
+selected frames from both videos. The [SAM 3D visual meshes](assets/sam3d/README.md)
+were reconstructed from individual masked video frames. Rebuild the measured
+assets from this checkout:
 
 ```bash
 .venv/bin/python tools/build_panel_assets.py --photos-dir assets/captures/photos
