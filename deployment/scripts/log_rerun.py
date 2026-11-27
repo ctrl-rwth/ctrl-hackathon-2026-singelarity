@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from g1_joints import G1_NUM_MOTOR, GROUPS, INSPIRE_FINGER_NAMES, JOINT_NAMES  # noqa: E402
 
 LOWSTATE_TOPIC = "rt/lowstate"
-INSPIRE_STATE_TOPIC = "rt/inspire/state"      # unitree_go MotorStates_, 12 motors (L 0-5, R 6-11)
+INSPIRE_STATE_TOPIC = "rt/inspire/state"      # unitree_go MotorStates_, 12 motors: RIGHT 0-5, LEFT 6-11 (per dfx_inspire_service README)
 DEX3_TOPICS = {"left": "rt/dex3/left/state", "right": "rt/dex3/right/state"}  # unitree_hg HandState_
 
 
@@ -128,8 +128,8 @@ class RobotLogger:
             return
         with self.lock:
             t = self._now()
-            log_hand(t, "left", qs[0:6])
-            log_hand(t, "right", qs[6:12])
+            log_hand(t, "right", qs[0:6])
+            log_hand(t, "left", qs[6:12])
             self.n_hand += 1
 
     def _on_dex3(self, side, msg):

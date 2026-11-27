@@ -43,7 +43,7 @@ What gets logged (entity paths in rerun):
 
 Joint index map: `scripts/g1_joints.py`.
 
-Hand topic is a guess from Unitree docs for the older RH56DFX over DDS. The RH56DFQ may need Inspire's own SDK (serial/modbus). Verify on the robot: if `hand msgs: 0` in the console, we need a different reader.
+Hand data only flows if the `inspire_g1` service from [dfx_inspire_service](https://github.com/unitreerobotics/dfx_inspire_service) runs on PC2 (it bridges the hands' serial ports to DDS). Motor order on `rt/inspire/state`: ids 0-5 RIGHT hand, 6-11 LEFT hand, each pinky, ring, middle, index, thumb_bend, thumb_rotation. Values 0..1 (0 closed, 1 open). If `hand msgs: 0` in the console, that service is not running.
 
 Camera not logged yet (G1 head RealSense is on PC2, not on DDS by default).
 
