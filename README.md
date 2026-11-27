@@ -1,6 +1,77 @@
 # Singelarity: Insulate the Wall
 
-First experiment: move the G1's left palm toward a visible target in MuJoCo.
+Explore two measured wall trays and a separate insulation slab in MuJoCo.
+The earlier G1 arm-reach experiment is also available below.
+
+## Measured tray scene
+
+```bash
+uv venv --python 3.12
+uv pip install -r requirements.txt
+.venv/bin/mjpython panel_scene.py
+```
+
+This scene is self-contained and does not need the organizers' robot assets.
+Each tray is a rigid body with a free joint. The insulation is a separate rigid
+body. Held mode allows placement and tilt adjustments; free mode lets gravity
+and contacts determine how the object settles. The stand is an approximate fixture.
+
+| Measurement | Value |
+| --- | --- |
+| Tray outer length × width | 131 × 61.75 cm |
+| Cavity length × width | 121 × 51.75 cm |
+| Rim width | 5 cm |
+| Cavity depth | 11.6 cm |
+| Total tray depth | 12.8 cm |
+| Starting top-rim height above floor | 79.8 cm |
+
+Backing thickness is inferred as 1.2 cm from the two depth measurements. All assets
+use metres, with X along the tray length, Y across its width, and Z upwards.
+The tray body's origin is at the centre of its outer bounding box. Position and
+orientation can change independently of these measured dimensions.
+
+Click the viewer first:
+
+| Key | Action |
+| --- | --- |
+| 1 / 2 / 3 | Select tray 1 / tray 2 / insulation slab |
+| W / S, A / D, Q / E | Move selected object along X, Y, Z by 2 cm |
+| Arrow keys | Tilt selected object by 3 degrees |
+| Z / X | Rotate selected object around vertical axis |
+| H | Toggle held / free |
+| R | Reset all objects |
+| Space | Pause / resume |
+
+Movement automatically holds a free object at its current pose before moving it.
+Lift the object above nearby surfaces before tilting it. A held object can push
+against other objects; held mode represents an external positioning fixture.
+
+```bash
+.venv/bin/mjpython panel_scene.py --rim-height 0.798
+.venv/bin/python panel_scene.py --headless
+```
+
+Meshes, textures, and dimensions are in [`assets/panels`](assets/panels).
+The geometry follows the supplied measurements. Surface textures are projected
+from the reference photographs; the insulation's small surface ripples are
+illustrative. Two native photogrammetry previews recovered partial surfaces only,
+so those scans were not used as complete tray meshes.
+
+Separate box collision shapes represent the backing and four rails, preserving
+the cavity opening. Visual meshes are excluded from collision calculations.
+The insulation visual dimensions equal the cavity dimensions; its rigid collision
+proxy has 2 mm clearance per side to avoid a zero-clearance rigid fit. This is an explicit
+approximation. Slab deformation, physical finger gripping, and an automatic
+robot placement controller are not implemented in this scene. Density and
+friction are estimates, not measured material properties.
+
+To rebuild assets from the original reference photographs:
+
+```bash
+.venv/bin/python tools/build_panel_assets.py --photos-dir /path/to/reference-photos
+```
+
+## G1 arm reach
 
 ## Run on macOS
 
