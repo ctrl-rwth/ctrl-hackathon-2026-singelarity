@@ -1,67 +1,18 @@
-"""Bimanual assisted transfer between two measured insulation trays in MuJoCo."""
+"""Carry and place the insulation using the G1's opposing hand contacts."""
 
 import argparse
-from collections import deque
-from itertools import product
-import time
 import xml.etree.ElementTree as ET
 
 import mujoco
 import numpy as np
 
-from flexible_slab import SEGMENTS
+from g1_pickup import HOLD_START, Pickup, blend, build as build_pickup
+from g1_scene import BOTTOM_CORNERS, G1Scene, RIM, SIDES, TURN, add_robot, run_demo
 from panel_scene import scene_xml
-from reach_demo import ARM, model_directory
+from reach_demo import model_directory
 
-
-SIDES = (("L", "left", 3), ("R", "right", 9))
-RIM = 0.798
-TURN = np.pi / 2
 FINISH = 17.0
 GRIP_HEIGHT = RIM + 0.005
-BOX_CORNERS = np.array(list(product((-1, 1), repeat=3)))
-BOTTOM_CORNERS = BOX_CORNERS[BOX_CORNERS[:, 2] < 0]
-
-
-def add_robot(scene, directory):
-    """Add the fixed G1, hand sites and position actuators to a panel scene."""
-    world = scene.find("worldbody")
-    ET.SubElement(
-        world, "light", directional="true", dir="-.6 .3 -.8", diffuse=".55 .55 .55", castshadow="false"
-    )
-    world.find("geom[@name='floor']").set("size", "0 0 .1")
-    robot = ET.parse(directory / "g1_inspire_dfq.xml").getroot()
-    for mesh in robot.findall("asset/mesh"):
-        mesh.set("file", str(directory / mesh.get("file")))
-        scene.find("asset").append(mesh)
-    pelvis = robot.find("worldbody/body[@name='pelvis']")
-    for geom in pelvis.iter("geom"):
-        if geom.get("contype") != "0":
-            # Use the organizer collision shapes against the scene, skip self-collision.
-            geom.set("contype", "4")
-            geom.set("conaffinity", "3")
-            if geom.get("mesh"):
-                geom.set("group", "3")
-    scene.find("worldbody").append(pelvis)
-    scene.find("equality").extend(robot.find("equality"))
-    scene.append(robot.find("actuator"))
-    for motor in scene.findall("actuator/position"):
-        if motor.get("name").startswith(
-            (
-                "waist_",
-                "left_shoulder",
-                "right_shoulder",
-                "left_wrist",
-                "right_wrist",
-                "left_elbow",
-                "right_elbow",
-            )
-        ):
-            motor.set("kp", "500")
-            motor.set("kv", "15")
-    for prefix, _, _ in SIDES:
-        hand = pelvis.find(f".//body[@name='{prefix}_hand_base_link']")
-        ET.SubElement(hand, "site", name=f"{prefix}_palm", pos="0 -.09 0", size=".004", rgba="0 0 0 0")
 
 
 def build(directory):
@@ -79,34 +30,6 @@ def build(directory):
             solref=".008 1",
         )
     return mujoco.MjModel.from_xml_string(ET.tostring(scene, encoding="unicode"))
-
-
-class G1Scene:
-    def __init__(self, model):
-        self.model = model
-        self.data = mujoco.MjData(model)
-        self.ik = mujoco.MjData(model)
-        self.arm = [
-            np.array([model.actuator(n.replace("left", side)).id for n in ARM]) for _, side, _ in SIDES
-        ]
-        self.joints = model.actuator_trnid[:, 0]
-        self.qpos_addresses = model.jnt_qposadr[self.joints]
-        self.palms = [model.site(f"{p}_palm").id for p, _, _ in SIDES]
-        self.hand_geoms = []
-        for p, _, _ in SIDES:
-            self.hand_geoms.append(
-                {g for g, b in enumerate(model.geom_bodyid) if model.body(b).name.startswith(p + "_")}
-            )
-        self.slab_geoms = {
-            g
-            for g, b in enumerate(model.geom_bodyid)
-            if model.body(b).name.startswith(("pad_", "section_")) or model.body(b).name == "slab"
-        }
-        self.bases = [model.geom(f"base_{i}").id for i in range(SEGMENTS)]
-        self.robot_dofs = np.flatnonzero(model.dof_bodyid >= model.body("pelvis").id)
-        self.yaw = model.actuator("waist_yaw").id
-        self.pitch = model.actuator("waist_pitch").id
-        self.fingers = [i for i in range(model.nu) if model.actuator(i).name.startswith(("L_", "R_"))]
 
 
 class Transfer(G1Scene):
@@ -166,16 +89,6 @@ class Transfer(G1Scene):
                 dq = jac.T @ np.linalg.solve(jac @ jac.T + 0.00008 * np.eye(len(err)), err)
                 ik.qpos[q] = np.clip(ik.qpos[q] + np.clip(dq, -0.15, 0.15), *model.jnt_range[joints].T)
 
-    def touching(self):
-        contacts = [(c.geom1, c.geom2) for c in self.data.contact]
-        return [
-            any(
-                (a in hand and b in self.slab_geoms) or (b in hand and a in self.slab_geoms)
-                for a, b in contacts
-            )
-            for hand in self.hand_geoms
-        ]
-
     def attach(self):
         model, data = self.model, self.data
         # Capture each measured palm-to-section transform without moving the slab.
@@ -194,15 +107,6 @@ class Transfer(G1Scene):
                 (unturn @ data.site_xpos[site] - nominal, unturn @ data.site_xmat[site].reshape(3, 3))
             )
         self.attached = True
-
-    def corners(self, geoms, signs):
-        model, data = self.model, self.data
-        return np.concatenate(
-            [
-                data.geom_xpos[g] + (signs * model.geom_size[g]) @ data.geom_xmat[g].reshape(3, 3).T
-                for g in geoms
-            ]
-        )
 
     def step(self):
         model, data = self.model, self.data
@@ -256,29 +160,8 @@ class Transfer(G1Scene):
         mujoco.mj_forward(model, data)
 
     def placement(self):
-        model, data = self.model, self.data
-        tray = data.body("panel_1")
-        rotation = tray.xmat.reshape(3, 3)
-        corners = (self.corners(sorted(self.slab_geoms), BOX_CORNERS) - tray.xpos) @ rotation
-        bottoms = (self.corners(self.bases, BOTTOM_CORNERS) - tray.xpos) @ rotation
-        backing = model.geom("panel_1_backing")
-        floor = backing.pos[2] + backing.size[2]
-        length_rail = model.geom("panel_1_end_rail_1")
-        width_rail = model.geom("panel_1_long_rail_1")
-        opening = np.array(
-            [length_rail.pos[0] - length_rail.size[0], width_rail.pos[1] - width_rail.size[1]]
-        )
-        rim = width_rail.pos[2] + width_rail.size[2]
-        supported = any(
-            backing.id in c.geom and any(g in self.slab_geoms for g in c.geom) for c in data.contact
-        )
-        base_error = np.max(np.abs(bottoms[:, 2] - floor))
-        seated = (
-            supported
-            and base_error < 0.002
-            and np.all(np.abs(corners[:, :2]) <= opening + 0.0005)
-            and corners[:, 2].max() < rim + 0.002
-        )
+        data = self.data
+        seated, base_error = self.check_seating()
         released = not data.eq_active[self.grips].any() and not any(self.touching())
         healthy = (
             np.isfinite(data.qpos).all()
@@ -302,42 +185,121 @@ class Transfer(G1Scene):
         return passed
 
 
+class ContactTransfer(Pickup):
+    turn_end = 8.3
+    finish = 14.0
+
+    def reset(self):
+        self.xy_trim = np.zeros(2)
+        self.yaw_trim = 0.0
+        self.min_clearance = np.inf
+        self.seated_time = 0.0
+        super().reset()
+
+    def command(self, t):
+        if t < HOLD_START:
+            return super().command(t)
+        yaw = TURN - np.pi * blend(t, HOLD_START, self.turn_end)
+        lower_by = 0.197 * blend(t, self.turn_end + 0.4, self.turn_end + 2.4)
+        release_start = self.turn_end + 2.45
+        withdraw = blend(t, release_start, self.turn_end + 3.25)
+        opening = blend(t, self.turn_end + 2.5, self.turn_end + 3.25)
+        raise_upper = blend(t, self.turn_end + 2.55, self.turn_end + 3.75)
+
+        # Register the sagging slab to the opening just before descent. Freeze the
+        # corrections at release so withdrawal cannot chase the freely settling slab.
+        if self.turn_end - 0.4 < t < release_start:
+            tray, slab = self.data.body("panel_1"), self.data.body("slab")
+            error = tray.xpos[:2] - slab.xpos[:2]
+            c, s = np.cos(yaw), np.sin(yaw)
+            local_error = np.array([[c, s], [-s, c]]) @ error
+            self.xy_trim = np.clip(self.xy_trim + 0.01 * local_error, -0.14, 0.14)
+            heading = np.arctan2(slab.xmat[3], slab.xmat[0])
+            target = np.arctan2(tray.xmat[3], tray.xmat[0]) + np.pi
+            delta = np.arctan2(np.sin(target - heading), np.cos(target - heading))
+            self.yaw_trim = np.clip(self.yaw_trim + 0.002 * delta, -0.7, 0.7)
+
+        # Maintain the opposing grip while lowering. Slide the supporting left
+        # hand out of the near side while the upper hand opens and lifts clear.
+        lower, upper, _ = self.pickup_targets(HOLD_START)
+        for palm in (lower, upper):
+            palm[:2] += self.xy_trim
+            palm[2] -= lower_by
+        lower[0] -= 0.265 * withdraw
+        lower[2] += 0.026 * withdraw
+        upper[2] += 0.16 * raise_upper
+        self.drive_hands(lower, upper, yaw + self.yaw_trim, 1 - opening)
+
+    def released_in_tray(self):
+        tray = self.model.body("panel_1").id
+        for contact in self.data.contact:
+            a, b = contact.geom
+            if a in self.slab_geoms and self.model.geom_bodyid[b] != tray:
+                return False
+            if b in self.slab_geoms and self.model.geom_bodyid[a] != tray:
+                return False
+        return True
+
+    def verify_step(self):
+        if HOLD_START <= self.data.time <= self.turn_end:
+            self.verify_hold()
+            clearance = self.corners(self.bases, BOTTOM_CORNERS)[:, 2].min() - RIM
+            self.min_clearance = min(self.min_clearance, clearance)
+            if clearance <= 0:
+                self.failure = "A slab corner dropped below rim height during the turn."
+        elif self.data.time >= self.finish - 1.0:
+            seated, _ = self.check_seating()
+            if not seated or not self.released_in_tray():
+                self.failure = "The released slab did not stay fully seated in the receiving tray."
+            else:
+                self.seated_time += self.model.opt.timestep
+
+    def report(self):
+        if self.failure:
+            print(f"FAIL at {self.data.time:.2f} s | {self.failure}", flush=True)
+            return False
+        seated, base_error = self.check_seating()
+        healthy = (
+            np.isfinite(self.data.qpos).all()
+            and np.isfinite(self.data.qvel).all()
+            and not self.data.warning.number.any()
+        )
+        passed = (
+            healthy
+            and seated
+            and self.held >= self.turn_end - HOLD_START - 0.005
+            and self.seated_time >= 0.995
+            and self.released_in_tray()
+        )
+        print(
+            f"{'PASS' if passed else 'FAIL'} | hands-only carry {self.held:.2f} s | "
+            f"minimum rim clearance {100 * self.min_clearance:.1f} cm | "
+            f"released and seated {self.seated_time:.2f} s | "
+            f"maximum base-to-backing error {base_error * 1000:.2f} mm | "
+            f"MuJoCo warnings {self.data.warning.number.sum()}",
+            flush=True,
+        )
+        return passed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir")
     parser.add_argument("--headless", action="store_true")
-    args = parser.parse_args()
-    sim = Transfer(build(model_directory(args.model_dir)))
-    return run_demo(
-        sim, args.headless, FINISH, "Two-hand assisted transfer", (0, 0, 0.72), (3.25, 155, -25)
+    parser.add_argument(
+        "--assisted", action="store_true", help="Play the earlier weld-assisted transfer"
     )
-
-
-def run_demo(sim, headless, duration, title, lookat, camera):
-    if headless:
-        while sim.data.time < duration and not sim.failure:
-            sim.step()
-        return int(not sim.report())
-    import mujoco.viewer as viewer
-
-    keys = deque()
-    print(f"{title}. Press R to replay.", flush=True)
-    with viewer.launch_passive(sim.model, sim.data, key_callback=keys.append) as window:
-        window.cam.lookat[:] = lookat
-        window.cam.distance, window.cam.azimuth, window.cam.elevation = camera
-        while window.is_running():
-            start = time.monotonic()
-            with window.lock():
-                while keys:
-                    if keys.popleft() == ord("R"):
-                        sim.reset()
-                if not sim.failure and sim.data.time < duration:
-                    sim.step()
-                    if sim.failure or sim.data.time >= duration:
-                        sim.report()
-            window.sync()
-            time.sleep(max(0, 0.01 - time.monotonic() + start))
-    return 0
+    args = parser.parse_args()
+    directory = model_directory(args.model_dir)
+    if args.assisted:
+        sim = Transfer(build(directory))
+        return run_demo(
+            sim, args.headless, FINISH, "Two-hand assisted transfer", (0, 0, 0.72), (3.25, 155, -25)
+        )
+    sim = ContactTransfer(build_pickup(directory))
+    return run_demo(
+        sim, args.headless, sim.finish, "Contact-only transfer", (0, 0, 0.80), (2.9, 155, -25)
+    )
 
 
 if __name__ == "__main__":

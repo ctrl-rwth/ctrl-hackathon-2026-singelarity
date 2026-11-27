@@ -1,4 +1,4 @@
-"""Pick up a free insulation slab using opposing G1 hand contacts."""
+"""Lift or transfer a free insulation slab using opposing G1 hand contacts."""
 
 import argparse
 import xml.etree.ElementTree as ET
@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
-from g1_transfer import G1Scene, RIM, TURN, add_robot, run_demo
+from g1_scene import G1Scene, RIM, TURN, add_robot, run_demo
 from panel_scene import scene_xml, vec
 from reach_demo import model_directory
 
@@ -131,14 +131,22 @@ class Pickup(G1Scene):
                 break
             ik.qpos[q] = np.clip(ik.qpos[q] + delta * min(1.0, 0.18 / max(abs(delta))), lo, hi)
 
-    def command(self, t):
+    @staticmethod
+    def pickup_targets(t):
         advance, squeeze, lift = blend(t, 0.3, 1.6), blend(t, 1.7, 2.7), blend(t, 3.0, 4.45)
         lower = [0.47 - (1 - advance) * 0.29, 0.015, REST_TOP - 0.073 + 0.069 * squeeze + 0.16 * lift]
         upper = [0.415 - (1 - advance) * 0.16, -0.015, REST_TOP + 0.23 - 0.09 * squeeze + 0.16 * lift]
+        return np.array(lower), np.array(upper), squeeze
+
+    def command(self, t):
+        lower, upper, squeeze = self.pickup_targets(t)
+        self.drive_hands(lower, upper, TURN, squeeze)
+
+    def drive_hands(self, lower, upper, yaw, squeeze):
         self.position_palm(0, lower)
         self.position_palm(1, upper)
         self.data.ctrl[:] = self.ik.qpos[self.qpos_addresses]
-        self.data.ctrl[self.yaw] = TURN
+        self.data.ctrl[self.yaw] = yaw
         for motor in self.fingers:
             fraction = 0.3 if self.model.actuator(motor).name.startswith("L_") else 0.6
             self.data.ctrl[motor] = self.model.actuator_ctrlrange[motor, 1] * fraction * squeeze
@@ -173,16 +181,19 @@ class Pickup(G1Scene):
         self.min_lift = min(self.min_lift, rise)
         self.held += model.opt.timestep
 
+    def verify_step(self):
+        if self.data.time >= HOLD_START:
+            self.verify_hold()
+
     def step(self):
         model, data = self.model, self.data
         self.command(data.time)
         for _ in range(5):
             data.qfrc_applied[self.robot_dofs] = data.qfrc_bias[self.robot_dofs]
             mujoco.mj_step(model, data)
-            if data.time >= HOLD_START:
-                self.verify_hold()
-                if self.failure:
-                    break
+            self.verify_step()
+            if self.failure:
+                break
         mujoco.mj_forward(model, data)
 
     def report(self):

@@ -3,6 +3,27 @@
 Explore two measured wall trays and a separate insulation slab in MuJoCo.
 The G1 can lift the flexible slab with both hands and set it into the empty tray.
 
+## Contact-only carry and placement
+
+```bash
+.venv/bin/mjpython g1_transfer.py
+.venv/bin/python g1_transfer.py --headless
+```
+
+![G1 lifting, carrying, and seating the flexible slab](assets/previews/g1-contact-transfer.gif)
+
+The left hand supports the slab and the right hand presses down. The G1 turns
+180° with its pelvis fixed. As it approaches the empty tray, it uses the simulated
+poses of the tray and slab to correct the horizontal position and heading. It
+lowers both hands, slides the supporting hand out, and opens and raises the upper
+hand. Press **R** in the viewer to repeat the run.
+
+During the turn the headless check requires opposing hand forces, finger contact
+on both hands and clearance above the rims. During the last second it checks that
+the tray alone supports the slab, all 13 sections are inside, and the bottom of
+each section is within 2 mm of the backing. This motion is tuned for the two
+level trays in the demo. Small tray shifts can leave an edge caught on a rail.
+
 ## Contact-only pickup
 
 Run this trial on the Mac to see the fingers from the side. Press **R** to replay.
@@ -32,8 +53,8 @@ would require a different way to get underneath it.
 From the team repo on macOS, run the demo with the Python environment described below.
 
 ```bash
-.venv/bin/mjpython g1_transfer.py
-.venv/bin/python g1_transfer.py --headless
+.venv/bin/mjpython g1_transfer.py --assisted
+.venv/bin/python g1_transfer.py --assisted --headless
 ```
 
 The viewer plays the transfer once. Press **R** to replay. Both commands use the organizers'
