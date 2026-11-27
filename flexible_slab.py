@@ -1,0 +1,84 @@
+"""Articulated insulation proxy for lengthwise bending and local compression."""
+
+import xml.etree.ElementTree as ET
+
+import numpy as np
+
+
+SEGMENTS = 13
+PADS_ACROSS = 3
+BENDING_RIGIDITY = 1.15  # Effective EI in N m², calibrated against the overhang tests.
+
+
+def values(array):
+    return " ".join(map(str, array.ravel()))
+
+
+def add_flexible_slab(body, dims, deformable=None):
+    """The caller owns the central body's free joint and world pose."""
+    length = (dims["inner_length"] - .004) / SEGMENTS
+    width = (dims["inner_width"] - .004) / PADS_ACROSS
+    depth = dims["cavity_depth"]
+    mass = np.mean(dims["slab_mass_samples_kg"]) / SEGMENTS
+    bottle = dims["slab_bottle_test"]
+    drop = next(s["reported_indentation_m"] for s in bottle["samples"] if s["location"] == "center")
+    pad_stiffness = bottle["water_mass_kg"] * 9.81 / drop
+    center = SEGMENTS // 2
+
+    skin = None
+    if deformable is not None:
+        from tools.build_panel_assets import slab_mesh
+
+        vertices, uv, faces = slab_mesh()
+        # The rigid mesh has a triangle fan underneath. A gridded underside can bend.
+        top_faces = faces[(vertices[faces, 2] > 0).all(axis=1)]
+        bottom_faces = top_faces[:, ::-1] + len(vertices)
+        faces = np.vstack((faces[(vertices[faces, 2] > 0).any(axis=1)], bottom_faces))
+        top_count = int(top_faces.max()) + 1
+        bottom = vertices[:top_count].copy()
+        bottom[:, 2] = -depth / 2
+        vertices = np.vstack((vertices, bottom))
+        uv = np.vstack((uv, uv[:top_count]))
+        skin = ET.SubElement(deformable, "skin", name="slab_surface", material="insulation",
+                             vertex=values(vertices), texcoord=values(uv), face=values(faces))
+        along = np.clip(vertices[:, 0] / length + center, 0, SEGMENTS - 1)
+        across = np.clip(vertices[:, 1] / width + 1, 0, PADS_ACROSS - 1)
+        top = vertices[:, 2] > 0
+
+    def bind(name, x, y, weights):
+        ids = np.flatnonzero(weights > 0)
+        ET.SubElement(skin, "bone", body=name, bindpos=f"{x} {y} 0", bindquat="1 0 0 0",
+                      vertid=values(ids), vertweight=values(weights[ids]))
+
+    def section(parent, index, direction=0):
+        if direction:
+            parent = ET.SubElement(parent, "body", name=f"section_{index}", pos=f"{direction * length} 0 0")
+            ET.SubElement(parent, "joint", type="hinge", axis="0 1 0",
+                          pos=f"{-direction * length / 2} 0 0", stiffness=str(BENDING_RIGIDITY / length),
+                          damping=".08", limited="true", range="-55 55")
+        # Slab elements contact the tray and external objects, including a test load.
+        contact = dict(type="box", material="insulation", contype="2", conaffinity="1",
+                       friction=".8 .01 .001", solref=".01 1")
+        if skin is not None:
+            contact.update(rgba="0 0 0 0", group="3")
+            x = (index - center) * length
+            wx = np.maximum(0, 1 - np.abs(along - index))
+            bind(parent.get("name"), x, 0, wx * ~top)
+        ET.SubElement(parent, "geom", name=f"base_{index}", size=f"{length/2} {width*PADS_ACROSS/2} {depth*.30}",
+                      pos=f"0 0 {-depth*.20}", mass=str(mass * .85), **contact)
+        for col in range(PADS_ACROSS):
+            pad = ET.SubElement(parent, "body", name=f"pad_{index}_{col}", pos=f"0 {(col-1)*width} 0")
+            if skin is not None:
+                wy = np.maximum(0, 1 - np.abs(across - col))
+                bind(pad.get("name"), x, (col - 1) * width, wx * wy * top)
+            ET.SubElement(pad, "joint", type="slide", axis="0 0 1", range=f"{-depth*.34} 0",
+                          stiffness=str(pad_stiffness), damping="2")
+            ET.SubElement(pad, "geom", size=f"{length/2} {width/2} {depth*.21}",
+                          pos=f"0 0 {depth*.29}", mass=str(mass * .15 / PADS_ACROSS), **contact)
+        return parent
+
+    section(body, center)
+    for direction in (-1, 1):
+        parent = body
+        for offset in range(1, center + 1):
+            parent = section(parent, center + direction * offset, direction)

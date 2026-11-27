@@ -12,8 +12,8 @@ uv pip install -r requirements.txt
 ```
 
 This scene is self-contained and does not need the organizers' robot assets.
-Each tray is a rigid body with a free joint. The insulation is a separate rigid
-body. Held mode allows placement and tilt adjustments; free mode lets gravity
+Each tray is a rigid body with a free joint. The insulation bends along its
+length and compresses locally through its thickness. Held mode allows placement and tilt adjustments; free mode lets gravity
 and contacts determine how the object settles. The stand is an approximate fixture.
 
 | Measurement | Value |
@@ -43,7 +43,8 @@ Click the viewer first:
 | Space | Pause / resume |
 
 Movement automatically holds a free object at its current pose before moving it.
-Lift the object above nearby surfaces before tilting it. A held object can push
+Press **3**, then tap **Q** several times to lift the slab by its center and see
+both ends droop. Press **H** to release it. Lift objects clear of the tray before tilting. A held object can push
 against other objects; held mode represents an external positioning fixture.
 
 ```bash
@@ -60,10 +61,11 @@ so those scans were not used as complete tray meshes.
 Separate box collision shapes represent the backing and four rails, preserving
 the cavity opening. Visual meshes are excluded from collision calculations.
 The team confirmed that the insulation slab measures 121 × 51.75 × 11.6 cm, matching
-the cavity length, width and depth. Its rigid collision
-proxy has 2 mm clearance per side to avoid a zero-clearance rigid fit. This is an explicit
-approximation. Slab deformation, physical finger gripping, and an automatic
-robot placement controller are not implemented in this scene. The slab body uses the mean of two weighed slabs (1.440 kg and
+the cavity length, width and depth. The collision geometry has 2 mm horizontal clearance per side. The
+slab uses 13 hinged sections and three spring-loaded surface pads per section.
+A textured skin follows the sections and pads. This approximates lengthwise bending
+and local indentation. Widthwise bending, tearing and robot finger grips are outside
+this model. Use `--rigid` to run the original solid slab. The slab body uses the mean of two weighed slabs (1.440 kg and
 1.515 kg), giving a simulation mass of 1.4775 kg. Frame densities and friction
 are estimates.
 
@@ -84,7 +86,16 @@ reading refers to the bottle base and the unloaded surface was flush with the
 rim at that spot, the remaining local thickness was about 9.6 cm. The total
 bottle mass and contact footprint are still unknown.
 
-These are calibration targets for a future deformable model.
+Run `.venv/bin/python check_slab.py` to compare the model with these experiments.
+The overhang check lets the whole slab settle on a straight table edge under gravity,
+then measures the free tip. A single effective bending rigidity of 1.15 N m² gives
+tip drops of 2.1, 6.2 and 15.5 cm for the three overhangs. This underestimates the
+shortest test by 1.4 cm.
+
+The center indentation check uses a vertically guided 0.50 kg load with an assumed
+5 × 5 cm flat base on one pad. Its base settles about 2.2 cm below the unloaded
+nominal surface. The spring stiffness comes from the center bottle measurement.
+Compression under other footprints and rebound speed still need independent tests.
 
 The [capture set](assets/captures/README.md) includes the original scene photos and
 selected frames from both videos. The [SAM 3D visual meshes](assets/sam3d/README.md)
