@@ -30,6 +30,19 @@
       "tip_drop_m": 0.15
     }
   ],
+  "slab_bottle_test": {
+    "water_mass_kg": 0.5,
+    "samples": [
+      {
+        "location": "near the edge",
+        "reported_depth_below_rim_m": 0.02
+      },
+      {
+        "location": "center",
+        "reported_indentation_m": 0.02
+      }
+    ]
+  },
   "components": [
     {
       "name": "backing",

@@ -77,6 +77,13 @@ at the free tip. The notes do not identify which slab or spot each pair came fro
 | 40 | 7 |
 | 50 | 15 |
 
+In a separate indentation test, the team placed a bottle containing 500 g of water
+near the edge and then in the center. At the center the team reported about 2 cm
+of indentation. At the edge the bottle sank 2 cm below the wooden rim. If the
+reading refers to the bottle base and the unloaded surface was flush with the
+rim at that spot, the remaining local thickness was about 9.6 cm. The total
+bottle mass and contact footprint are still unknown.
+
 These are calibration targets for a future deformable model.
 
 The [capture set](assets/captures/README.md) includes the original scene photos and

@@ -132,6 +132,13 @@ def build(photos, output):
             {"overhang_m": .40, "tip_drop_m": .070},
             {"overhang_m": .50, "tip_drop_m": .150},
         ],
+        "slab_bottle_test": {
+            "water_mass_kg": .500,
+            "samples": [
+                {"location": "near the edge", "reported_depth_below_rim_m": .020},
+                {"location": "center", "reported_indentation_m": .020},
+            ],
+        },
         "components": [{"name": n, "material": m, "center": c, "size": s} for n, m, c, s in components],
         "texture_sources": ["IMG_3457.jpg", "IMG_3462.jpg"],
     }
