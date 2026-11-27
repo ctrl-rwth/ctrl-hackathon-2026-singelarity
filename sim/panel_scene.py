@@ -16,11 +16,15 @@ from .flexible_slab import add_flexible_slab
 ASSETS = Path(__file__).resolve().parents[1] / "assets/panels"
 
 
+# Provisional sliding coefficient for slab contact with OSB and timber.
+SLAB_TRAY_FRICTION = 1.4
+
+
 def vec(values):
     return " ".join(str(float(x)) for x in values)
 
 
-def scene_xml(rim_height=.798, *, rigid=False, split_stands=False):
+def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_friction=SLAB_TRAY_FRICTION):
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     root = ET.Element("mujoco", model="measured_insulation_trays")
     ET.SubElement(root, "compiler", angle="radian")
@@ -88,11 +92,21 @@ def scene_xml(rim_height=.798, *, rigid=False, split_stands=False):
     ET.SubElement(world, "body", name="slab_handle", pos=vec(slab_center), mocap="true")
     ET.SubElement(equality, "weld", name="slab_hold", body1="slab_handle", body2="slab",
                   relpose="0 0 0 1 0 0 0", active="false", solref=".01 1")
+    if not np.isfinite(slab_tray_friction) or slab_tray_friction <= 0:
+        raise ValueError("Slab-tray friction must be finite and positive")
+    # Pair-specific friction leaves finger grip and stand friction independent.
+    contacts = ET.SubElement(root, "contact")
+    for i in (1, 2):
+        for part in dims["components"]:
+            for geom in slab.findall(".//geom[@type='box']"):
+                ET.SubElement(contacts, "pair", geom1=f"panel_{i}_{part['name']}", geom2=geom.get("name"),
+                              condim="3", solref=".01 1",
+                              friction=f"{slab_tray_friction} {slab_tray_friction} .01 .001 .001")
     return root
 
 
-def load_model(rim_height=.798, *, rigid=False):
-    root = scene_xml(rim_height, rigid=rigid)
+def load_model(rim_height=.798, *, rigid=False, slab_tray_friction=SLAB_TRAY_FRICTION):
+    root = scene_xml(rim_height, rigid=rigid, slab_tray_friction=slab_tray_friction)
     return mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
 
 
@@ -145,10 +159,11 @@ def main():
     parser.add_argument("--rim-height", type=float, default=.798, help="Initial top-rim height, metres (measured .798)")
     parser.add_argument("--headless", action="store_true", help="Simulate five seconds without a window")
     parser.add_argument("--rigid", action="store_true", help="Use the original rigid slab for comparison")
+    parser.add_argument("--slab-tray-friction", type=float, default=SLAB_TRAY_FRICTION)
     args = parser.parse_args()
     if not np.isfinite(args.rim_height) or args.rim_height < .20:
         parser.error("Rim height must be finite and at least .20 m for the display stand")
-    scene = Scene(load_model(args.rim_height, rigid=args.rigid))
+    scene = Scene(load_model(args.rim_height, rigid=args.rigid, slab_tray_friction=args.slab_tray_friction))
     print("1/2: select tray | 3: select slab | WASD/QE: move | Arrows: tilt | Z/X: yaw",
           "\nH: hold/release | R: reset | Space: pause. Lift an object before tilting it.", flush=True)
     print("Tray and slab dimensions confirmed. Slab mass uses the sample mean. Stand shape, timber densities and friction are estimates.", flush=True)

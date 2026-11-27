@@ -8,6 +8,7 @@ import numpy as np
 SEGMENTS = 13
 PADS_ACROSS = 3
 BENDING_RIGIDITY = 1.15  # Effective EI in N m², calibrated against the overhang tests.
+BEND_DAMPING = 2.25  # N m s/rad per hinge. Provisional rebound estimate.
 
 
 def values(array):
@@ -55,7 +56,7 @@ def add_flexible_slab(body, dims, deformable=None):
             parent = ET.SubElement(parent, "body", name=f"section_{index}", pos=f"{direction * length} 0 0")
             ET.SubElement(parent, "joint", type="hinge", axis="0 1 0",
                           pos=f"{-direction * length / 2} 0 0", stiffness=str(BENDING_RIGIDITY / length),
-                          damping=".08", limited="true", range="-55 55")
+                          damping=str(BEND_DAMPING), limited="true", range="-55 55")
         # Slab elements contact the tray and external objects, including a test load.
         contact = dict(type="box", material="insulation", contype="2", conaffinity="1",
                        friction=".8 .01 .001", solref=".01 1")
@@ -73,7 +74,7 @@ def add_flexible_slab(body, dims, deformable=None):
                 bind(pad.get("name"), x, (col - 1) * width, wx * wy * top)
             ET.SubElement(pad, "joint", type="slide", axis="0 0 1", range=f"{-depth*.34} 0",
                           stiffness=str(pad_stiffness), damping="2")
-            ET.SubElement(pad, "geom", size=f"{length/2} {width/2} {depth*.21}",
+            ET.SubElement(pad, "geom", name=f"pad_surface_{index}_{col}", size=f"{length/2} {width/2} {depth*.21}",
                           pos=f"0 0 {depth*.29}", mass=str(mass * .15 / PADS_ACROSS), **contact)
         return parent
 

@@ -32,6 +32,31 @@ def bench(dims, overhang):
     return mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
 
 
+def free_rebound(dims):
+    """Release an initially curved half-slab with its centre fixed in zero gravity."""
+    xml = ET.Element("mujoco", model="bend_release")
+    ET.SubElement(xml, "option", timestep=".002", gravity="0 0 0", integrator="implicitfast")
+    ET.SubElement(ET.SubElement(xml, "asset"), "material", name="insulation")
+    slab = ET.SubElement(ET.SubElement(xml, "worldbody"), "body", name="slab")
+    add_flexible_slab(slab, dims)
+    tip = slab.find(f".//body[@name='section_{SEGMENTS-1}']")
+    half_segment = (dims["inner_length"] - .004) / (2 * SEGMENTS)
+    ET.SubElement(tip, "site", name="tip", pos=f"{half_segment} 0 0")
+    model = mujoco.MjModel.from_xml_string(ET.tostring(xml, encoding="unicode"))
+    data = mujoco.MjData(model)
+    for i in range(SEGMENTS // 2 + 1, SEGMENTS):
+        joint = model.body(f"section_{i}").jntadr[0]
+        data.qpos[model.jnt_qposadr[joint]] = .07
+    mujoco.mj_forward(model, data)
+    initial = data.site("tip").xpos[2]
+    peak = 0.
+    for _ in range(round(1 / model.opt.timestep)):
+        mujoco.mj_step(model, data)
+        peak = max(peak, data.site("tip").xpos[2])
+    print(f"Free rebound: initial drop {-initial*1000:.1f} mm | peak past flat {peak*1000:.1f} mm")
+    return np.isfinite(data.qpos).all() and not data.warning.number.any()
+
+
 def run():
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     valid = True
@@ -54,7 +79,7 @@ def run():
             label = "Center bottle"
         print(f"{label}: simulated {100*prediction:.2f} cm, measured {100*measured:.1f} cm")
         valid &= np.isfinite(data.qpos).all() and not data.warning.number.any() and abs(prediction - measured) < tolerance
-    return 0 if valid else 1
+    return 0 if free_rebound(dims) and valid else 1
 
 
 if __name__ == "__main__":
