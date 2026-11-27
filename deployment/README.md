@@ -47,6 +47,7 @@ Every run writes `logs/<policy>_<backend>_<timestamp>.rrd`. On the real robot no
 | `g1/joints.py` | 29-DoF joint names, arm_sdk joint order, hand motor order |
 | `policies/` | `noop`, `hold`, `wave`. Add yours to `REGISTRY` in `policies/__init__.py` |
 | `run_policy.py` | the loop |
+| `scripts/fake_robot.py` | fake G1 over real DDS on loopback: `uv run scripts/fake_robot.py lo`, then `run_policy.py --iface lo [--send]`. Checks CRC of what we send. |
 | `scripts/sync_to_robot.sh` | rsync whole repo to PC2 + `uv sync` there |
 | `third_party/unitree_sdk2_python` | submodule |
 
