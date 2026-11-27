@@ -93,6 +93,48 @@ class RealSenseCamera:
         self.pipe.stop()
 
 
+class RemoteCamera:
+    """Client for scripts/pc2_cam_server.py running on PC2. Blocks per frame, so wrap in ThreadedCamera."""
+
+    def __init__(self, host: str = "192.168.123.164", port: int = 5600):
+        import json
+        import socket
+        import struct
+
+        import cv2
+        self.cv2, self.json, self.struct = cv2, json, struct
+        self.sock = socket.create_connection((host, port), timeout=5.0)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.intr = None
+
+    def _recv(self, n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = self.sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("camera server closed")
+            buf += chunk
+        return bytes(buf)
+
+    def read(self):
+        magic = self._recv(4)
+        if magic != b"RSF1":
+            raise ConnectionError(f"bad frame magic {magic!r}")
+        (hl,) = self.struct.unpack("<I", self._recv(4))
+        hdr = self.json.loads(self._recv(hl))
+        (jl,) = self.struct.unpack("<I", self._recv(4))
+        jpg = self._recv(jl)
+        (dl,) = self.struct.unpack("<I", self._recv(4))
+        dpng = self._recv(dl)
+        bgr = self.cv2.imdecode(np.frombuffer(jpg, np.uint8), self.cv2.IMREAD_COLOR)
+        depth = self.cv2.imdecode(np.frombuffer(dpng, np.uint8), self.cv2.IMREAD_UNCHANGED)
+        self.intr = (hdr["fx"], hdr["fy"], hdr["cx"], hdr["cy"])
+        return self.cv2.cvtColor(bgr, self.cv2.COLOR_BGR2RGB), depth, self.intr
+
+    def close(self):
+        self.sock.close()
+
+
 def make_camera(kind: str):
     if kind in (None, "none"):
         return None
@@ -100,4 +142,6 @@ def make_camera(kind: str):
         return ThreadedCamera(WebcamCamera())
     if kind == "realsense":
         return ThreadedCamera(RealSenseCamera())
+    if kind == "remote":
+        return ThreadedCamera(RemoteCamera())
     raise ValueError(kind)

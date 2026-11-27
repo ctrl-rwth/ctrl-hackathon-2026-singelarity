@@ -29,7 +29,7 @@ uv run run_policy.py --policy wave --sim --spawn              # no robot, fake b
 uv run run_policy.py --policy hold --iface <nic>              # robot: observe + log, sends NOTHING
 uv run run_policy.py --policy hold --iface <nic> --send       # robot: actually commands arms + hands
 uv run run_policy.py --policy noop --sim --camera webcam     # laptop webcam frames into the .rrd
-uv run run_policy.py --policy noop --iface eth0 --camera realsense   # on PC2: head RealSense rgb+depth
+uv run run_policy.py --policy noop --iface <nic> --camera remote     # head RealSense via PC2 streamer (see Camera)
 uv run rerun logs/<file>.rrd                                  # open a recording
 ```
 
@@ -47,6 +47,7 @@ Every run writes `logs/<policy>_<backend>_<timestamp>.rrd`. On the real robot no
 | `g1/joints.py` | 29-DoF joint names, arm_sdk joint order, hand motor order |
 | `policies/` | `noop`, `hold`, `wave`. Add yours to `REGISTRY` in `policies/__init__.py` |
 | `run_policy.py` | the loop |
+| `scripts/pc2_cam_server.py` | runs on PC2, streams RealSense rgb+depth over TCP :5600 |
 | `scripts/fake_robot.py` | fake G1 over real DDS on loopback: `uv run scripts/fake_robot.py lo`, then `run_policy.py --iface lo [--send]`. Checks CRC of what we send. |
 | `scripts/sync_to_robot.sh` | rsync whole repo to PC2 + `uv sync` there |
 | `third_party/unitree_sdk2_python` | submodule |
@@ -110,7 +111,26 @@ Pull recordings back: `rsync -av unitree@192.168.123.164:~/hackathon/deployment/
 
 ## Camera
 
-Head RealSense is USB on PC2, not on DDS, so `--camera realsense` only works when `run_policy.py` runs on PC2. Needs `uv pip install pyrealsense2` there (aarch64 wheel may not exist, then `sudo apt install librealsense2-dev` + build). On a laptop use `--camera webcam` to test the pipeline.
+Head RealSense D435i is USB on PC2, not on DDS. PC2 has no internet and no rerun, but its conda env `teleimager` has pyrealsense2 + opencv. So a tiny stdlib TCP streamer runs there and the laptop pulls frames:
+
+```bash
+# once per robot boot, on PC2 (or from laptop):
+ssh unitree@192.168.123.164 'nohup ~/miniconda3/envs/teleimager/bin/python -u ~/pc2_cam_server.py > ~/pc2_cam_server.log 2>&1 &'
+# laptop
+uv run run_policy.py --policy noop --iface <nic> --camera remote
+```
+
+Copy a new version with `scp scripts/pc2_cam_server.py unitree@192.168.123.164:~/`. Wire format is in the script's docstring. ~10-15 Hz, JPEG rgb + PNG depth (mm) + intrinsics. `--camera realsense` is for running the loop on PC2 itself; `--camera webcam` for laptop-only tests.
+
+## Robot boot checklist (what worked 28 Nov 2026)
+
+1. Laptop NIC `enp0s20f0u2`, NetworkManager profile `g1` = `192.168.123.99/24`. `ping 192.168.123.164`.
+2. Wait ~60 s after power on before expecting `rt/lowstate` (else `TimeoutError`).
+3. Hands: `ssh unitree@192.168.123.164 'cd ~/DFX_inspire_service/build && echo 123 | sudo -S nohup ./inspire_g1 > ~/inspire_g1.log 2>&1 &'`. Then `rt/inspire/state` at ~100 Hz. RH56DFQ works with the DFX bridge.
+4. Camera: start `pc2_cam_server.py` as above.
+5. `uv run run_policy.py --policy noop --iface enp0s20f0u2 --camera remote --spawn`.
+
+PC2 facts: Jetson Orin NX, JetPack 5.1.1, Python 3.8 system, conda envs `tv` (py3.10, unitree_sdk2py, rerun 0.20) and `teleimager` (py3.10, pyrealsense2, cv2, zmq). No internet. SSH key from this laptop installed. Serial: 4x FTDI on `/dev/ttyUSB0-3`, hands on USB1/USB2.
 
 ## Reading recordings back (for offline YOLO etc.)
 

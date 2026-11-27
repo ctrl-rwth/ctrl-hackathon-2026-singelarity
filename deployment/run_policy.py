@@ -24,7 +24,7 @@ def main():
     ap.add_argument("--iface", help="NIC connected to the G1 (real backend)")
     ap.add_argument("--send", action="store_true", help="REAL ROBOT: actually publish commands. Default is observe-only.")
     ap.add_argument("--hz", type=float, default=50.0)
-    ap.add_argument("--camera", choices=["none", "webcam", "realsense"], default="none")
+    ap.add_argument("--camera", choices=["none", "webcam", "realsense", "remote"], default="none")
     ap.add_argument("--cam-hz", type=float, default=15.0, help="image log rate (jpeg into the .rrd)")
     ap.add_argument("--duration", type=float, default=0.0, help="seconds, 0 = until Ctrl-C (sim default 10)")
     ap.add_argument("--spawn", action="store_true", help="open rerun viewer")
