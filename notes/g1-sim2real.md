@@ -17,10 +17,8 @@ For our first hardware comparison, record the same right-hand approach, press an
 
 The laptop scene currently uses an estimated sliding coefficient of 1.4 for slab contact with the backing and rails. The snug physical fit and fibers catching on the timber can also resist insertion. The measured free-slide force and the filmed edge trial will help distinguish those effects. [Raised-edge experiment](../sim/README.md#raised-edge-recovery)
 
-## Layer slip during a tuck
+## Interlocked layers during a tuck
 
-The physical batt has a layered structure. In the current model, 13 hinged sections bend along the length and three pads per section compress through the thickness. Each pad can move only along its local thickness axis. A hand pushing the top inward cannot make it shear past the underside of the same section while the underside catches on the timber. [Slab model](../sim/flexible_slab.py)
+The team observed that the batt has a layered structure and that the layers stay locked together during handling. Model it as one cohesive piece. The current proxy has 13 sections for lengthwise bending and three compressible pads per section. Its hinges and springs approximate the response of the whole batt. [Slab model](../sim/flexible_slab.py)
 
-To measure this, film the exposed cut face side-on. Pick two visible fiber features directly above one another near the caught end, one near the top and one near the bottom. Keep a ruler fixed to the rail in the frame. Press inward on top, then lift. Track each feature's horizontal travel relative to the rail, the tilt of the cut face and any offset left after release. This lets us distinguish shear from the whole end sliding or rotating together.
-
-If the layers slip appreciably, try two coupled layers with limited tangential travel and damping. Keep the total mass, unloaded dimensions, cantilever sag and bottle indentation matched to the measurements. Replay the same recorded arm commands on both materials and compare layer offset, rebound and hands-off seating with the filmed trial.
+Film the exposed cut face side-on as a hand tucks the edge into the tray and lifts away. With a ruler fixed to the rail, compare the local thickness, bend profile and edge height before the push, under load, and one second after release. If the physical batt bunches more strongly or retains a crease, adjust the cohesive model against that observation and recheck the measured cantilever sag and bottle indentation. The recorded arm commands can then be replayed against both versions.
