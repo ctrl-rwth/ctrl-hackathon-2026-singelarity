@@ -308,3 +308,12 @@ simulated seconds. The edge finished 109.9 mm above the rim and failed the
 hands-off seating check. Holding the initial pose finished at 21.4 mm overhang
 and 116.7 mm above the rim. Each subscription query took 4.65–5.15 wall-clock
 seconds. These figures describe one matched start.
+
+[Watch Terra's 50-decision trial from two angles](../assets/previews/terra-50-decision-tuck.mp4).
+On the same 25 mm start, the edge slipped below the rim around 10.5 s. Terra
+later touched the seated slab again and finally lifted both hands clear for
+3.34 s. Final overhang and protrusion were both zero and the full slab passed
+the one-second hands-off seating check. Holding the initial pose for the same
+26 simulated seconds left the edge 115 mm above the rim. This is one trial
+with the one-piece deformable batt. A timed-out query at decision 24 was
+retried after reproducing the first 23 camera frames and arm readings.
