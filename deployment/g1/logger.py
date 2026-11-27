@@ -6,19 +6,28 @@ from pathlib import Path
 import numpy as np
 import rerun as rr
 
+from .blueprint import default_blueprint
 from .joints import ARM_SDK_NAMES, GROUPS, HAND_NAMES, JOINT_NAMES
 from .types import Action, Obs
 
 
 class RerunLogger:
     def __init__(self, app_id: str = "g1", save: str | None = None, spawn: bool = False, connect: str | None = None):
-        rr.init(app_id, spawn=spawn)
+        rr.init(app_id)
+        sinks = []
+        if spawn:
+            rr.spawn(connect=False)
+            sinks.append(rr.GrpcSink())                       # default localhost:9876
         if connect:
-            rr.connect_grpc(connect)
+            url = connect if "://" in connect else f"rerun+http://{connect}/proxy"
+            sinks.append(rr.GrpcSink(url=url))
         self.save_path = save
         if save:
             Path(save).parent.mkdir(parents=True, exist_ok=True)
-            rr.save(save)
+            sinks.append(rr.FileSink(save))
+        if sinks:
+            rr.set_sinks(*sinks)                              # tee: viewer AND file at the same time
+        rr.send_blueprint(default_blueprint())
         self._static()
 
     def _static(self):
@@ -70,7 +79,7 @@ class RerunLogger:
             self._pinhole_done = True
         rr.log("obs/cam/rgb", rr.Image(o.rgb).compress(jpeg_quality=jpeg_quality))
         if o.depth is not None:
-            rr.log("obs/cam/depth", rr.DepthImage(o.depth, meter=1000.0))
+            rr.log("obs/cam/depth", rr.DepthImage(o.depth, meter=1000.0, depth_range=(0.2, 3.0)))
 
     def act(self, a: Action, o: Obs, sent: bool, weight_applied: float):
         rr.set_time("t", duration=o.t)
