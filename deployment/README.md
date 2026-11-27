@@ -28,6 +28,8 @@ The SDK is a submodule installed editable because its `setup.py` forgets to ship
 uv run run_policy.py --policy wave --sim --spawn              # no robot, fake backend, opens viewer
 uv run run_policy.py --policy hold --iface <nic>              # robot: observe + log, sends NOTHING
 uv run run_policy.py --policy hold --iface <nic> --send       # robot: actually commands arms + hands
+uv run run_policy.py --policy noop --sim --camera webcam     # laptop webcam frames into the .rrd
+uv run run_policy.py --policy noop --iface eth0 --camera realsense   # on PC2: head RealSense rgb+depth
 uv run rerun logs/<file>.rrd                                  # open a recording
 ```
 
@@ -40,6 +42,7 @@ Every run writes `logs/<policy>_<backend>_<timestamp>.rrd`. On the real robot no
 | `g1/types.py` | `Obs` and `Action` dataclasses, the policy contract |
 | `g1/robot.py` | `G1Robot`: `wait_ready()`, `observe()`, `act()`, `close()`. Logs everything. |
 | `g1/backends.py` | `SimBackend` (first-order lag, no robot) and `DdsBackend` (real) |
+| `g1/camera.py` | `webcam` (opencv) and `realsense` (pyrealsense2, aligned depth) grabbers, background thread |
 | `g1/logger.py` | rerun entity layout |
 | `g1/joints.py` | 29-DoF joint names, arm_sdk joint order, hand motor order |
 | `policies/` | `noop`, `hold`, `wave`. Add yours to `REGISTRY` in `policies/__init__.py` |
@@ -80,6 +83,7 @@ Hand data only flows if the `inspire_g1` binary from [dfx_inspire_service](https
 | `obs/joints/{q,dq,tau}/<limb>` | per limb group |
 | `obs/imu/{rpy,gyro,accel,pose}` | |
 | `obs/hand/{right,left}` | |
+| `obs/cam/rgb`, `obs/cam/depth`, `obs/cam` | JPEG frames at `--cam-hz` (default 15), depth in mm, pinhole intrinsics |
 | `act/arm_q`, `act/arm_err` | commanded target and target minus current |
 | `act/hand/{right,left}` | |
 | `act/weight`, `act/sent` | ramped blend weight, whether it was published |
@@ -105,4 +109,16 @@ Pull recordings back: `rsync -av unitree@192.168.123.164:~/hackathon/deployment/
 
 ## Camera
 
-Not logged yet. Head RealSense is on PC2, not on DDS. Next step: grab on PC2 with pyrealsense2 and log `rr.Image` from the same loop.
+Head RealSense is USB on PC2, not on DDS, so `--camera realsense` only works when `run_policy.py` runs on PC2. Needs `uv pip install pyrealsense2` there (aarch64 wheel may not exist, then `sudo apt install librealsense2-dev` + build). On a laptop use `--camera webcam` to test the pipeline.
+
+## Reading recordings back (for offline YOLO etc.)
+
+```bash
+uv run rerun server -d runs=logs/          # serves every .rrd in logs/ on port 51234
+```
+```python
+from rerun.catalog import CatalogClient
+ds = CatalogClient("rerun+http://localhost:51234").get_dataset(name="runs")
+tbl = ds.filter_contents("obs/cam/rgb").reader(index="t").to_arrow_table()   # columns: t, wall, EncodedImage:blob (jpeg bytes)
+```
+Needs the `rerun-sdk[catalog]` extra, already in `pyproject.toml`.

@@ -5,9 +5,14 @@ description = "Deployment + rerun logging for Unitree G1 (Insulate the Wall hack
 requires-python = ">=3.10,<3.11"
 dependencies = [
     "unitree-sdk2py",
-    "rerun-sdk",
+    "rerun-sdk[catalog]",
     "numpy",
     "opencv-python",
+]
+
+[project.optional-dependencies]
+perception = [
+    "ultralytics>=8.4.123",
 ]
 
 [tool.uv.sources]

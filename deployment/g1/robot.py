@@ -4,13 +4,14 @@ import time
 import numpy as np
 
 from .backends import Backend, DdsBackend, SimBackend
+from .camera import make_camera
 from .logger import RerunLogger
 from .types import Action, Obs
 
 
 class G1Robot:
     def __init__(self, backend: str = "sim", iface: str | None = None, send: bool = False,
-                 hz: float = 50.0, weight_ramp_s: float = 2.0,
+                 hz: float = 50.0, weight_ramp_s: float = 2.0, camera: str = "none", cam_hz: float = 15.0,
                  save: str | None = None, spawn: bool = False, connect: str | None = None, app_id: str = "g1"):
         self.hz = hz
         self.dt = 1.0 / hz
@@ -18,7 +19,10 @@ class G1Robot:
         self.send = send if backend == "dds" else True
         self.log = RerunLogger(app_id=app_id, save=save, spawn=spawn, connect=connect)
         self.backend: Backend = SimBackend(hz=hz) if backend == "sim" else DdsBackend(iface, send)
-        self.log.meta(backend=backend, iface=iface, send=self.send, hz=hz, started=time.strftime("%Y-%m-%d %H:%M:%S"))
+        self.camera = make_camera(camera)
+        self.cam_period = 1.0 / cam_hz
+        self._t_last_cam = -1e9
+        self.log.meta(backend=backend, iface=iface, send=self.send, hz=hz, camera=camera, started=time.strftime("%Y-%m-%d %H:%M:%S"))
         self._t_first_act = None
         self._last_obs: Obs | None = None
         self.step = 0
@@ -40,6 +44,12 @@ class G1Robot:
             o = self._last_obs
         self._last_obs = o
         self.log.obs(o)
+        if self.camera is not None and o.t - self._t_last_cam >= self.cam_period:
+            rgb, depth, intr = self.camera.read()
+            if rgb is not None:
+                o.rgb, o.depth = rgb, depth
+                self.log.cam(o, intr)
+                self._t_last_cam = o.t
         return o
 
     def act(self, a: Action | None) -> float:
@@ -67,5 +77,7 @@ class G1Robot:
     def close(self):
         self.log.text("closing, releasing arm_sdk")
         self.backend.close()
+        if self.camera is not None:
+            self.camera.close()
         if self.log.save_path:
             print(f"saved {self.log.save_path}  ->  uv run rerun {self.log.save_path}")

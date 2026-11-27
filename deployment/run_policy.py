@@ -24,6 +24,8 @@ def main():
     ap.add_argument("--iface", help="NIC connected to the G1 (real backend)")
     ap.add_argument("--send", action="store_true", help="REAL ROBOT: actually publish commands. Default is observe-only.")
     ap.add_argument("--hz", type=float, default=50.0)
+    ap.add_argument("--camera", choices=["none", "webcam", "realsense"], default="none")
+    ap.add_argument("--cam-hz", type=float, default=15.0, help="image log rate (jpeg into the .rrd)")
     ap.add_argument("--duration", type=float, default=0.0, help="seconds, 0 = until Ctrl-C (sim default 10)")
     ap.add_argument("--spawn", action="store_true", help="open rerun viewer")
     ap.add_argument("--connect", metavar="HOST:PORT", help="stream to a remote rerun viewer")
@@ -42,6 +44,7 @@ def main():
         input("Enter to continue, Ctrl-C to abort... ")
 
     robot = G1Robot(backend=backend, iface=args.iface, send=args.send, hz=args.hz,
+                    camera=args.camera, cam_hz=args.cam_hz,
                     save=save, spawn=args.spawn, connect=args.connect)
     policy = REGISTRY[args.policy]()
     obs = robot.wait_ready(args.ready_timeout)

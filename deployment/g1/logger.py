@@ -58,6 +58,20 @@ class RerunLogger:
             rr.log("obs/hand/left", rr.Scalars(o.hand_q[6:]))
         rr.log("obs/motor_temp_max", rr.Scalars([float(o.motor_temp.max())]))
 
+    def cam(self, o: Obs, intr=None, jpeg_quality: int = 80):
+        if o.rgb is None:
+            return
+        rr.set_time("t", duration=o.t)
+        rr.set_time("wall", timestamp=time.time())
+        h, w = o.rgb.shape[:2]
+        if intr is not None and not getattr(self, "_pinhole_done", False):
+            fx, fy, cx, cy = intr
+            rr.log("obs/cam", rr.Pinhole(focal_length=[fx, fy], principal_point=[cx, cy], width=w, height=h), static=True)
+            self._pinhole_done = True
+        rr.log("obs/cam/rgb", rr.Image(o.rgb).compress(jpeg_quality=jpeg_quality))
+        if o.depth is not None:
+            rr.log("obs/cam/depth", rr.DepthImage(o.depth, meter=1000.0))
+
     def act(self, a: Action, o: Obs, sent: bool, weight_applied: float):
         rr.set_time("t", duration=o.t)
         rr.set_time("wall", timestamp=time.time())

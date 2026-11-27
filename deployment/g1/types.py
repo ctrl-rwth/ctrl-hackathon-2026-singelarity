@@ -19,6 +19,8 @@ class Obs:
     hand_q: np.ndarray            # (12,) Inspire fingers, 0 closed .. 1 open; nan if no hand data yet
     motor_temp: np.ndarray        # (29,) [C]
     tick: int = 0
+    rgb: np.ndarray | None = None      # (H,W,3) uint8, if a camera is attached
+    depth: np.ndarray | None = None    # (H,W) uint16 mm, RealSense only
 
     @property
     def arm_q(self) -> np.ndarray:
