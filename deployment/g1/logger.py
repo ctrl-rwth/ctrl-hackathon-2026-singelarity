@@ -1,5 +1,6 @@
 """Everything observed and commanded goes through here into rerun."""
 import json
+import math
 import time
 from pathlib import Path
 
@@ -16,6 +17,17 @@ def _intensity_colors(i: np.ndarray) -> np.ndarray:
     c = np.empty((len(v), 3), dtype=np.uint8)
     c[:, 0] = (255 * v).astype(np.uint8); c[:, 1] = (255 * (1 - abs(v - 0.5) * 2)).astype(np.uint8); c[:, 2] = (255 * (1 - v)).astype(np.uint8)
     return c
+
+
+# Fixed mounts from g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf, relative to torso_link (x fwd, y left, z up).
+MID360_XYZ, MID360_RPY = (0.0002835, 0.00003, 0.428434), (math.pi, 0.05112069379091391, 0.0)   # upside down!
+D435_XYZ, D435_RPY = (0.0576235, 0.01753, 0.42987), (0.0, 0.8307767239493009, 0.0)              # pitched 47.6 deg down
+
+
+def rpy_to_quat_xyzw(r, p, y):
+    """URDF rpy (fixed-axis roll, pitch, yaw: R = Rz(y) Ry(p) Rx(r)) to xyzw quaternion."""
+    cr, sr, cp, sp, cy, sy = math.cos(r / 2), math.sin(r / 2), math.cos(p / 2), math.sin(p / 2), math.cos(y / 2), math.sin(y / 2)
+    return [sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy, cr * cp * cy + sr * sp * sy]
 
 
 class RerunLogger:
@@ -38,6 +50,10 @@ class RerunLogger:
         self._static()
 
     def _static(self):
+        rr.log("obs", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+        rr.log("obs/lidar", rr.Transform3D(translation=MID360_XYZ, rotation=rr.Quaternion(xyzw=rpy_to_quat_xyzw(*MID360_RPY))), static=True)
+        rr.log("obs/cam", rr.Transform3D(translation=D435_XYZ, rotation=rr.Quaternion(xyzw=rpy_to_quat_xyzw(*D435_RPY))), static=True)
+        rr.log("obs/torso", rr.TransformAxes3D(0.2), static=True)
         for group, idxs in GROUPS.items():
             names = [JOINT_NAMES[i] for i in idxs]
             for f in ("q", "dq", "tau"):
@@ -82,7 +98,7 @@ class RerunLogger:
         h, w = o.rgb.shape[:2]
         if intr is not None and not getattr(self, "_pinhole_done", False):
             fx, fy, cx, cy = intr
-            rr.log("obs/cam", rr.Pinhole(focal_length=[fx, fy], principal_point=[cx, cy], width=w, height=h), static=True)
+            rr.log("obs/cam", rr.Pinhole(focal_length=[fx, fy], principal_point=[cx, cy], width=w, height=h, camera_xyz=rr.ViewCoordinates.FLU, image_plane_distance=0.5), static=True)
             self._pinhole_done = True
         rr.log("obs/cam/rgb", rr.Image(o.rgb).compress(jpeg_quality=jpeg_quality))
         if o.depth is not None:
