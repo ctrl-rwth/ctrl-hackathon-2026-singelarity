@@ -4,7 +4,7 @@
 Recorded side: ~/gm461_recordings/_depth/<take>/{clouds,heights}.npz and tray.json from tools/rec_depth.py,
 colour frames from ~/gm461_recordings/_frames/<take>/. All local (the recordings are confidential); the .rrd
 is written next to them. The sim repeats the take with the calibrated slab (timber 1.3, 10 mm oversize):
-settled 15 cm too close (shown from frame 24), two-hand push (frames 39-43), wedged (43-47), 35 N press on the
+settled 15 cm too close (shown from frame 24; times from frames.csv, ~4.2 fps), two-hand push (frames 39-43), wedged (43-47), 35 N press on the
 near part (47-53), then as it ends.
 
     python runs/tests/viz_booth18.py [--spawn]
@@ -24,12 +24,26 @@ import slab_calib as sc                                     # noqa: E402
 TAKE = "2026-11-28_17-04-33_booth_18"
 DEPTH = Path.home() / "gm461_recordings/_depth" / TAKE
 FRAMES = Path.home() / "gm461_recordings/_frames" / TAKE
-FPS = 8.0
+RECORDING = Path.home() / "gm461_recordings" / TAKE
 INNER, RIM, CAVITY = np.array([1.21, 0.5175]) / 2, 0.05, 0.116
 
 
+def _times():
+    """Seconds since the first frame, from the recording's host timestamps (the take runs at ~4.2 fps,
+    not the 8 fps the camera preset says)."""
+    import csv
+    rows = list(csv.DictReader(open(RECORDING / "frames.csv")))
+    t0 = float(rows[0]["host_unix_time"])
+    return {int(r["frame_index"]): float(r["host_unix_time"]) - t0 for r in rows}
+
+
+TIMES = _times()
+
+
 def t_of(frame):
-    return frame / FPS
+    """Time of a (possibly fractional) frame number, interpolated between frame timestamps."""
+    lo = int(np.floor(frame)); hi = min(lo + 1, max(TIMES))
+    return TIMES[lo] + (frame - lo) * (TIMES[hi] - TIMES[lo])
 
 
 def tray_lines():
