@@ -58,14 +58,18 @@ class SlabClearance:
         if include_shoulders:
             fixtures = sorted(gym.tray_geoms | {g for g in range(gym.model.ngeom)
                                                 if gym.model.geom(g).name.startswith("stand")})
-            pairs = [(geom, fixture) for hand in self.hands for geom, _, _ in hand for fixture in fixtures]
-            self.moving, self.fixture = np.array(pairs).T
+            pairs = [(side, geom, fixture) for side, shapes in enumerate(self.hands)
+                     for geom, _, _ in shapes for fixture in fixtures]
+            self.fixture_side, self.moving, self.fixture = np.array(pairs).T
             radii = gym.model.geom_rbound
             self.fixture_bound = (radii[self.moving] + radii[self.fixture] + .012)**2
 
-    def near_fixture(self, model, data):
+    def near_fixture(self, model, data, hand=None):
         delta = data.geom_xpos[self.moving] - data.geom_xpos[self.fixture]
-        candidates = np.flatnonzero(np.einsum("ij,ij->i", delta, delta) < self.fixture_bound)
+        near = np.einsum("ij,ij->i", delta, delta) < self.fixture_bound
+        if hand is not None:
+            near &= self.fixture_side == hand
+        candidates = np.flatnonzero(near)
         for pair in candidates:
             geom, fixture = self.moving[pair], self.fixture[pair]
             if mujoco.mj_geomDistance(model, data, geom, fixture, .012, None) < .012:
@@ -161,7 +165,8 @@ def plan_contact(gym, grid, hand, xy, surface, *, check_hover=False):
                 mujoco.mj_kinematics(gym.model, gym.ik)
                 hover_error = max(hover_error, np.linalg.norm(gym.ik.site_xpos[gym.palms[hand]]-hover))
             hover_joints = gym.ik.qpos[gym.qpos_addresses[gym.arm[hand]]].copy()
-            if hover_error > .025 or min(grid.gaps(gym.ik, hand)[:2]) < .020:
+            if (hover_error > .025 or min(grid.gaps(gym.ik, hand)[:2]) < .020
+                    or grid.near_fixture(gym.model, gym.ik, hand) is not None):
                 continue
         goal = np.r_[xy, surface+.045]
         gym.solve_palm(hand, goal, rotation)
@@ -174,6 +179,9 @@ def plan_contact(gym, grid, hand, xy, surface, *, check_hover=False):
         mujoco.mj_kinematics(gym.model, gym.ik)
         palm, other, link = grid.gaps(gym.ik, hand)
         if not np.isfinite(palm):
+            continue
+        if check_hover and (grid.near_fixture(gym.model, gym.ik, hand) is not None
+                            or grid.gaps(gym.ik, hand, protected_only=True)[1] < .012):
             continue
         error = np.linalg.norm(gym.ik.site_xpos[gym.palms[hand]]-goal)
         cost = 3*max(.010-(other-palm), 0.) + abs(palm+.001) + error + hover_error
@@ -197,7 +205,7 @@ def choose_slide_patches(gym, grid, points, z, xy, surface, plans):
             if band.sum() < 30:
                 continue
             edge = np.percentile(points[band,1], 4)
-            for inset in (.035, .10):
+            for inset in (.035, .10, .16):
                 patch = np.array([x, edge+inset])
                 values = z[np.linalg.norm(points-patch, axis=1)<.035]
                 if len(values) < 8:

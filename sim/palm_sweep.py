@@ -99,7 +99,7 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
         row["phase"] = "approach"
         if encoder_slide:
             joints = np.concatenate([plan[4] for plan in plans])
-            contact_grid = SlabClearance(gym, points, z, include_shoulders=True)
+            contact_grid = SlabClearance(gym, points, z, include_shoulders=True, pad_cells=1)
             execute_slide(gym, grid, contact_grid, hover, joints, center, yaw, target, row)
             gym.advance(250)
             if "result" in row:
