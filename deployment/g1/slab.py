@@ -61,9 +61,15 @@ def to_box_frame(pts_opt: np.ndarray, robot_xyyaw, box_world_xyyaw, rpy=(0.0, 0.
     return (M[:3, :3] @ pts_opt.T).T + M[:3, 3]
 
 
-def estimate(depth_mm, intr, robot_xyyaw, box_world_xyyaw, rpy=(0.0, 0.0, 0.0), step: int = 3,
-             slab_above_base: float = 0.02, z_off_prior: float | None = None) -> SlabEstimate | None:
-    pts = to_box_frame(backproject(depth_mm, intr, step), robot_xyyaw, box_world_xyyaw, rpy)
+def estimate(depth_mm, intr, robot_xyyaw=None, box_world_xyyaw=None, rpy=(0.0, 0.0, 0.0), step: int = 3,
+             slab_above_base: float = 0.02, z_off_prior: float | None = None, T_box_opt=None) -> SlabEstimate | None:
+    """Either (robot pose, box pose in the world, IMU rpy) or a direct 4x4 `T_box_opt` (optical frame -> box
+    frame, e.g. from boxdepth.fit_box_depth, which also carries the measured plane tilt)."""
+    if T_box_opt is not None:
+        po = backproject(depth_mm, intr, step)
+        pts = (T_box_opt[:3, :3] @ po.T).T + T_box_opt[:3, 3]
+    else:
+        pts = to_box_frame(backproject(depth_mm, intr, step), robot_xyyaw, box_world_xyyaw, rpy)
     x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
     inside = (x > -0.05) & (x < BOX_L + 0.05) & (y > -0.05) & (y < BOX_W + 0.05)
     if inside.sum() < 100:
