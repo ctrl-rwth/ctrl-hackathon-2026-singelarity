@@ -34,7 +34,7 @@ def sample_pose(rng, kind, *, wide=False):
 
 
 class FrontGym(G1Scene):
-    def __init__(self, friction, *, camera_background=False, stance="front", gentle=False, hand="both", end_distance=.84, rim_height=RIM, standing=False):
+    def __init__(self, friction, *, camera_background=False, stance="front", gentle=False, hand="both", end_distance=.84, rim_height=RIM, standing=False, front_distance=.60625):
         self.rim = rim_height
         self.enabled_hands = {"both": (0, 1), "left": (0,), "right": (1,)}[hand]
         self.gentle = gentle
@@ -49,7 +49,7 @@ class FrontGym(G1Scene):
             pelvis.insert(0, ET.Element("freejoint", name="g1_root"))
         xyz = np.fromstring(pelvis.get("pos"), sep=" ")
         station = np.fromstring(xml.find(".//body[@name='panel_1']").get("pos"), sep=" ")
-        positions = {"front": (0, -.94), "left-end": (-end_distance, station[1]),
+        positions = {"front": (0, station[1]-front_distance), "left-end": (-end_distance, station[1]),
                      "right-end": (end_distance, station[1])}
         quaternions = {"front": [2**-.5, 0, 0, 2**-.5], "left-end": [1, 0, 0, 0],
                        "right-end": [np.cos(np.pi/2), 0, 0, np.sin(np.pi/2)]}

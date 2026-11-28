@@ -92,3 +92,5 @@ python -m sim.motion_trials --seed 72 --seeds 2 --wide-starts --motions palm-swe
 ```
 
 In the first trial, both palms contacted the slab during both sweeps with zero measured thumb impulse. The final transverse displacement was −86.8 mm, compared with −86.7 mm after the same 23,800 ticks at rest. The eight wide starts yielded five guarded returns to park and three protection stops. Zero reached the cavity or the verified on-rail stopping pose. [Trial records](palm-sweep.jsonl)
+
+The experimental `front-edge-push` skill surveys the exposed long face and targets two points below the top surface. Run `python -m sim.motion_trials --seed 71 --families toward --motions front-edge-push --decisions 1 --front-distance .80 --matched-idle` to reproduce the standing-distance trial. At 0.80 m the approach missed its waypoint and the 5 N right-thumb guard stopped withdrawal. This trial provides no successful displacement measurement. [Recorded trial](front-edge-push.jsonl)
