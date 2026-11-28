@@ -87,7 +87,7 @@ class LiveGM461(threading.Thread):
         import tysdk as T
         self.T, self.out, self.fps, self.stereo, self.rgb_target = T, out, fps, stereo, rgb_target
         self.calib, self.dev, self.stop_ev = None, None, threading.Event()
-        self.n, self.drops, self.last_frame = 0, 0, time.time()
+        self.n, self.drops, self.last_frame, self.n_none = 0, 0, time.time(), 0
         T.init()                                   # once per process
         self._open()
 
@@ -128,17 +128,21 @@ class LiveGM461(threading.Thread):
 
     def run(self):
         T = self.T
+        self.last_frame = time.time()
         names = {T.TY_COMPONENT_IR_CAM_LEFT: "left", T.TY_COMPONENT_IR_CAM_RIGHT: "right", T.TY_COMPONENT_RGB_CAM: "rgb", T.TY_COMPONENT_DEPTH_CAM: "depth"}
         last_id = None
         while not self.stop_ev.is_set():
             try:
-                if getattr(self.dev, "offline", False) or time.time() - self.last_frame > 6.0:
-                    raise T.TYError("offline / no frames for 6 s")
+                if getattr(self.dev, "offline", False):
+                    raise RuntimeError("device reported offline")
+                if time.time() - self.last_frame > 6.0:
+                    raise RuntimeError(f"no frames for 6 s ({self.n} frames so far, {self.n_none} empty fetches)")
                 f = self.dev.fetch(1000)
             except Exception as e:
                 print("GM461 error:", str(e)[:120], "-> reconnect", flush=True)
                 self._reconnect(); self.last_frame = time.time(); last_id = None; continue
             if f is None:
+                self.n_none += 1
                 continue
             now = time.time(); self.last_frame = now
             data = {}
@@ -321,6 +325,7 @@ def main():
     ap.add_argument("--latency", type=float, default=0.15, help="s from exposure to host receive (device clock not synced)")
     ap.add_argument("--tags", default=str(HERE.parent / "config/tags_box.json"))
     ap.add_argument("--spawn", action="store_true"); ap.add_argument("--connect")
+    ap.add_argument("--snapshot", metavar="DIR", help="save the latest RGB + depth images here every 10 s (debugging)")
     a = ap.parse_args()
 
     frames = Latest()
@@ -350,8 +355,23 @@ def main():
     hm = HeightMap(keep_s=1.5, alpha=0.6)
     prior, seq, last_jpeg, n_out, t_rate, t_stat = None, 0, 0.0, 0, 0.0, time.time()
     proc_ms = []
+    t_dbg = t_snap = 0.0
     while True:
+        if time.time() - t_dbg > 5.0:
+            t_dbg = time.time()
+            if pose.T_cam_box is None:
+                print(f"extcam: frames {src.n} (empty fetches {getattr(src, 'n_none', 0)}, drops {src.drops}), no camera pose yet: "
+                      f"tag sightings {dict((i, len(v)) for i, v in pose.obs.items())} (need >= 3 each on >= 2 tags)", flush=True)
         fr, seq = frames.get(seq, timeout=2.0)
+        if a.snapshot and fr is not None and time.time() - t_snap > 10.0:
+            t_snap = time.time()
+            Path(a.snapshot).mkdir(parents=True, exist_ok=True)
+            if fr.rgb:
+                open(Path(a.snapshot) / "ext_rgb.jpg", "wb").write(fr.rgb)
+            if fr.depth is not None:
+                cv2.imwrite(str(Path(a.snapshot) / "ext_depth.png"), cv2.applyColorMap(cv2.convertScaleAbs(fr.depth, alpha=255.0 / 3000), cv2.COLORMAP_TURBO))
+            print(f"extcam: snapshot -> {a.snapshot} (rgb {len(fr.rgb) if fr.rgb else 0} B, depth {None if fr.depth is None else fr.depth.shape}"
+                  f"{'' if fr.depth is None else f', median {np.median(fr.depth[fr.depth > 0]) if (fr.depth > 0).any() else 0:.0f} mm, valid {(fr.depth > 0).mean():.0%}'})", flush=True)
         if fr is None:
             if getattr(src, "done", False):
                 print("replay finished"); break
@@ -365,6 +385,15 @@ def main():
         if gray is not None:
             pose.add(gray, t_obs)
         if pose.T_cam_box is None:
+            # no tags yet: still stream the images so the camera can be aimed / watched; no grid, no slab
+            if fr.rgb and fr.t - last_jpeg > 1.0 / a.jpeg_hz:
+                last_jpeg = fr.t
+                dp = None
+                if fr.depth is not None:
+                    dp = cv2.imencode(".png", (fr.depth[::2, ::2].astype(np.float32) * float(c.get("DepthScaleUnit") or 1.0)).astype(np.uint16))[1].tobytes()
+                header = {"t": t_obs, "seq": fr.seq, "T_box_cam": None, "T_box_rect": None, "K_rgb": K_rgb.tolist(), "rgb_wh": [1280, 960],
+                          "levelled": False, "slab": None, "grid": {"shape": [0, 0]}, "proc_ms": 0.0, "pose_info": "no camera pose (no tags in view)"}
+                pub.box.put(pack(header, None, None, fr.rgb, dp))
             continue
         T_box_rect = inv(pose.T_cam_box) @ T_left_rgb @ T(R_L.T)
         # depth (rectified-left frame) -> points

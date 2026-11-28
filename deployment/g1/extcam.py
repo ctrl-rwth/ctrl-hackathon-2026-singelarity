@@ -20,7 +20,7 @@ MAGIC = b"EXT1"
 class ExtCamMsg:
     t: float                        # observation time (host clock)
     seq: int
-    T_box_cam: np.ndarray           # RGB camera pose in the box frame (4x4)
+    T_box_cam: np.ndarray | None    # RGB camera pose in the box frame (4x4); None until tags were seen
     K_rgb: np.ndarray
     rgb_wh: tuple
     slab: dict | None               # the server's own slab fit (fit_slab dict) or None
@@ -75,7 +75,7 @@ class ExtCamClient(threading.Thread):
                         g, cl, j, dp = _recv_block(s), _recv_block(s), _recv_block(s), _recv_block(s)
                         grid = np.frombuffer(zlib.decompress(g), np.float16).astype(np.float32).reshape(h["grid"]["shape"]) if g else None
                         cloud = np.frombuffer(cl, np.float16).astype(np.float32).reshape(-1, 3) if cl else None
-                        m = ExtCamMsg(h["t"], h["seq"], np.array(h["T_box_cam"]), np.array(h["K_rgb"]), tuple(h["rgb_wh"]), h.get("slab"),
+                        m = ExtCamMsg(h["t"], h["seq"], (np.array(h["T_box_cam"]) if h.get("T_box_cam") is not None else None), np.array(h["K_rgb"]), tuple(h["rgb_wh"]), h.get("slab"),
                                       grid, cloud, j or None, dp or None, bool(h.get("levelled")), float(h.get("proc_ms", 0)), h.get("pose_info", ""), time.time())
                         with self._lock:
                             self._msg = m; self.n_rx += 1
