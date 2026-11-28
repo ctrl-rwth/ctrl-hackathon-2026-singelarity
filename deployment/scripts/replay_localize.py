@@ -27,7 +27,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from g1.aruco import ArucoLocalizer  # noqa: E402
 from g1.blueprint import default_blueprint  # noqa: E402
 from g1 import slab as slabmod  # noqa: E402
-from g1.geometry import T_2d, inv, pose2d  # noqa: E402
+from g1.boxdepth import fit_box_depth  # noqa: E402
+from g1.geometry import T_2d, inv, pose2d, quat_xyzw  # noqa: E402
 from g1.logger import RerunLogger  # noqa: E402
 from g1.types import empty_obs  # noqa: E402
 from g1.boxfit import BOX_H, BOX_L, BOX_W, fit_box  # noqa: E402
@@ -87,15 +88,29 @@ def fuse_pass(ds, a, T_l):
             if fuse.have_fix:
                 o.world_xyyaw = fuse.pose(); o.fix_fresh = not fuse.stale(t)
                 log.pose(o, fuse); trail.append(fuse.pose())
-        elif kind == "depth" and last_good is not None and t - last_good[0] < 2.0 and t - t_last_slab >= 0.2:
-            # slab map from the box pose RELATIVE to the torso at this moment (latest good lidar fit), not the world estimate
+        elif kind == "depth" and t - t_last_slab >= 0.2:
+            # close range: box pose from the DEPTH cloud itself (rim/base planes), then the slab map in that frame
             t_last_slab = t
             fm = dfmt[i][0]; buf = dbuf[i][0] if isinstance(dbuf[i], list) else dbuf[i]
             depth = np.frombuffer(bytes(buf), np.uint16).reshape(fm["height"], fm["width"])
             k = int(np.argmin(np.abs(rts - t))); r_ = rpy[k] if rpy[k] is not None else [0, 0, 0]
             r_ = r_[0] if isinstance(r_[0], (list, tuple)) else r_
-            robot_in_box = pose2d(inv(T_2d(*last_good[1].origin)))
-            est = slabmod.estimate(depth, intr, robot_in_box, box_world, rpy=(float(r_[0]), float(r_[1]), 0.0), z_off_prior=z_prior)
+            r_ = (float(r_[0]), float(r_[1]), 0.0)
+            fd = fit_box_depth(depth, intr, rpy=r_)
+            est = None
+            rr.set_time("t", duration=t)
+            if fd is not None:
+                ox, oy, yaw = fd.origin
+                rr.log("obs/box_depth", rr.Transform3D(translation=fd.T_torso_box[:3, 3], rotation=rr.Quaternion(xyzw=quat_xyzw(fd.T_torso_box[:3, :3]))))
+                rr.log("obs/box_depth/outline", rr.Boxes3D(centers=[[BOX_L / 2, BOX_W / 2, -BOX_H / 2]], half_sizes=[[BOX_L / 2, BOX_W / 2, BOX_H / 2]], colors=[[80, 220, 255]], labels=[f"depth box {fd.surface} q{fd.quality:.2f} tilt {fd.tilt_deg:.0f}"]))
+                rr.log("obs/box_depth/fit", rr.Scalars([ox, oy, yaw, fd.quality, fd.tilt_deg]))
+                if fd.quality >= 0.5:
+                    z = pose2d(T_2d(*box_world) @ inv(T_2d(ox, oy, yaw)))
+                    s_ = 0.04 / max(fd.quality, 0.5)
+                    acc = fuse.update_fix(z, R=np.diag([s_ * s_, s_ * s_, math.radians(3.0) ** 2]), t=t)
+                    n_meas += 1; fixes.append((z[0], z[1], acc))
+                    rr.log("world/fix", rr.Points3D([[z[0], z[1], 0.0]], radii=0.03, colors=[[80, 220, 255] if acc else [120, 120, 120]]))
+                est = slabmod.estimate(depth, intr, T_box_opt=fd.T_box_opt(r_), z_off_prior=0.0)
             if est is not None:
                 z_prior = est.z_off; n_slab += 1; last_est = est
                 log.slab(o, est, box_world)
