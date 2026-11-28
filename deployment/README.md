@@ -154,6 +154,17 @@ uv run scripts/replay_localize.py logs/run.rrd --tags config/tags_box.json      
 
 Not yet verified on hardware: odom frame/yaw semantics, `Move` behaviour in AI mode (FSM 802), real tag detections.
 
+## Slab + fill from the depth camera (`--slab`)
+
+`g1/slab.py`. Needs the box pose in the world (`--box-world` or placed via lidar/tags) and a localizer fix. Per depth frame (~37 ms):
+depth -> points in the optical frame -> torso (URDF mount, IMU roll/pitch) -> box frame -> z offset from the rim-ring points (torso height above the rim is not known) -> 1 cm height map over the cavity (median per cell) -> slab mask = cells more than 2 cm above the cavity base.
+
+Outputs (rerun `slab/*`, `world/box/top/*`): `fill` = slab cells / seen cells, `proud` = share of slab cells above the rim, `seen` = cavity cells with depth, `z_mean`/`z_max` above the rim, slab min-area rectangle in box frame (cx, cy, yaw, L, W), coloured cavity points in the 3D view, height-map image (blue = base, yellow = rim, red = 8 cm proud).
+
+Synthetic render test (robot 0.45 m off the near side, 0.6 x 0.44 slab, left half 3 cm proud): z offset exact, fill 0.41 vs 0.42 truth, rectangle within 3 cm, proud share right. From one standing spot the camera sees about half the cavity (47.6 deg down, 42 deg vertical FOV); walking along the near side or two spots cover it all.
+
+Untested on real depth: RealSense noise on matte timber and on the batt, and the rim-ring z offset with a batt lying over the rim (then `z_off_prior` from the previous frame is used when fewer than 30 rim points remain).
+
 ## Reading recordings back (for offline YOLO etc.)
 
 ```bash

@@ -9,6 +9,7 @@ import rerun as rr
 
 from .blueprint import default_blueprint
 from .geometry import T_2d, quat_xyzw
+from .boxfit import BOX_L, BOX_W
 from .joints import ARM_SDK_NAMES, GROUPS, HAND_NAMES, JOINT_NAMES
 from .types import Action, Obs
 
@@ -29,6 +30,9 @@ def rpy_to_quat_xyzw(r, p, y):
     """URDF rpy (fixed-axis roll, pitch, yaw: R = Rz(y) Ry(p) Rx(r)) to xyzw quaternion."""
     cr, sr, cp, sp, cy, sy = math.cos(r / 2), math.sin(r / 2), math.cos(p / 2), math.sin(p / 2), math.cos(y / 2), math.sin(y / 2)
     return [sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy, cr * cp * cy + sr * sp * sy]
+
+
+BOX_L_HALF, BOX_W_HALF = BOX_L / 2, BOX_W / 2
 
 
 class RerunLogger:
@@ -63,6 +67,8 @@ class RerunLogger:
         rr.log("world/fix_innovation", rr.SeriesLines(names=["dist_m", "dyaw_rad"]), static=True)
         rr.log("world/sigma", rr.SeriesLines(names=["sx", "sy", "syaw"]), static=True)
         rr.log("obs/box/fit", rr.SeriesLines(names=["x", "y", "yaw", "quality"]), static=True)
+        rr.log("slab/fill", rr.SeriesLines(names=["fill", "proud", "seen"]), static=True)
+        rr.log("slab/z", rr.SeriesLines(names=["z_mean", "z_max", "z_off"]), static=True)
         self._trail = []
         for group, idxs in GROUPS.items():
             names = [JOINT_NAMES[i] for i in idxs]
@@ -154,6 +160,35 @@ class RerunLogger:
             x, y, yaw = box_world
             rr.log("world/box", rr.Transform3D(translation=[x, y, 0.75], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, yaw)[:3, :3]))))
             rr.log("world/box/outline", rr.Boxes3D(half_sizes=[[BOX_L / 2, BOX_W / 2, BOX_H / 2]], colors=[[255, 180, 60]], labels=["mock-up"]))
+
+    def slab(self, o: Obs, est, box_world):
+        """Height map as an image, slab rectangle + cavity points in the world (box pose known)."""
+        from .slab import CAV_D, CELL, RIM
+        rr.set_time("t", duration=o.t)
+        h = est.hmap
+        img = np.full(h.shape + (3,), 40, np.uint8)
+        seen = ~np.isnan(h)
+        v = np.clip((h[seen] + CAV_D) / (CAV_D + 0.08), 0, 1)            # base -> 0, 8 cm proud -> 1
+        img[seen] = np.stack([(255 * v), (255 * (1 - np.abs(v - 0.5) * 2)), (255 * (1 - v))], 1).astype(np.uint8)
+        img[est.slab_mask] = np.maximum(img[est.slab_mask], 60)
+        rr.log("slab/heightmap", rr.Image(img[::-1]))                        # y up in the box frame
+        rr.log("slab/fill", rr.Scalars([est.fill_frac, est.proud_frac, est.seen_frac]))
+        rr.log("slab/z", rr.Scalars([est.z_mean, est.z_max, est.z_off]))
+        if box_world is not None:
+            x, y, yaw = box_world
+            rr.log("world/box/top", rr.Transform3D(translation=[0, 0, 0.75 + 0.064]))   # rim top sits 0.064 above the box centre
+            if est.points is not None:
+                pts = est.points
+                vv = np.clip((pts[:, 2] + CAV_D) / (CAV_D + 0.08), 0, 1)
+                cols = np.stack([255 * vv, 255 * (1 - np.abs(vv - 0.5) * 2), 255 * (1 - vv)], 1).astype(np.uint8)
+                rr.log("world/box/top/cavity", rr.Points3D(pts - [BOX_L_HALF, BOX_W_HALF, 0], radii=0.004, colors=cols))
+            if est.rect is not None:
+                cx, cy, ryaw, L, W = est.rect
+                zc = est.z_mean if est.z_mean == est.z_mean else 0.0
+                rr.log("world/box/top/slab", rr.Transform3D(translation=[cx - BOX_L_HALF, cy - BOX_W_HALF, zc], rotation=rr.RotationAxisAngle(axis=[0, 0, 1], radians=ryaw)))
+                rr.log("world/box/top/slab/outline", rr.Boxes3D(half_sizes=[[L / 2, W / 2, 0.01]], colors=[[255, 230, 80]], labels=[f"slab fill {est.fill_frac:.0%} proud {est.proud_frac:.0%}"]))
+            else:
+                rr.log("world/box/top/slab/outline", rr.Clear(recursive=True))
 
     def aruco(self, o: Obs, sightings, fix, accepted=None, localizer=None):
         rr.set_time("t", duration=o.t)

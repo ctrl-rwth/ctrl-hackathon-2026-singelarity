@@ -10,6 +10,7 @@ from .camera import make_camera
 from .boxfit import BOX_H, BOX_L, BOX_W, fit_box
 from .geometry import T_2d, inv, pose2d
 from .localizer import Localizer, tag_R
+from . import slab as slabmod
 from .logger import RerunLogger
 from .types import Action, Obs
 
@@ -20,7 +21,7 @@ class G1Robot:
                  lidar: bool = False, lidar_hz: float = 5.0,
                  walk: bool = False, tags: str | None = None, goal: tuple | None = None,
                  max_vel: tuple = (0.3, 0.2, 0.5), cam_latency: float = 0.12, assume_world_is_odom: bool = False,
-                 box_fit: bool = False, box_world: tuple | None = None,
+                 box_fit: bool = False, box_world: tuple | None = None, slab: bool = False,
                  save: str | None = None, spawn: bool = False, connect: str | None = None, app_id: str = "g1"):
         self.hz = hz
         self.dt = 1.0 / hz
@@ -40,6 +41,11 @@ class G1Robot:
         self.box_fit = box_fit                      # fit the mock-up rectangle in every lidar scan
         self.box_world = box_world                  # (x, y, yaw) of the box in the world frame, if known (tags on it -> from layout)
         self.last_box = None                        # last BoxFit in torso frame
+        self.slab = slab                            # depth height map over the cavity whenever box_world + pose are known
+        self.last_slab = None
+        self._z_off_prior = None
+        self.slab_period = 0.2                      # s, the estimate costs ~37 ms
+        self._t_last_slab = -1e9
         self.n_box = 0
         self._last_intr = None
         if self.aruco:
@@ -77,6 +83,14 @@ class G1Robot:
                 o.rgb, o.depth = rgb, depth
                 self.log.cam(o, intr)
                 self._t_last_cam = o.t
+                if (self.slab and depth is not None and intr is not None and self.box_world is not None and self.localizer.have_fix
+                        and o.t - self._t_last_slab >= self.slab_period):
+                    self._t_last_slab = o.t
+                    est = slabmod.estimate(depth, intr, self.localizer.pose(), self.box_world, rpy=tuple(o.rpy), z_off_prior=self._z_off_prior)
+                    if est is not None:
+                        self.last_slab = est
+                        self._z_off_prior = est.z_off
+                        self.log.slab(o, est, self.box_world)
                 if self.aruco and intr is not None:
                     sightings = self.aruco.detect(rgb, intr)
                     fix = self.aruco.torso_in_world(sightings)
