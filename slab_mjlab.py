@@ -142,24 +142,27 @@ class SlabBatch:
     """slab_env.SlabEnv over `num_envs` worlds, behind RSL-RL's VecEnv interface."""
 
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
-                 seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_reach=None,
-                 push_only=False, no_away=False, filled_tray=False, with_history=False, bimanual=False):
+                 seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_reach=None, arm_reach_both=None,
+                 push_only=False, no_away=False, filled_tray=False, with_history=False, bimanual=False,
+                 ready_reward=False):
         import inspect
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise,
                                     filled_tray=filled_tray, with_history=with_history, bimanual=bimanual)
         model = cpu.model
-        self.bimanual = bimanual
+        self.bimanual, self.ready_reward = bimanual, ready_reward
         self.num_envs, self.num_actions, self.max_episode_length = num_envs, (5 if bimanual else 4), horizon
         self.device, self.stance, self.horizon, self.noise = torch.device(device), stance, horizon, noise
         self.push_only, self.no_away = push_only, no_away
         self.filled_tray, self.with_history = filled_tray, with_history
         # arm_reach: a table from tools/sweep_reach.py; each sweep is then cut where the arms stop
         self.arm_reach = ArmReach(arm_reach, self.device) if arm_reach else None
+        self.arm_reach_both = ArmReach(arm_reach_both, self.device) if arm_reach_both else None
         self.cfg = {"task": "slab", "stance": stance, "horizon": horizon, "noise": noise, "rim_height": rim_height,
                     "arm_reach": self.arm_reach.path if self.arm_reach else None,
-                    "push_only": push_only, "no_away": no_away,
+                    "arm_reach_both": self.arm_reach_both.path if self.arm_reach_both else None,
+                    "push_only": push_only, "no_away": no_away, "ready_reward": ready_reward,
                     "filled_tray": filled_tray, "with_history": with_history, "bimanual": bimanual}
         self.rng = np.random.default_rng(seed)
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
@@ -448,6 +451,11 @@ class SlabBatch:
         x, y, height, heading, length, on_top = sweep_from_action(act4.to(torch.float64), offset.to(torch.float64),
                                                                   yaw.to(torch.float64), self.stance)
         dx, dy = length * torch.cos(heading), length * torch.sin(heading)
+        if two_hands is not None:
+            # Keep mirrored two-hand sweeps straight (±y) so both hands stay cleanly inside their reach lobes.
+            dx = torch.where(two_hands, torch.zeros_like(dx), dx)
+            heading = torch.where(two_hands, torch.atan2(dy, dx), heading)
+            length = torch.where(two_hands, dy.abs(), length)
         valid = reachable(self.stance, x, y) & reachable(self.stance, x + dx, y + dy)
         if two_hands is not None:
             valid2 = reachable(self.stance, -x, y) & reachable(self.stance, -x + dx, y + dy)
@@ -458,10 +466,12 @@ class SlabBatch:
         if self.arm_reach is not None:                               # as far as the robot's arm planner gets
             covered = self.arm_reach.covered(act4, heading, on_top)
             if two_hands is not None:
+                both_table = self.arm_reach_both or self.arm_reach
+                covered_both = both_table.covered(act4, heading, on_top)
                 mirrored = act4.clone()
                 mirrored[:, 0] = -mirrored[:, 0]
-                covered2 = self.arm_reach.covered(mirrored, heading, on_top)
-                covered = torch.where(two_hands, torch.minimum(covered, covered2), covered)
+                covered_both2 = both_table.covered(mirrored, heading, on_top)
+                covered = torch.where(two_hands, torch.minimum(covered_both, covered_both2), covered)
             valid = valid & (covered >= 0)
             length = torch.minimum(length, covered.clamp(min=0))
         self._sweep(valid, x, y, height, heading, length, two_hands=two_hands)
@@ -471,16 +481,21 @@ class SlabBatch:
         broken = ~(torch.isfinite(self.sim.data.qpos).all(1) & torch.isfinite(self.sim.data.qvel).all(1))
         outcome = torch.where(broken, 0, self._outcome())
         offset, yaw = self._pose()
-        reward = before - self._error(offset, yaw) - 0.02 - 0.1 * (~valid).float() + self.reward_of[outcome]
+        aligned = (offset[:, 0].abs() <= 0.025) & (yaw.abs() <= math.radians(3.5)) & (offset[:, 1] >= -0.04) & (offset[:, 1] <= 0.015)
+        ready_win = (self.ready_reward and (outcome == 0) & aligned & ~broken) if self.ready_reward else torch.zeros_like(broken)
+        reward = before - self._error(offset, yaw) - 0.02 - 0.1 * (~valid).float() + self.reward_of[outcome] + 3.5 * ready_win.float()
         reward = torch.where(broken, 0.0, reward)
-        terminated = (outcome != 0) & ~broken
+        terminated = ((outcome != 0) | ready_win) & ~broken
         truncated = (self.episode_length_buf >= self.horizon) | broken
         done = terminated | truncated
         extras = {"time_outs": truncated & ~terminated, "log": {"blown_up_worlds": broken.float().mean()}}
         finished = int((done & ~broken).sum())
         if finished:
             done_ok = done & ~broken
-            extras["log"]["success"] = self.success_of[outcome[done_ok]].float().mean()
+            succeeded = self.success_of[outcome[done_ok]] | ready_win[done_ok]
+            extras["log"]["success"] = succeeded.float().mean()
+            if self.ready_reward:
+                extras["log"]["end/ready_to_press"] = ready_win[done_ok].float().mean()
             for index, name in enumerate(OUTCOMES):
                 extras["log"]["end/" + name.replace(", ", "_").replace(" ", "_")] = (outcome[done_ok] == index).float().mean()
             extras["log"]["sweeps_per_episode"] = self.episode_length_buf[done_ok].float().mean()
@@ -582,9 +597,12 @@ def speed(args):
 
 def train(args):
     from rsl_rl.runners import OnPolicyRunner
-    batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed, solver=args.solver,
-                      arm_reach=args.arm_reach, push_only=args.push_only, no_away=args.no_away,
-                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual)
+    batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, horizon=args.horizon,
+                      seed=args.seed, solver=args.solver,
+                      arm_reach=args.arm_reach, arm_reach_both=args.arm_reach_both,
+                      push_only=args.push_only, no_away=args.no_away,
+                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
+                      ready_reward=args.ready_reward)
     log_dir = Path(args.out) / time.strftime("%Y%m%d-%H%M%S")
     runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
@@ -595,9 +613,12 @@ def train(args):
 
 def evaluate(args):
     """One episode per world with a trained policy, or with random sweeps when no checkpoint is given."""
-    batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed + 7, solver=args.solver,
-                      arm_reach=args.arm_reach, push_only=args.push_only, no_away=args.no_away,
-                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual)
+    batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, horizon=args.horizon,
+                      seed=args.seed + 7, solver=args.solver,
+                      arm_reach=args.arm_reach, arm_reach_both=args.arm_reach_both,
+                      push_only=args.push_only, no_away=args.no_away,
+                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
+                      ready_reward=args.ready_reward)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -708,6 +729,9 @@ def main():
     parser.add_argument("--episodes", type=int, default=256, help="cpu-evaluate: episodes")
     parser.add_argument("--workers", type=int, default=8, help="cpu-evaluate: processes")
     parser.add_argument("--arm-reach", help="Table from tools/sweep_reach.py: cut each sweep where the arms stop")
+    parser.add_argument("--arm-reach-both", help="Two-hand no-waist-twist reach table for --bimanual sweeps")
+    parser.add_argument("--horizon", type=int, default=10, help="Max sweeps per episode")
+    parser.add_argument("--ready-reward", action="store_true", help="Award +3.5 terminal success when aligned in ready_to_press while on top")
     parser.add_argument("--push-only", action="store_true", help="Disallow top drags (side pushes only)")
     parser.add_argument("--no-away", action="store_true", help="Exclude unreachable 'away' starts from front-stance training")
     parser.add_argument("--filled-tray", action="store_true", help="Scenario 2: fill far tray with installed batt and start across the seam")
