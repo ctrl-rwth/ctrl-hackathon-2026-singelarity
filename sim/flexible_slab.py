@@ -84,9 +84,9 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model="
         elif y:
             parent = ET.SubElement(parent, "body", name=f"section_{tag}", pos=f"0 {y} 0")
             if biaxial:
-                # Widthwise EI for this slice, assuming the same bending rigidity
-                # per unit breadth in both directions until crosswise data exist.
-                k = BENDING_RIGIDITY * length / (PADS_ACROSS * width**2)
+                # Widthwise EI for this slice: 0.3x coarse-3-strip calibration factor
+                # (matches isotropic droop on 25 cm overhang across vs along).
+                k = 0.3 * BENDING_RIGIDITY * length / (PADS_ACROSS * width**2)
                 ET.SubElement(parent, "joint", name=f"cross_{tag}", type="hinge",
                               axis="1 0 0", pos=f"0 {-y/2} 0", limited="true", range=bend_range,
                               stiffness=str(k), damping=str(k * .12), **stop)

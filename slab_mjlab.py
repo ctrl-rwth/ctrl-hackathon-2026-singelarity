@@ -28,6 +28,7 @@ Where this differs from slab_env.py:
 """
 
 import argparse
+import inspect
 import math
 import os
 import sys
@@ -104,7 +105,7 @@ class SlabBatch:
                  seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_cut=True, cases=None,
                  drags=True, noise_model="fixed", stop_rule=False, ranges=None, stop_tolerance=None, hands=1,
                  slab="bends", filled_tray=False, with_history=False, bimanual=False, rewards=None,
-                 continue_on=()):
+                 continue_on=(), grip_turn_reward=False):
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         # slab_env builds the model (with priorities) and its ids; hands=2 adds "hand2", slab="bends"
@@ -117,6 +118,7 @@ class SlabBatch:
         extra = {"filled_tray": True} if filled_tray else {}
         self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise, hands=hands, slab=slab, **extra)
         self.filled_tray, self.with_history, self.bimanual = filled_tray, with_history, bimanual
+        self.grip_turn_reward = bool(grip_turn_reward)
         if filled_tray:
             nconmax, njmax = max(nconmax, 512), max(njmax, 2200)
         model = cpu.model
@@ -162,9 +164,10 @@ class SlabBatch:
                    "ccd_iterations": int(opt.ccd_iterations), "gravity": tuple(float(g) for g in opt.gravity)}
         options.update(solver or {})
         self.cfg["mujoco"] = options | {"noslip_iterations": int(opt.noslip_iterations)}
-        self.sim = Simulation(num_envs, SimulationCfg(nconmax=nconmax, njmax=njmax, graph_conditional=True,
-                                                      mujoco=MujocoCfg(**options)),
-                              model=model, device=device)
+        sim_cfg_kwargs = {"nconmax": nconmax, "njmax": njmax, "mujoco": MujocoCfg(**options)}
+        if "graph_conditional" in inspect.signature(SimulationCfg.__init__).parameters:
+            sim_cfg_kwargs["graph_conditional"] = True
+        self.sim = Simulation(num_envs, SimulationCfg(**sim_cfg_kwargs), model=model, device=device)
         fields = ("geom_friction", "body_mass", "body_inertia", "jnt_stiffness", "actuator_forcerange")
         self.sim.expand_model_fields(fields + (("pair_friction",) if model.npair else ()))
         ids = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.long, device=self.device)
@@ -607,6 +610,14 @@ class SlabBatch:
         outcome = torch.where(broken, 0, self._outcome())
         offset, yaw = self._pose()
         reward = before - self._error(offset, yaw) - 0.02 - 0.1 * (~valid).float() + self.reward_of[outcome]
+        if self.grip_turn_reward:
+            yaw_before = true_before[1].abs()
+            yaw_after = yaw.abs()
+            moved = ((offset - true_before[0]).norm(dim=1) > 0.015) | ((yaw_before - yaw_after).abs() > math.radians(1.5))
+            both_engaged = (hands_valid.all(1) & moved) if self.hands == 2 else (valid & moved)
+            yaw_progress = (yaw_before - yaw_after) / 0.25
+            yaw_aligned_bonus = ((yaw_before > math.radians(5.0)) & (yaw_after <= math.radians(3.0))).float() * 0.5
+            reward = reward + 0.15 * both_engaged.float() + 0.6 * yaw_progress + yaw_aligned_bonus
         self._observe(torch.arange(self.num_envs, device=self.device))   # what the robot sees after this sweep
         if self.with_history:                                        # Derck's layout: what was done, what changed
             change = lambda now, then: torch.cat([(now[0] - then[0]) / sp.POSE_SCALE,
@@ -758,10 +769,17 @@ def train(args):
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
                       filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
-                      rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on))
+                      rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on),
+                      grip_turn_reward=args.grip_turn_reward)
     # one folder for all processes (only rank 0 writes): RUN_STAMP from the launcher, else the time
     log_dir = Path(args.out) / (os.getenv("RUN_STAMP") or time.strftime("%Y%m%d-%H%M%S"))
-    runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
+    env = batch
+    if args.amp_demos:
+        from tools.reference_motion import AMPWrapper
+        env = AMPWrapper(batch, args.amp_demos, style_weight=args.amp_weight,
+                         hands=args.hands, bimanual=args.bimanual,
+                         with_history=args.with_history, horizon=args.horizon)
+    runner = OnPolicyRunner(env, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
         runner.load(args.resume)
     runner.learn(num_learning_iterations=args.iterations, init_at_random_ep_len=False)
@@ -775,7 +793,8 @@ def evaluate(args):
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
                       filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
-                      rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on))
+                      rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on),
+                      grip_turn_reward=args.grip_turn_reward)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -880,6 +899,8 @@ def main():
     parser.add_argument("--save-interval", type=int, default=25)
     parser.add_argument("--out", default="runs/slab_mjlab")
     parser.add_argument("--resume", help="train: checkpoint to continue from")
+    parser.add_argument("--amp-demos", help="train: reference-motion JSON/JSONL for AMP style reward")
+    parser.add_argument("--amp-weight", type=float, default=0.25, help="train: AMP style reward weight")
     parser.add_argument("--checkpoint", help="evaluate: the model_*.pt to test")
     parser.add_argument("--out-policy", help="export: where the .npz goes (default: next to the checkpoint)")
     parser.add_argument("--policy", help="cpu-evaluate: an exported .npz")
@@ -913,6 +934,8 @@ def main():
                         help='An outcome that does not end the episode and earns nothing, e.g. "near edge up" (repeatable)')
     parser.add_argument("--stop-rule", action="store_true",
                         help="End an episode when ready_to_press holds for the seen pose (rewarded by the truth)")
+    parser.add_argument("--grip-turn-reward", action="store_true",
+                        help="Explicitly reward two-hand physical grip engagement and yaw-couple turning alignment")
     parser.add_argument("--solver", default="", help='MujocoCfg overrides of slab_env\'s options, e.g. "cone=elliptic,impratio=10,iterations=20"')
     args = parser.parse_args()
     args.no_drags = args.no_drags or args.push_only

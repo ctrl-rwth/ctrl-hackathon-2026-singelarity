@@ -317,7 +317,8 @@ def policy_outputs(policy):
     return int(policy.outputs) if hasattr(policy, "outputs") else int(policy.action_space.shape[0])
 
 
-def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=False, confidence=0.5, history=None):
+def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=False, confidence=0.5, history=None,
+           max_length=None):
     """One decision from a measured slab pose. Returns a dict: the sweep in the tray block's
     frame, whether it is a drag on top or a push on the side, and whether pressing should start
     instead (`press`: the pose already satisfies ready_to_press).
@@ -343,14 +344,22 @@ def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=F
     outputs = policy_outputs(policy)
     if outputs == 8 or (outputs == 5 and action[4] > 0):
         pair = sweeps_from_action(action, offset, yaw) if outputs == 8 else sweeps_from_switch(action, offset, yaw)
-        sweeps = [dict(zip(names, sweep), acts=sweep[4] >= SHORTEST) for sweep in pair]
+        sweeps = []
+        for sweep in pair:
+            d = dict(zip(names, sweep))
+            if max_length is not None:
+                d["length"] = min(float(d["length"]), float(max_length))
+            d["acts"] = d["length"] >= SHORTEST
+            sweeps.append(d)
         flat = {}
         if outputs == 5:                      # for callers that plan a mirrored sweep from one hand's numbers
             flat = {**dict(zip(names, sweep_from_action(action[:4], offset, yaw, stance, both=True))), "bimanual": True}
             flat["length"] = sweeps[0]["length"]
         return {**flat, "sweeps": sweeps, "press": ready_to_press(offset, yaw), "action": action.tolist()}
-    return {**dict(zip(names, sweep_from_action(action[:4], offset, yaw, stance))), "bimanual": False,
-            "press": ready_to_press(offset, yaw), "action": action.tolist()}
+    out = dict(zip(names, sweep_from_action(action[:4], offset, yaw, stance)))
+    if max_length is not None:
+        out["length"] = min(float(out["length"]), float(max_length))
+    return {**out, "bimanual": False, "press": ready_to_press(offset, yaw), "action": action.tolist()}
 
 
 if __name__ == "__main__":
