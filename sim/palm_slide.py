@@ -73,11 +73,21 @@ def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=
                             trace.append(dict(held_hand=("left", "right")[side], protected_link=link))
                 blocked = not directions.any()
             else:
-                blocked = any(grid.gaps(gym.ik, side, protected_only=True)[1] < .008 for side in moving)
-                if gym.stance != "front":
-                    blocked = blocked or any(grid.face_obstruction(gym.ik, side) for side in moving)
+                blockers = []
+                for side in moving:
+                    _, gap, link = grid.gaps(gym.ik, side, protected_only=True)
+                    if gap < .008:
+                        blockers.append(link)
+                    elif gym.stance != "front":
+                        link = grid.face_obstruction(gym.ik, side)
+                        if link:
+                            blockers.append(link)
+                blocked = bool(blockers)
             if blocked:
-                trace.append(dict(result="non-palm link near slab"))
+                row = dict(result="non-palm link near slab")
+                if not face_contact:
+                    row["protected_links"] = blockers
+                trace.append(row)
                 break
         waypoints.append(gym.data.ctrl.copy())
         impulse = np.zeros((2,3)) if audit_contact else None

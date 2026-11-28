@@ -2,10 +2,11 @@
 
 import numpy as np
 
+from .palm_clearance import SlabClearance
 from .palm_slide import slide_palms
 
 
-def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, trace=None):
+def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, press=False, trace=None):
     sign = -1 if gym.stance == "left-end" else 1
     log = [] if trace is None else trace
     gym.peak_hand = np.zeros(2)
@@ -44,17 +45,29 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, trace=None
             break
         over_opening = (abs(center[0]-gym.target[0]) < .060
                         and abs(center[1]-gym.target[1]) < .035 and abs(yaw)<.075)
-        pat = allow_pat and over_opening and high-middle_z > .024
+        if press and last_pat_height is not None and not over_opening:
+            log.append(dict(action="alignment lost after press", edge_mm=round(proud*1000,1)))
+            break
+        # An aligned end can remain caught after the height difference shrinks.
+        # Keep pressing that end while the depth image still shows it proud.
+        pat = allow_pat and over_opening and (press or high-middle_z > .024)
         offset = abs(center[0]-gym.target[0])
         if allow_pat and not pat and last_push_offset is not None and offset > last_push_offset-.003:
             log.append(dict(action="push stalled", offset_mm=round(1000*offset, 1)))
             break
         for side in (0, 1):
             roll = -.35 if pat else .20
+            if pat and press:
+                roll = -.85
             angle = (roll if side == 0 else -roll)*(-sign)
             c, s = np.cos(angle), np.sin(angle)
             rotations[side] = np.array([[1,0,0],[0,c,-s],[0,s,c]]) @ gym.orientation[side]
-        row = dict(action="pat" if pat else "push", edge_mm=round(proud*1000,1),
+            if pat and press:
+                # Pitch the fingertips away from the observed surface.
+                cp, sp = np.cos(.18 * sign), np.sin(.18 * sign)
+                rotations[side] = np.array([[cp,0,sp],[0,1,0],[-sp,0,cp]]) @ rotations[side]
+        action = ("press" if press else "pat") if pat else "push"
+        row = dict(action=action, edge_mm=round(proud*1000,1),
                    middle_mm=round((middle_z-gym.rim)*1000,1))
         log.append(row)
         x = sign*.575 if pat else center[0]-gym.target[0]+sign*.595
@@ -86,6 +99,27 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, trace=None
             impulse = gym.joint_guard.contact_impulse - initial_impulse
             row["descent_impulse_Ns"] = dict(zip(("hand_total", "palm_link", "thumb_links"), impulse.round(4).tolist()))
             row["descent_peak_normal_N"] = gym.peak_hand.round(2).tolist()
+        if pat and press:
+            row["phase"] = "incremental press"
+            grid = SlabClearance(gym, points, heights, include_shoulders=True, pad_cells=1)
+            palms = gym.data.site_xpos[gym.palms].copy()
+            # Request a bounded stroke from the encoder pose and retain the
+            # shoulder reference between steps to build load gradually.
+            stroke = np.array([-sign*.006, 0., -.025])
+            directions = np.tile(stroke/np.linalg.norm(stroke), (2, 1))
+            row["press_stroke_mm_xyz"] = (1000*stroke).tolist()
+            row["press_steps"] = []
+            before = gym.joint_guard.contact_impulse.copy()
+            gym.peak_hand[:] = 0.
+            try:
+                reached = slide_palms(gym, palms + stroke, directions, waypoints,
+                                      row["press_steps"], max_steps=10, grid=grid,
+                                      audit_contact=True, ticks=200)
+            finally:
+                impulse = gym.joint_guard.contact_impulse-before
+                row["press_palm_Ns"] = impulse[1].round(3).tolist()
+                row["press_thumb_Ns"] = impulse[2].round(3).tolist()
+                row["press_peak_normal_N"] = gym.peak_hand.round(2).tolist()
         if pat and tuck:
             # Translate the loaded palms toward the opening by the observed
             # overhang. Preserve the far edge that is already down.
