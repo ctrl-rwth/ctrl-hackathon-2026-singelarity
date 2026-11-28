@@ -89,8 +89,8 @@ def add_flexible_slab(body, dims, deformable=None):
         pad = ET.SubElement(holder, "body", name=f"pad_{index}_{col}", pos=f"0 {y} 0")
         ET.SubElement(pad, "joint", type="slide", axis="0 0 1", range=f"{-depth * .34} 0",
                       stiffness=str(pad_stiffness), damping="2")
-        ET.SubElement(pad, "geom", size=f"{length / 2} {width / 2} {depth * .21}", pos=f"0 0 {depth * .29}",
-                      mass=str(mass * .15 / PADS_ACROSS), **contact)
+        ET.SubElement(pad, "geom", name=f"pad_surface_{index}_{col}", size=f"{length / 2} {width / 2} {depth * .21}",
+                      pos=f"0 0 {depth * .29}", mass=str(mass * .15 / PADS_ACROSS), **contact)
         return pad
 
     def section(parent, index, direction=0):
