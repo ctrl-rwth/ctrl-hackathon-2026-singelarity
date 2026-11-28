@@ -74,49 +74,29 @@ def add_level_b_scene(cfg, slab_model="biaxial-firm", friction=SLAB_TRAY_FRICTIO
     return scene
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--policy", type=Path, required=True, help="Trained .npz or .zip policy")
-    parser.add_argument("--model-dir", default=".build/palm-upload/inspire-hand-dfq")
-    parser.add_argument("--along-cm", type=float, default=12.0, help="Initial slab along offset (cm)")
-    parser.add_argument("--across-cm", type=float, default=-10.0, help="Initial slab across offset (cm)")
-    parser.add_argument("--yaw-deg", type=float, default=8.0, help="Initial slab yaw (deg)")
-    parser.add_argument("--sweeps", type=int, default=6, help="Max sweeps to execute")
-    parser.add_argument("--no-finish-press", action="store_true", help="Skip the finishing press pass when aligned")
-    parser.add_argument("--out", type=Path, default=REPO / "runs/rerun/level-b-g1.rrd")
-    parser.add_argument("--spawn", action="store_true")
-    args = parser.parse_args()
-
-    from viz import mjrr
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    mjrr.start(application="singelarity_level_b", out=None if args.spawn else args.out, spawn=args.spawn)
-    recorder = mjrr.Recorder(fps=30).install()
-
+def run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
+                along_cm, across_cm, yaw_deg, sweeps, finish_press=True,
+                press_passes=2, press_force=35.0, record_out=None, spawn=False):
     import g1_arms as g
     import press
     import slab_policy
 
-    cfg = press.parse(["sweep", "--model-dir", args.model_dir])
-    directory = g.model_directory(cfg.model_dir)
-    wrist = g.Body(directory, cfg.face)
-    hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)
+    recorder = None
+    if record_out is not None or spawn:
+        from viz import mjrr
+        if record_out is not None:
+            record_out.parent.mkdir(parents=True, exist_ok=True)
+        mjrr.start(application="singelarity_level_b", out=None if spawn else record_out, spawn=spawn)
+        recorder = mjrr.Recorder(fps=30).install()
 
-    # Plan using press.py's clean TrayScene collision checker, execute in the real deformable-slab world.
-    plan_checker = press.Checker(press.TrayScene(directory, cfg), cfg)
-    layout = press.plan(wrist, plan_checker, cfg)
-    if layout is None:
-        raise SystemExit("no clear transit layout")
-
-    # Build the single combined Level B MuJoCo world (G1 + measured trays + biaxial-firm batt).
     robot = g.SimRobot(directory, add_level_b_scene(cfg), viewer=False, fingers=cfg.sim_fingers, face=cfg.face)
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     tray1_center = np.array([cfg.standoff + dims["outer_width"] / 2, cfg.shift])
     slab_id = robot.model.body("slab").id
     slab_q = robot.model.joint("slab_free").qposadr[0]
 
-    # Set initial slab pose and let it settle on the timber rails.
-    yaw_world = np.pi / 2 + np.radians(args.yaw_deg)
-    slab_xy = tray1_center + np.array([args.across_cm / 100.0, -args.along_cm / 100.0])
+    yaw_world = np.pi / 2 + np.radians(yaw_deg)
+    slab_xy = tray1_center + np.array([across_cm / 100.0, -along_cm / 100.0])
     robot.data.qpos[slab_q:slab_q + 7] = (*slab_xy, cfg.rim_height + dims["cavity_depth"] / 2 + 0.01,
                                           np.cos(yaw_world / 2), 0, 0, np.sin(yaw_world / 2))
     mujoco.mj_forward(robot.model, robot.data)
@@ -129,17 +109,30 @@ def main():
         world_yaw = float(np.arctan2(rot[1, 0], rot[0, 0]))
         return float(-pos[1]), float(pos[0]), float(slab_policy.wrap(world_yaw - np.pi / 2))
 
-    policy = slab_policy.load_policy(str(args.policy))
+    def seated_height_cm():
+        return (float(robot.data.xpos[slab_id][2]) - (cfg.rim_height - dims["cavity_depth"] / 2)) * 100.0
+
     player = g.Player(robot, wrist, speed=cfg.speed)
     rng = np.random.default_rng(0)
+    aborts = 0
+    sweeps_done = 0
 
-    print(f"Start Level B pose: along={read_pose()[0]*100:+.1f}cm across={read_pose()[1]*100:+.1f}cm yaw={np.degrees(read_pose()[2]):+.1f}deg", flush=True)
+    start_pose = read_pose()
+    print(f"Start Level B pose: along={start_pose[0]*100:+.1f}cm across={start_pose[1]*100:+.1f}cm yaw={np.degrees(start_pose[2]):+.1f}deg", flush=True)
     player.engage()
-    player.move(layout["transit"], label="transit")
+    try:
+        player.move(layout["transit"], label="transit")
+    except g.Abort as exc:
+        aborts += 1
+        print(f"  transit abort: {exc}", flush=True)
+        player.release()
+        if recorder is not None:
+            recorder.finish()
+        return {"aligned": False, "aborts": aborts, "sweeps": 0, "height_cm": seated_height_cm(), "pose": read_pose()}
 
     prev_pose, last_act = None, np.zeros(4, dtype=np.float32)
     aligned = False
-    for k in range(1, args.sweeps + 1):
+    for k in range(1, sweeps + 1):
         pose = read_pose()
         if slab_policy.ready_to_press(pose[:2], pose[2]):
             print(f"sweep {k}: slab aligned -> ready_to_press!", flush=True)
@@ -151,6 +144,7 @@ def main():
         sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
         kind = ("two-hand " if choice["bimanual"] else "") + ("drag" if choice["on_top"] else "push")
         print(f"sweep {k}: {kind} start=({sweep[0]:+.2f},{sweep[1]:+.2f}) len={sweep[4]*100:.1f}cm", flush=True)
+        sweeps_done += 1
         try:
             planner = press.plan_bimanual_sweep if choice["bimanual"] else press.plan_sweep
             planned = planner(hand, plan_checker, cfg, layout, sweep, rng)
@@ -159,9 +153,11 @@ def main():
             print(f"  G1 {res['side']} covered={res['covered_cm']}cm stopped={res['stopped']} -> "
                   f"pose=({after[0]*100:+.1f},{after[1]*100:+.1f})cm yaw={np.degrees(after[2]):+.1f}deg", flush=True)
         except g.Abort as exc:
+            aborts += 1
             print(f"  planner abort: {exc}", flush=True)
             try:
-                player.move(layout["transit"], label="recover")
+                player.target = player.robot.state()[0].copy()
+                player.move([layout["transit"][-1]], label="recover")
             except g.Abort:
                 pass
         prev_pose, last_act = pose, np.asarray(choice["action"][:4], dtype=np.float32)
@@ -169,23 +165,93 @@ def main():
     if not aligned:
         pose = read_pose()
         aligned = slab_policy.ready_to_press(pose[:2], pose[2])
-    if aligned and not args.no_finish_press:
-        print("Running G1 finishing press pass to seat the aligned batt...", flush=True)
-        try:
-            press_layout = {**layout, "transit": [layout["transit"][-1]]}
-            press_results = press.run_pass(player, wrist, cfg, press_layout, pause=lambda _: None,
-                                           limit=cfg.force, hold=cfg.hold)
-            after = read_pose()
-            z_cm = (float(robot.data.xpos[slab_id][2]) - (cfg.rim_height - dims["cavity_depth"] / 2)) * 100.0
-            print(f"  finishing press done ({len(press_results)} points) -> "
-                  f"pose=({after[0]*100:+.1f},{after[1]*100:+.1f})cm yaw={np.degrees(after[2]):+.1f}deg "
-                  f"height_above_seated={z_cm:+.1f}cm", flush=True)
-        except g.Abort as exc:
-            print(f"  finishing press abort: {exc}", flush=True)
+    if aligned and finish_press:
+        print(f"Running {press_passes}x G1 finishing press pass (force={press_force:.0f}N)...", flush=True)
+        press_layout = {**layout, "transit": [layout["transit"][-1]]}
+        for p_idx in range(press_passes):
+            try:
+                press_results = press.run_pass(player, wrist, cfg, press_layout, pause=lambda _: None,
+                                               limit=press_force, hold=cfg.hold)
+                after = read_pose()
+                print(f"  pass {p_idx + 1} done ({len(press_results)} pts) -> "
+                      f"pose=({after[0]*100:+.1f},{after[1]*100:+.1f})cm yaw={np.degrees(after[2]):+.1f}deg "
+                      f"height_above_seated={seated_height_cm():+.1f}cm", flush=True)
+            except g.Abort as exc:
+                aborts += 1
+                print(f"  finishing press abort: {exc}", flush=True)
+                break
 
     player.release()
-    recorder.finish()
-    print(f"Recorded true single-scene Level B G1 demo -> {args.out}")
+    if recorder is not None:
+        recorder.finish()
+        print(f"Recorded true single-scene Level B G1 demo -> {record_out}")
+    return {"aligned": aligned, "aborts": aborts, "sweeps": sweeps_done,
+            "height_cm": seated_height_cm(), "pose": read_pose()}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--policy", type=Path, required=True, help="Trained .npz or .zip policy")
+    parser.add_argument("--model-dir", default=".build/palm-upload/inspire-hand-dfq")
+    parser.add_argument("--along-cm", type=float, default=8.0, help="Initial slab along offset (cm)")
+    parser.add_argument("--across-cm", type=float, default=-9.0, help="Initial slab across offset (cm)")
+    parser.add_argument("--yaw-deg", type=float, default=5.0, help="Initial slab yaw (deg)")
+    parser.add_argument("--sweeps", type=int, default=10, help="Max sweeps to execute")
+    parser.add_argument("--no-finish-press", action="store_true", help="Skip the finishing press pass when aligned")
+    parser.add_argument("--press-passes", type=int, default=2, help="Number of G1 finishing press passes when aligned")
+    parser.add_argument("--press-force", type=float, default=35.0, help="Finishing press force limit (N)")
+    parser.add_argument("--suite", action="store_true", help="Run a 6-start Level B benchmark (toward, diagonal, along)")
+    parser.add_argument("--out", type=Path, default=REPO / "runs/rerun/level-b-g1.rrd")
+    parser.add_argument("--spawn", action="store_true")
+    args = parser.parse_args()
+
+    import g1_arms as g
+    import press
+    import slab_policy
+
+    cfg = press.parse(["sweep", "--model-dir", args.model_dir])
+    directory = g.model_directory(cfg.model_dir)
+    wrist = g.Body(directory, cfg.face)
+    hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)
+
+    plan_checker = press.Checker(press.TrayScene(directory, cfg), cfg)
+    layout = press.plan(wrist, plan_checker, cfg)
+    if layout is None:
+        raise SystemExit("no clear transit layout")
+    policy = slab_policy.load_policy(str(args.policy))
+
+    if args.suite:
+        cases = [
+            ("toward_1", 8.0, -9.0, 5.0),
+            ("toward_2", -6.0, -10.0, -4.0),
+            ("diagonal_1", 4.0, -5.0, 14.0),
+            ("diagonal_2", -4.0, -4.0, -14.0),
+            ("along_1", 12.0, -3.0, 3.0),
+            ("along_2", -12.0, -3.0, -3.0),
+        ]
+        results = []
+        for name, along_cm, across_cm, yaw_deg in cases:
+            print(f"\n=== Level B Suite: {name} ===", flush=True)
+            res = run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
+                              along_cm, across_cm, yaw_deg, args.sweeps,
+                              finish_press=not args.no_finish_press,
+                              press_passes=args.press_passes, press_force=args.press_force)
+            results.append((name, res))
+        ok = sum(1 for _, r in results if r["aligned"])
+        zero_abort = sum(1 for _, r in results if r["aborts"] == 0)
+        print(f"\n=== LEVEL B SUITE SUMMARY ({args.policy.name}) ===")
+        for name, r in results:
+            p = r["pose"]
+            print(f"  {name:11s}: aligned={str(r['aligned']):5s} aborts={r['aborts']} sweeps={r['sweeps']:2d} "
+                  f"z={r['height_cm']:+5.1f}cm pose=({p[0]*100:+5.1f},{p[1]*100:+5.1f})cm yaw={np.degrees(p[2]):+5.1f}deg")
+        print(f"TOTAL aligned: {ok}/{len(results)} ({100*ok/len(results):.0f}%), zero-abort: {zero_abort}/{len(results)}")
+        return 0
+
+    run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
+                args.along_cm, args.across_cm, args.yaw_deg, args.sweeps,
+                finish_press=not args.no_finish_press,
+                press_passes=args.press_passes, press_force=args.press_force,
+                record_out=args.out, spawn=args.spawn)
     return 0
 
 

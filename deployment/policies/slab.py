@@ -58,8 +58,9 @@ from g1.joints import ARM_SDK_JOINTS
 from g1.types import Action, Obs
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULTS = {"policy": None, "sample": False, "pose_file": "deployment/logs/slab_pose.json", "max_sweeps": 10,
-            "pose_timeout": 60.0, "model_dir": None, "press": [], "hand_q": None}
+DEFAULTS = {"policy": None, "sample": False, "pose_file": "deployment/logs/slab_pose.json", "max_sweeps": 14,
+            "pose_timeout": 60.0, "model_dir": None, "press": [], "hand_q": None,
+            "finish_press": False, "finish_press_passes": 1}
 
 
 class StopRequested(Exception):
@@ -215,6 +216,12 @@ class SlabSweepPolicy:
                     break
                 if slab_policy.ready_to_press(pose[:2], pose[2]):
                     self._note("the slab is lined up: ready for pressing")
+                    if self.cfg.get("finish_press"):
+                        press_layout = {**self.layout, "transit": [self.layout["transit"][-1]]}
+                        for p_idx in range(int(self.cfg.get("finish_press_passes", 1))):
+                            self._note(f"finishing press pass {p_idx + 1}")
+                            press.run_pass(player, self.wrist, cfg, press_layout, pause=lambda _: None,
+                                           limit=cfg.force, hold=cfg.hold)
                     break
                 if prev_pose is None:
                     history = (np.zeros(4, dtype=np.float32), np.zeros(2, dtype=np.float32), 0.0)
@@ -234,9 +241,14 @@ class SlabSweepPolicy:
                 except g.Abort as problem:
                     self._note(f"sweep {number} cannot be done by the arms ({problem}): going back")
                     break
-                result = press.run_sweep(player, self.hand, cfg, planned)
-                self._note(f"sweep {number}: covered {result['covered_cm']:.0f} cm"
-                           + (f", stopped: {result['stopped']}" if result["stopped"] else ""))
+                try:
+                    result = press.run_sweep(player, self.hand, cfg, planned)
+                    self._note(f"sweep {number}: covered {result['covered_cm']:.0f} cm"
+                               + (f", stopped: {result['stopped']}" if result["stopped"] else ""))
+                except g.Abort as problem:
+                    self._note(f"sweep {number} guard triggered ({problem}): recovering to hover")
+                    player.target = player.robot.state()[0].copy()
+                    player.move([self.layout["transit"][-1]], label="recover")
                 last = time.time()
             else:
                 self._note("out of sweeps" if self.ppo else "no policy file set: waiting pose only")
