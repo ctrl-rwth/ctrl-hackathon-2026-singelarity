@@ -1,5 +1,7 @@
 """Grip test: can the G1's hand hold the slab well enough to pull or push it?
 
+    python grip.py fingers --robot IF [--pose fist|open]             both hands into fists (thumbs folded in last) and leave
+                                                                     them, as press.py assumes for presses on a slab
     python grip.py hands --robot IF                                  fingers only: open, claw, hold, open
     python grip.py run --robot IF [--side right] [--distance -0.08]  the full test, below
     python grip.py run                                               the same in simulation (motion check only)
@@ -144,8 +146,10 @@ def line_knots(palm, checker, side, base, start_point, delta, cfg, args, step=0.
 
 def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], add_help=True)
-    parser.add_argument("command", choices=("hands", "run"))
-    parser.add_argument("--side", choices=("left", "right", "both"), default="right")
+    parser.add_argument("command", choices=("hands", "run", "fingers"))
+    parser.add_argument("--side", choices=("left", "right", "both"), default=None,
+                        help="hand(s) to use: right by default for hands/run, both for fingers")
+    parser.add_argument("--pose", choices=("fist", "open"), default="fist", help="fingers: the pose to leave the hands in")
     parser.add_argument("--along", type=float, default=0.20, help="metres from the tray centre along its near edge; "
                         "the left hand goes to +along (robot's left), the right hand to -along")
     parser.add_argument("--inward", type=float, default=0.10, help="metres from the near inner face into the tray")
@@ -171,8 +175,43 @@ def parse(argv):
 def main(argv=None):
     args, cfg = parse(sys.argv[1:] if argv is None else argv)
     on_robot = cfg.robot is not None
+    if args.side is None and args.command != "fingers":
+        args.side = "right"
     sides = ("left", "right") if args.side == "both" else (args.side,)
     goal = grip_pose(args)
+
+    if args.command == "fingers":
+        # Put the fingers in a pose and leave them there (the Inspire fingers hold their last position).
+        # fist: the four fingers close first, then the thumb rotates in and bends over them, as press.py's
+        # plan assumes for every press on a slab. open: the reverse order.
+        if not on_robot:
+            raise SystemExit("fingers needs --robot INTERFACE")
+        g.RealRobot(cfg.robot, cfg.domain)
+        hands = RealHands()
+        sides = ("left", "right") if args.side in ("both", None) else (args.side,)
+        current = {side: hands.read()[0][OFFSET[side]:OFFSET[side] + 6] for side in sides}
+        for side in sides:
+            if np.isnan(current[side]).any():
+                current[side] = hands.q[OFFSET[side]:OFFSET[side] + 6].copy()
+        if args.pose == "fist":
+            stages = [("fingers", [0, 1, 2, 3], 0.0, 1.5), ("thumb in", [5], 0.0, 1.0), ("thumb bend", [4], 0.0, 1.0)]
+        else:
+            stages = [("thumb bend", [4], 1.0, 1.0), ("thumb out", [5], 1.0, 1.0), ("fingers", [0, 1, 2, 3], 1.0, 1.5)]
+        input(f"The {' and '.join(sides)} hand(s) will go to '{args.pose}'. Nothing in or near the hands? Enter. ")
+        for name, motors, value, seconds in stages:
+            start = {side: current[side].copy() for side in sides}
+            steps = max(1, int(seconds / 0.02))
+            for step in range(steps):
+                for side in sides:
+                    current[side][motors] = start[side][motors] + (step + 1) / steps * (value - start[side][motors])
+                    hands.set(side, current[side])
+                time.sleep(0.02)
+        time.sleep(0.5)
+        q, _ = hands.read()
+        for side in sides:
+            print(f"{side}: commanded {np.round(current[side], 2)}  measured {np.round(q[OFFSET[side]:OFFSET[side] + 6], 2)}  "
+                  f"({', '.join(FINGERS)}; 1 open, 0 closed)")
+        return 0
 
     if args.command == "hands":
         if not on_robot:
