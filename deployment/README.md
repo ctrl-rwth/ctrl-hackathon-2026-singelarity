@@ -120,7 +120,7 @@ ssh unitree@192.168.123.164 'nohup ~/miniconda3/envs/teleimager/bin/python -u ~/
 uv run run_policy.py --policy noop --iface <nic> --camera remote
 ```
 
-Copy a new version with `scp scripts/pc2_cam_server.py unitree@192.168.123.164:~/`. Wire format is in the script's docstring. ~10-15 Hz, JPEG rgb + PNG depth (mm) + intrinsics. `--camera realsense` is for running the loop on PC2 itself; `--camera webcam` for laptop-only tests.
+Copy a new version with `scp scripts/pc2_cam_server.py unitree@192.168.123.164:~/`. Wire format is in the script's docstring. ~10-15 Hz, JPEG rgb + PNG depth (mm) + intrinsics. Default 848x480 = full depth FOV (87x58 deg), rgb 69x42 deg; 640x480 crops both. If `pipe.start` fails for every mode after a hard kill, the camera is wedged: `dev.hardware_reset()` via pyrealsense2 (see git log) fixes it. Never `pkill -f` with a pattern that also matches the launching shell. `--camera realsense` is for running the loop on PC2 itself; `--camera webcam` for laptop-only tests.
 
 ## Robot boot checklist (what worked 28 Nov 2026)
 

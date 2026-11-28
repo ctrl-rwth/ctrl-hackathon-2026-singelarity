@@ -25,15 +25,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=5600)
     ap.add_argument("--fps", type=int, default=15)
-    ap.add_argument("--width", type=int, default=640)
+    ap.add_argument("--width", type=int, default=848)   # 848x480 = full 87x58 deg depth FOV, 69 deg rgb
     ap.add_argument("--height", type=int, default=480)
     ap.add_argument("--jpeg", type=int, default=80)
     a = ap.parse_args()
 
     pipe = rs.pipeline()
     cfg = rs.config()
-    cfg.enable_stream(rs.stream.color, a.width, a.height, rs.format.rgb8, 30)
-    cfg.enable_stream(rs.stream.depth, a.width, a.height, rs.format.z16, 30)
+    sfps = a.fps if a.fps in (6, 15, 30, 60) else 30     # 848x480 depth only exists at 15/30
+    cfg.enable_stream(rs.stream.color, a.width, a.height, rs.format.rgb8, sfps)
+    cfg.enable_stream(rs.stream.depth, a.width, a.height, rs.format.z16, sfps)
     prof = pipe.start(cfg)
     align = rs.align(rs.stream.color)
     intr = prof.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
