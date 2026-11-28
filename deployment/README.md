@@ -135,12 +135,12 @@ PC2 facts: Jetson Orin NX, JetPack 5.1.1, Python 3.8 system, conda envs `tv` (py
 ## Localization + walking (tag frame)
 
 ```bash
-uv run run_policy.py --policy noop --iface <nic> --camera remote --tags config/tags_mockup.json --spawn      # localize only, watch world view
-uv run run_policy.py --policy walk_to --iface <nic> --camera remote --tags config/tags_mockup.json --goal X Y YAW_DEG --walk --send
-uv run scripts/replay_localize.py logs/run.rrd --tags config/tags_mockup.json      # offline: tags + fixes over a recording's frames
+uv run run_policy.py --policy noop --iface <nic> --camera remote --tags config/tags_box.json --spawn      # localize only, watch world view
+uv run run_policy.py --policy walk_to --iface <nic> --camera remote --tags config/tags_box.json --goal X Y YAW_DEG --walk --send
+uv run scripts/replay_localize.py logs/run.rrd --tags config/tags_box.json      # offline: tags + fixes over a recording's frames
 ```
 
-- `g1/aruco.py`: tag detection + PnP, layout json -> torso pose in the frame's coordinates (origin, ids, sizes in `config/tags_mockup.json`, printable tags in `tags/`, `scripts/tag_check.py` identifies mounted tags).
+- `g1/aruco.py`: tag detection + PnP, layout json -> torso pose in the frame's coordinates (origin, ids, sizes in `config/tags_box.json`, printable tags in `tags/`, `scripts/tag_check.py` identifies mounted tags).
 - `g1/localizer.py`: world<-odom 2D transform. Odom (`rt/odommodestate`) between fixes, each ArUco fix blended in (0.3). Outlier gate 0.5 m / 0.6 rad; 8 rejections in a row = estimate is wrong, next fix accepted hard. Stale after 3 s without a fix -> walk_to stops.
 - Fix is paired with the odom pose from `cam_latency` (0.12 s) before arrival, see `DdsBackend.odom_at`.
 - Velocity: `Action.vel = (vx, vy, vyaw)` body frame, clamped by `--max-vel` (0.3, 0.2, 0.5). Sent by a background thread via `LocoClient.Move` at 10 Hz with duration 1 s (built-in deadman), never blocks the loop. `StopMove` on close. Needs `--walk --send`.
