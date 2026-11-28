@@ -27,13 +27,23 @@ WALL_CLEAR = 0.015    # batt vs cavity play when inside (compressible, cut ~to s
 
 
 class HeightMap:
-    """Box-frame 1 cm grid over the tray and its surroundings; per cell an EMA of the top height + last-seen time."""
+    """Box-frame 1 cm grid over the tray and its surroundings.
 
-    def __init__(self, keep_s=20.0, alpha=0.3):
+    Two update modes:
+      * no variances given (offline scripts): per cell an EMA of the top height (alpha) + last-seen time.
+      * variances given (live world model): per cell a 1-D Kalman filter. The prior variance grows with time
+        (q_per_s, so pushes are tracked), each measurement carries its own variance (depth noise of its source,
+        e.g. ~5 mm at 1 m for the head D435, ~1.5 cm at 1.5 m for the GM461), so close / precise sources win.
+    """
+
+    def __init__(self, keep_s=20.0, alpha=0.3, q_per_s=0.02 ** 2, var0=0.05 ** 2):
         self.nx, self.ny = int(round((GX1 - GX0) / CELL)), int(round((GY1 - GY0) / CELL))
         self.z = np.full((self.ny, self.nx), np.nan, np.float32)
+        self.var = np.full((self.ny, self.nx), np.nan, np.float32)
         self.t = np.full((self.ny, self.nx), -1e9)
-        self.keep_s, self.alpha = keep_s, alpha
+        self.src = np.full((self.ny, self.nx), -1, np.int8)          # which source last updated the cell (caller's id)
+        self.t_src = {}                                               # source id -> per-cell time of its last update
+        self.keep_s, self.alpha, self.q_per_s, self.var0 = keep_s, alpha, q_per_s, var0
         xs = GX0 + (np.arange(self.nx) + 0.5) * CELL; ys = GY0 + (np.arange(self.ny) + 0.5) * CELL
         self.X, self.Y = np.meshgrid(xs, ys)
         inside_outer = (self.X > 0) & (self.X < BOX_L) & (self.Y > 0) & (self.Y < BOX_W)
@@ -41,7 +51,26 @@ class HeightMap:
         self.rim = inside_outer & ~self.cavity
         self.outside = ~inside_outer
 
-    def add(self, pts, t):
+    def _update(self, flat_ok, zm, t, rm=None, src=None):
+        """Fold measurements zm (variance rm, or EMA if None) into cells flat_ok at time t."""
+        if src is not None:
+            self.src.reshape(-1)[flat_ok] = src
+            ts = self.t_src.setdefault(src, np.full(self.z.shape, -1e9))
+            ts.reshape(-1)[flat_ok] = t
+        Z = self.z.reshape(-1); V = self.var.reshape(-1); Tt = self.t.reshape(-1)
+        old = Z[flat_ok]
+        stale = np.isnan(old) | (t - Tt[flat_ok] > self.keep_s)
+        if rm is None:
+            Z[flat_ok] = np.where(stale, zm, old + self.alpha * (zm - old))
+        else:
+            vp = np.nan_to_num(V[flat_ok], nan=self.var0) + self.q_per_s * np.maximum(t - Tt[flat_ok], 0.0)
+            k = np.where(stale, 1.0, vp / (vp + rm))
+            Z[flat_ok] = np.where(stale, zm, old + k * (zm - old))
+            V[flat_ok] = np.where(stale, rm, (1.0 - k) * vp)
+        Tt[flat_ok] = t
+
+    def add(self, pts, t, var=None, n_cap=8, src=None):
+        """Points (N,3) in the box frame; var = per-point height variance (N,) to use the Kalman mode."""
         m = (pts[:, 0] > GX0) & (pts[:, 0] < GX1) & (pts[:, 1] > GY0) & (pts[:, 1] < GY1) & (pts[:, 2] > -0.4) & (pts[:, 2] < 0.4)
         p = pts[m]
         if len(p) < 50:
@@ -50,28 +79,41 @@ class HeightMap:
         flat = iy * self.nx + ix
         cnt = np.bincount(flat, minlength=self.nx * self.ny)
         s = np.bincount(flat, weights=p[:, 2], minlength=self.nx * self.ny)
-        ok = cnt >= 2
+        ok = np.flatnonzero(cnt >= 2)
         zf = (s[ok] / cnt[ok]).astype(np.float32)
-        Z = self.z.reshape(-1); Tt = self.t.reshape(-1)
-        old = Z[ok]
-        stale = np.isnan(old) | (t - Tt[ok] > self.keep_s)
-        Z[ok] = np.where(stale, zf, old + self.alpha * (zf - old))
-        Tt[ok] = t
+        rm = None
+        if var is not None:
+            sv = np.bincount(flat, weights=np.asarray(var)[m], minlength=self.nx * self.ny)
+            rm = (sv[ok] / cnt[ok]) / np.minimum(cnt[ok], n_cap)   # averaging helps, but errors are correlated: cap
+        self._update(ok, zf, t, rm, src)
 
-    def merge(self, z, t, alpha=None):
-        """Fold another source's grid (same shape, NaN = unseen) taken at time t into this map."""
-        ok = ~np.isnan(z)
-        if not ok.any():
+    def merge(self, z, t, alpha=None, var=None, src=None):
+        """Fold another source's grid (same shape, NaN = unseen) taken at time t into this map; var = its variance grid."""
+        okm = ~np.isnan(z)
+        if not okm.any():
             return
-        a = self.alpha if alpha is None else alpha
-        old = self.z[ok]
-        stale = np.isnan(old) | (t - self.t[ok] > self.keep_s)
-        self.z[ok] = np.where(stale, z[ok], old + a * (z[ok] - old))
-        self.t[ok] = t
+        ok = np.flatnonzero(okm.reshape(-1))
+        if var is None:
+            a0 = self.alpha
+            if alpha is not None:
+                self.alpha = alpha
+            self._update(ok, z.reshape(-1)[ok], t, None)
+            self.alpha = a0
+        else:
+            v = var.reshape(-1)[ok]
+            self._update(ok, z.reshape(-1)[ok], t, np.where(np.isnan(v), self.var0, v), src)
 
     def snapshot(self, t):
         """Live cells as a float32 grid (NaN elsewhere), e.g. to send to another process."""
         return np.where(self.live(t), self.z, np.nan).astype(np.float32)
+
+    def seen_by(self, src, t, max_age):
+        """Cells this source updated within max_age seconds of t."""
+        ts = self.t_src.get(src)
+        return np.zeros(self.z.shape, bool) if ts is None else (t - ts < max_age) & ~np.isnan(self.z)
+
+    def snapshot_var(self, t):
+        return np.where(self.live(t), self.var, np.nan).astype(np.float32)
 
     def live(self, t):
         return (t - self.t < self.keep_s) & ~np.isnan(self.z)
@@ -202,3 +244,73 @@ def frame_map(pts_box, keep_level=True, z_cut=0.25):
     hm = HeightMap(keep_s=1e9, alpha=1.0)
     hm.add(pts_box[pts_box[:, 2] < z_cut], 0.0)
     return hm, lev is not None
+
+
+class SlabFilter:
+    """Kalman filter on the slab state x = [cx, cy, yaw, top, tilt_u, tilt_v] (box frame, m / rad).
+
+    predict  random walk; the batt only moves when pushed, but then fast (top drops ~10 cm in a few s), so the
+             process noise is sized for that and the uncertainty grows while nothing sees the slab.
+    update   one fit_slab result; its noise grows with how little of the slab was seen (1 - covered) and is
+             smaller once the tray walls pin the footprint (in_tray). Chi-square gate (6 dof, 99.9 %); a run of
+             rejections means the slab really moved -> re-initialise from the fit.
+    """
+    Q = np.array([0.02, 0.02, math.radians(2.0), 0.03, math.radians(2.0), math.radians(2.0)]) ** 2   # per s
+    GATE = 22.46
+    MAX_REJECT = 3
+
+    def __init__(self):
+        self.x = None
+        self.P = None
+        self.t = None
+        self.n_upd = self.n_rej = self._rej_row = 0
+        self.last_m2 = 0.0
+
+    @staticmethod
+    def meas(fit):
+        z = np.array([fit["cx"], fit["cy"], fit["yaw"], fit["top"], math.radians(fit["tilt_u"]), math.radians(fit["tilt_v"])])
+        miss = 1.0 - float(np.clip(fit.get("covered", 0.5), 0.0, 1.0))
+        sx = 0.01 if fit.get("in_tray") else 0.015 + 0.15 * miss            # along the box: weakly seen unless walled in
+        sy = 0.01 if fit.get("in_tray") else 0.01 + 0.05 * miss
+        R = np.diag([sx, sy, math.radians(1.0 + 4.0 * miss), 0.006 + 0.03 * miss, math.radians(1.5 + 3 * miss), math.radians(1.5 + 3 * miss)]) ** 2
+        return z, R
+
+    def predict(self, t):
+        if self.x is None:
+            return
+        dt = max(0.0, t - self.t)
+        self.P = self.P + np.diag(self.Q * dt)
+        self.t = t
+
+    def update(self, fit, t):
+        """-> True if accepted (or (re)initialised), False if gated out."""
+        z, R = self.meas(fit)
+        if self.x is None:
+            self.x, self.P, self.t = z, R.copy(), t
+            return True
+        self.predict(t)
+        nu = z - self.x
+        nu[2] = (nu[2] + math.pi) % (2 * math.pi) - math.pi
+        S = self.P + R
+        m2 = float(nu @ np.linalg.solve(S, nu)); self.last_m2 = m2
+        if m2 > self.GATE:
+            self.n_rej += 1; self._rej_row += 1
+            if self._rej_row >= self.MAX_REJECT:
+                self.x, self.P, self._rej_row = z, R.copy(), 0
+                return True
+            return False
+        K = self.P @ np.linalg.inv(S)
+        self.x = self.x + K @ nu
+        self.P = (np.eye(6) - K) @ self.P
+        self.n_upd += 1; self._rej_row = 0
+        return True
+
+    def state(self):
+        """Dict in the fit_slab format (+ sigma) for obs.slab, or None."""
+        if self.x is None:
+            return None
+        cx, cy, yaw, top, tu, tv = (float(v) for v in self.x)
+        sd = np.sqrt(np.diag(self.P))
+        return {"cx": cx, "cy": cy, "yaw": yaw, "top": top, "tilt_u": math.degrees(tu), "tilt_v": math.degrees(tv),
+                "dx": cx - BOX_L / 2, "dy": cy - BOX_W / 2,
+                "sigma": {"xy": float(max(sd[0], sd[1])), "yaw_deg": float(math.degrees(sd[2])), "top": float(sd[3])}}
