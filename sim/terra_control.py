@@ -120,6 +120,49 @@ def snapshot(sim, arms):
     return obs
 
 
+class TrialMeter:
+    def __init__(self, sim):
+        self.sim = sim
+        self.bimanual_ticks = 0
+        self.clear_seated_ticks = 0
+        self.simultaneous_palm_ticks = 0
+        self.peak_load = np.zeros((2, len(HAND_PARTS)))
+        self.impulse = np.zeros_like(self.peak_load)
+
+    def advance(self):
+        before = self.sim.data.time
+        self.sim.advance_physics()
+        if self.sim.data.warning.number.any() or not np.isfinite(self.sim.data.qpos).all():
+            raise RuntimeError("Invalid physics state")
+        contacts, loads = self.sim.slab_contact_loads()
+        np.maximum(self.peak_load, loads, out=self.peak_load)
+        self.impulse[:] += loads * (self.sim.data.time - before)
+        self.bimanual_ticks += int(np.all(loads.sum(axis=1) >= 1))
+        self.simultaneous_palm_ticks += int(np.all(loads[:, HAND_PARTS.index("palm")] >= 1))
+        seated, _ = self.sim.check_seating(PANEL)
+        self.clear_seated_ticks = self.clear_seated_ticks + 1 if seated and not contacts & self.sim.robot_geoms else 0
+
+    def result(self):
+        report = dict(both_palms_at_least_1N_s=self.simultaneous_palm_ticks * .01,
+                      final_overhang_height_mm=self.sim.edge_mm().tolist(), bimanual_loaded_s=self.bimanual_ticks * .01,
+                      seated_hands_off_1s=bool(self.clear_seated_ticks >= 100))
+        report["hand_slab_contact"] = {
+            side: {
+                part: {"peak_normal_N": self.peak_load[i, j], "normal_impulse_Ns": self.impulse[i, j]}
+                for j, part in enumerate(HAND_PARTS)
+            }
+            for i, side in enumerate(SIDES)
+        }
+        palm_impulse = self.impulse[:, HAND_PARTS.index("palm")]
+        total_impulse = self.impulse.sum(axis=1)
+        palm_fraction = np.divide(palm_impulse, total_impulse, out=np.zeros(2), where=total_impulse > 0)
+        report["palm_impulse_fraction"] = dict(zip(SIDES, palm_fraction))
+        # Task-quality criteria only. A simulated contact score cannot certify hand loading.
+        report["broad_palm_seat"] = bool(report["seated_hands_off_1s"] and self.simultaneous_palm_ticks >= 10
+                                          and np.all(palm_fraction > .5))
+        return report
+
+
 def run(args, output, sensor_policy=None):
     model = build(model_directory(args.model_dir), encoders=sensor_policy is not None, material=args.material)
     sim = RaisedEdge(model, "wait", args.offset_mm)
@@ -137,25 +180,7 @@ def run(args, output, sensor_policy=None):
     opts = mujoco.MjvOption()
     opts.sitegroup[:] = 0
     initial = sim.edge_mm().tolist()
-    bimanual_ticks = 0
-    clear_seated_ticks = 0
-    simultaneous_palm_ticks = 0
-    peak_load = np.zeros((2, len(HAND_PARTS)))
-    impulse = np.zeros_like(peak_load)
-
-    def advance():
-        nonlocal bimanual_ticks, clear_seated_ticks, simultaneous_palm_ticks
-        before = sim.data.time
-        sim.advance_physics()
-        if sim.data.warning.number.any() or not np.isfinite(sim.data.qpos).all():
-            raise RuntimeError("Invalid physics state")
-        contacts, loads = sim.slab_contact_loads()
-        np.maximum(peak_load, loads, out=peak_load)
-        impulse[:] += loads * (sim.data.time - before)
-        bimanual_ticks += int(np.all(loads.sum(axis=1) >= 1))
-        simultaneous_palm_ticks += int(np.all(loads[:, HAND_PARTS.index("palm")] >= 1))
-        seated, _ = sim.check_seating(PANEL)
-        clear_seated_ticks = clear_seated_ticks + 1 if seated and not contacts & sim.robot_geoms else 0
+    meter = TrialMeter(sim)
 
     with mujoco.Renderer(model, height=480, width=640) as renderer:
         def frame(index):
@@ -183,7 +208,7 @@ def run(args, output, sensor_policy=None):
                 target = np.clip(previous + delta, low, high)
                 for tick in range(1, RAMP_TICKS + HOLD_TICKS + 1):
                     sim.data.ctrl[arms] = previous + min(tick / RAMP_TICKS, 1) * (target - previous)
-                    advance()
+                    meter.advance()
                 record = dict(step=step, frame=path.name, observation=obs, **requested,
                               target_rad=target.tolist(), latency_s=round(elapsed, 2))
                 log.write(json.dumps(record, allow_nan=False) + "\n")
@@ -191,31 +216,15 @@ def run(args, output, sensor_policy=None):
                 print(f"Decision {step + 1}/{args.steps} applied in sim, inference {elapsed:.1f}s", flush=True)
             # Keep the final commanded pose. Withdrawal is the controller's responsibility.
             for _ in range(100):
-                advance()
+                meter.advance()
             frame(args.steps)
             if sensor_policy is not None:
                 (output / "final-encoders.json").write_text(json.dumps(sensor_policy.read(sim)))
     report = dict(material=args.material, controller=args.controller, model=MODEL if args.controller == "terra" else None,
-                  broad_palms=args.broad_palms, both_palms_at_least_1N_s=simultaneous_palm_ticks * .01,
-                  steps=args.steps, offset_mm=args.offset_mm, initial_overhang_height_mm=initial,
-                  final_overhang_height_mm=sim.edge_mm().tolist(), bimanual_loaded_s=bimanual_ticks * .01,
-                  seated_hands_off_1s=bool(clear_seated_ticks >= 100))
+                  broad_palms=args.broad_palms, steps=args.steps, offset_mm=args.offset_mm,
+                  initial_overhang_height_mm=initial, **meter.result())
     if sensor_policy is not None:
         report["interface"] = "rgb_encoders_to_absolute_joint_targets"
-    report["hand_slab_contact"] = {
-        side: {
-            part: {"peak_normal_N": peak_load[i, j], "normal_impulse_Ns": impulse[i, j]}
-            for j, part in enumerate(HAND_PARTS)
-        }
-        for i, side in enumerate(SIDES)
-    }
-    palm_impulse = impulse[:, HAND_PARTS.index("palm")]
-    total_impulse = impulse.sum(axis=1)
-    palm_fraction = np.divide(palm_impulse, total_impulse, out=np.zeros(2), where=total_impulse > 0)
-    report["palm_impulse_fraction"] = dict(zip(SIDES, palm_fraction))
-    # Task-quality criteria only. A simulated contact score cannot certify hand loading.
-    report["broad_palm_seat"] = bool(report["seated_hands_off_1s"] and simultaneous_palm_ticks >= 10
-                                      and np.all(palm_fraction > .5))
     (output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report), flush=True)
 

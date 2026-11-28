@@ -1,0 +1,53 @@
+{
+  "interface": "inspect_robots_coding_remote",
+  "model": "gpt-6.1-terra",
+  "material": "firm",
+  "steps": 21,
+  "offset_mm": 25,
+  "initial_overhang_height_mm": [
+    23.05409927622948,
+    117.23813710202296
+  ],
+  "both_palms_at_least_1N_s": 0.38,
+  "final_overhang_height_mm": [
+    0,
+    0
+  ],
+  "bimanual_loaded_s": 6.84,
+  "seated_hands_off_1s": true,
+  "hand_slab_contact": {
+    "left": {
+      "palm": {
+        "peak_normal_N": 12.511564473527551,
+        "normal_impulse_Ns": 12.21287651177353
+      },
+      "thumb": {
+        "peak_normal_N": 176.161155034452,
+        "normal_impulse_Ns": 571.2215692946414
+      },
+      "other_fingers": {
+        "peak_normal_N": 19.551272652776916,
+        "normal_impulse_Ns": 8.498660885523917
+      }
+    },
+    "right": {
+      "palm": {
+        "peak_normal_N": 2.5504132036787412,
+        "normal_impulse_Ns": 0.9193778158689576
+      },
+      "thumb": {
+        "peak_normal_N": 186.63217448545993,
+        "normal_impulse_Ns": 812.7720505165355
+      },
+      "other_fingers": {
+        "peak_normal_N": 13.08895721637994,
+        "normal_impulse_Ns": 7.983122923843579
+      }
+    }
+  },
+  "palm_impulse_fraction": {
+    "left": 0.02063219031627759,
+    "right": 0.0011189074974554492
+  },
+  "broad_palm_seat": false
+}

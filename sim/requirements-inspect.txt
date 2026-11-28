@@ -1,0 +1,2 @@
+-r requirements.txt
+inspect-robots @ git+https://github.com/robocurve/inspect-robots.git@772019598e42ccc7921a043dee3a2ea2692020ea

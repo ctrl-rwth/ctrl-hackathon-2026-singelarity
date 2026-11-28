@@ -39,7 +39,7 @@ def main():
     records = [json.loads(line) for line in (args.run / "steps.jsonl").read_text().splitlines()]
     if len(records) != report["steps"]:
         raise ValueError("Decision count differs from the run report")
-    direct = report.get("interface") == "rgb_encoders_to_absolute_joint_targets"
+    direct = report.get("interface") in {"rgb_encoders_to_absolute_joint_targets", "inspect_robots_coding_remote"}
     model = build(model_directory(args.model_dir), encoders=direct, material=report.get("material", "legacy"))
     sim = RaisedEdge(model, "wait", report["offset_mm"])
     for _ in range(SETTLE):
@@ -66,7 +66,7 @@ def main():
         def draw_frame(label, loads, clear, seated):
             image = Image.new("RGB", (1280, 584), "#182127")
             draw = ImageDraw.Draw(image)
-            for i, (cam, title) in enumerate(zip(cams, ("Terra's camera", "Side view"))):
+            for i, (cam, title) in enumerate(zip(cams, ("Front camera", "Side view"))):
                 renderer.update_scene(sim.data, camera=cam, scene_option=opts)
                 image.paste(Image.fromarray(renderer.render()), (640*i, 32))
                 draw.text((640*i+12, 4), title, font=font)
@@ -77,7 +77,7 @@ def main():
             for col, (name, color) in enumerate((("Palm","#8cebd9"), ("Thumb","#ffd282"))):
                 draw.text((12+420*col,552), f"{name} L / R    {loads[0,col]:.1f} / {loads[1,col]:.1f} N",
                           fill=color, font=font)
-            draw.text((846,552), f"Both palms loaded    {palm_ticks/100:.2f} s", font=font)
+            draw.text((846,552), f"Other fingers L / R    {loads[0,2]:.1f} / {loads[1,2]:.1f} N", font=font)
             stream.write(image.tobytes())
 
         def advance(label):
@@ -106,7 +106,7 @@ def main():
             target = np.array(record["target_rad"])
             for tick in range(1, RAMP_TICKS + HOLD_TICKS + 1):
                 sim.data.ctrl[arms] = previous + min(tick/RAMP_TICKS, 1) * (target-previous)
-                advance(f"Decision {index+1} / {len(records)}")
+                advance(f"Move {index+1} / {len(records)}")
         for _ in range(100):
             advance("Final hold")
     np.testing.assert_allclose(sim.edge_mm(), report["final_overhang_height_mm"], atol=1e-6)

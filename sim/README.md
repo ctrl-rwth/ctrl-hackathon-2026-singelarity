@@ -447,3 +447,63 @@ limiter changed the request. Use fresh observations during contact. Compare
 on the same tray starts with equal simulated motion time and model-call
 budgets. Add effort or extra camera views only if the physical setup can
 supply them. Reserve anatomical contact loads for scoring.
+
+## Terra coding agent with Inspect Robots
+
+The remote runs a persistent Terra coding session for each episode. It sees
+front and side RGB, arm and hand encoders, applied arm targets, tracking
+error and palm kinematics computed from the robot model. It can write
+Python motion helpers and run them repeatedly. The remote accepts one to
+four 14-angle waypoints per command. Each waypoint gets the same half-second
+slew and hold as the direct-joint baseline. Inspect Robots clamps joint
+bounds and discards queued waypoints when encoder tracking error exceeds
+0.09 rad after a move. This threshold prompts another observation. It is
+an experimental tuning parameter.
+
+The practice agent saves its helpers in `skills.py` and observations in
+`memory.md`. A fresh test session receives those two files in a new
+workspace after the fixture resets. The agent can adapt its movements
+during the test. The force measurements and seat check belong to the
+evaluator. At the end the evaluator holds the final arm command for one
+second and checks the slab position and hand clearance.
+
+From the repository root, with Codex signed in and the organizers' robot
+model available locally:
+
+```bash
+uv pip install -r sim/requirements-inspect.txt
+.venv/bin/python -m sim.terra_inspect --practice-episodes 1 --practice-steps 16 --steps 50
+.venv/bin/python -m sim.terra_replay PATH/TO/test --ffmpeg PATH/TO/ffmpeg
+```
+
+The command prints the run directory. Each episode contains a native Inspect
+evaluation log, the original joint targets and encoders in `steps.jsonl`,
+the coding agent's transcript, and the measured outcome. Use
+`--practice-episodes 0 --skills-from PATH/TO/practice` to reuse a prior
+session. Repeated practice cycles through 18, 37, 14 and 32 mm initial
+offsets. The default test starts at 25 mm. Model inference uses the
+existing local Codex subscription. [Inspect Robots](https://github.com/robocurve/inspect-robots)
+
+### First coding-agent transfer
+
+Terra practiced for 15 moves at 18 mm, wrote a damped least-squares helper
+for moving each palm, and saved notes about the slab springing back. In a
+fresh 25 mm test it imported that helper, chose 21 single-waypoint moves
+out of 50 available, then called finish. The edge ended flush with the rim
+and remained seated with the robot clear for the final second.
+
+| 25 mm firm-slab trial | Moves used | Hands-off seat | Both palms ≥ 1 N together | Peak thumb load, left / right |
+| --- | ---: | --- | ---: | ---: |
+| Previous direct-joint controller | 50 | Yes | 0.00 s | 0 / 0 N |
+| Inspect Robots coding agent | 21 | Yes | 0.38 s | 176.2 / 186.6 N |
+
+The direct-joint baseline loaded the four non-thumb fingers. On the coding
+agent's trial, thumbs carried 97.9% of total hand-to-slab normal impulse,
+palms 0.9%, and the four other fingers 1.2%. Palm peaks reached 12.5 N on
+the left and 2.6 N on the right. Both trials missed the broad-palm score.
+These are simulated external contact loads. This single pair of trials also
+differs in cameras, kinematic feedback and prior practice.
+
+[Verified replay](../assets/previews/terra-inspect-test.mp4) ·
+[Practice helper and notes](../policies/terra-remote/practice) ·
+[Test targets, encoder trace and score](../policies/terra-remote/test)

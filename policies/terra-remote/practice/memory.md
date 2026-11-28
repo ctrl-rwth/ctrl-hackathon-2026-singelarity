@@ -1,0 +1,5 @@
+# Practice observations
+
+Initial palms were at (0.35, ±0.13, 0.247) above and behind the raised near edge. A mirrored wrist-roll change (+0.18 left, -0.18 right, limited by the fixture) made the hands appear flatter. The reusable `skills.py` contains measured-Jacobian damped least-squares Cartesian steps and joint deltas; Cartesian steps change orientation as well as position.
+
+Three forward/down steps moved palms to approximately (0.437, ±0.125, 0.243). Lowering brought contact around z=0.167; thumb readings changed, but that alone does not identify contact. Further downward steps brought palms to about z=0.11 and visibly depressed the slab somewhat. The slab sprang back to its original raised profile after the hands lifted. This attempt therefore did not leave it seated. The hands appeared angled down toward fingertips during the press, and the broad palm position may need further forward placement and orientation control; test these from camera images and inspect after each contact probe. The setpoint can differ from measured q during contact; a target based on q alone does not accumulate pressure. Reserve several slots for withdrawal.
