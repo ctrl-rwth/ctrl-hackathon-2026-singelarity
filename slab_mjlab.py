@@ -682,7 +682,8 @@ def export(args):
     np.savez(out, **arrays)
     # The numpy version must give the torch version's actions.
     from rsl_rl.runners import OnPolicyRunner  # noqa: F401  (only to fail early if the format is unexpected)
-    probe = np.random.default_rng(0).uniform(-1, 1, (64, 5)).astype(np.float32)
+    width = int(actor[f"mlp.{linear[0]}.weight"].shape[1])             # the policy's number of inputs
+    probe = np.random.default_rng(0).uniform(-1, 1, (64, width)).astype(np.float32)
     h = torch.as_tensor(probe)
     for i, index in enumerate(linear):
         h = torch.nn.functional.linear(h, actor[f"mlp.{index}.weight"], actor[f"mlp.{index}.bias"])
