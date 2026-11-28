@@ -1,0 +1,103 @@
+"""Camera grabbers. read() -> (rgb HxWx3 uint8, depth HxW uint16 mm or None, (fx, fy, cx, cy) or None).
+
+Raw grabbers block on the next frame (~33 ms at 30 fps). ThreadedCamera wraps one so the
+control loop never waits: it returns the latest frame, or (None, None, None) if nothing new.
+"""
+import threading
+
+import numpy as np
+
+
+class ThreadedCamera:
+    def __init__(self, cam):
+        self.cam = cam
+        self.lock = threading.Lock()
+        self.latest = (None, None, None)
+        self.seq = 0
+        self._taken = 0
+        self.running = True
+        self.th = threading.Thread(target=self._loop, daemon=True)
+        self.th.start()
+
+    def _loop(self):
+        while self.running:
+            rgb, depth, intr = self.cam.read()
+            if rgb is None:
+                continue
+            with self.lock:
+                self.latest = (rgb, depth, intr)
+                self.seq += 1
+
+    def read(self):
+        """Latest frame if newer than the last one handed out, else (None, None, None)."""
+        with self.lock:
+            if self.seq == self._taken:
+                return None, None, None
+            self._taken = self.seq
+            return self.latest
+
+    def close(self):
+        self.running = False
+        self.th.join(timeout=2.0)
+        self.cam.close()
+
+
+class WebcamCamera:
+    """Laptop webcam, for testing the pipeline. No depth."""
+
+    def __init__(self, index: int = 0, width: int = 640, height: int = 480):
+        import cv2
+        self.cv2 = cv2
+        self.cap = cv2.VideoCapture(index)
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        if not self.cap.isOpened():
+            raise RuntimeError(f"webcam {index} failed to open")
+
+    def read(self):
+        ok, bgr = self.cap.read()
+        if not ok:
+            return None, None, None
+        return self.cv2.cvtColor(bgr, self.cv2.COLOR_BGR2RGB), None, None
+
+    def close(self):
+        self.cap.release()
+
+
+class RealSenseCamera:
+    """G1 head RealSense (D435i). Aligned colour + depth. Needs `pip install pyrealsense2` on the machine with the USB."""
+
+    def __init__(self, width: int = 640, height: int = 480, fps: int = 30):
+        import pyrealsense2 as rs
+        self.rs = rs
+        self.pipe = rs.pipeline()
+        cfg = rs.config()
+        cfg.enable_stream(rs.stream.color, width, height, rs.format.rgb8, fps)
+        cfg.enable_stream(rs.stream.depth, width, height, rs.format.z16, fps)
+        prof = self.pipe.start(cfg)
+        self.align = rs.align(rs.stream.color)
+        i = prof.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
+        self.intr = (i.fx, i.fy, i.ppx, i.ppy)
+        self.depth_scale_mm = prof.get_device().first_depth_sensor().get_depth_scale() * 1000.0
+
+    def read(self):
+        frames = self.align.process(self.pipe.wait_for_frames(timeout_ms=1000))
+        c, d = frames.get_color_frame(), frames.get_depth_frame()
+        if not c:
+            return None, None, None
+        rgb = np.asanyarray(c.get_data())
+        depth = (np.asanyarray(d.get_data()) * self.depth_scale_mm).astype(np.uint16) if d else None
+        return rgb, depth, self.intr
+
+    def close(self):
+        self.pipe.stop()
+
+
+def make_camera(kind: str):
+    if kind in (None, "none"):
+        return None
+    if kind == "webcam":
+        return ThreadedCamera(WebcamCamera())
+    if kind == "realsense":
+        return ThreadedCamera(RealSenseCamera())
+    raise ValueError(kind)

@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Run a policy against the G1 (or a fake), logging every obs and action to rerun.
+
+    uv run run_policy.py --policy wave --sim --spawn                       # no robot
+    uv run run_policy.py --policy hold --iface enp2s0                      # robot: observe + log, send NOTHING
+    uv run run_policy.py --policy hold --iface enp2s0 --send               # robot: actually command arms/hands
+"""
+import argparse
+import time
+import warnings
+
+import numpy as np
+
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+
+from g1 import G1Robot  # noqa: E402
+from policies import REGISTRY  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--policy", choices=sorted(REGISTRY), default="noop")
+    ap.add_argument("--sim", action="store_true", help="fake backend, no robot")
+    ap.add_argument("--iface", help="NIC connected to the G1 (real backend)")
+    ap.add_argument("--send", action="store_true", help="REAL ROBOT: actually publish commands. Default is observe-only.")
+    ap.add_argument("--hz", type=float, default=50.0)
+    ap.add_argument("--camera", choices=["none", "webcam", "realsense"], default="none")
+    ap.add_argument("--cam-hz", type=float, default=15.0, help="image log rate (jpeg into the .rrd)")
+    ap.add_argument("--duration", type=float, default=0.0, help="seconds, 0 = until Ctrl-C (sim default 10)")
+    ap.add_argument("--spawn", action="store_true", help="open rerun viewer")
+    ap.add_argument("--connect", metavar="HOST:PORT", help="stream to a remote rerun viewer")
+    ap.add_argument("--save", metavar="FILE.rrd", help="default logs/<policy>_<backend>_<ts>.rrd")
+    ap.add_argument("--ready-timeout", type=float, default=10.0, help="seconds to wait for first robot state")
+    args = ap.parse_args()
+
+    if not args.sim and not args.iface:
+        ap.error("need --iface <nic> or --sim")
+    backend = "sim" if args.sim else "dds"
+    save = args.save or f"logs/{args.policy}_{backend}_{time.strftime('%Y%m%d_%H%M%S')}.rrd"
+    duration = args.duration or (10.0 if args.sim else 0.0)
+
+    if args.send:
+        print("WARNING: --send will move the robot (arm_sdk + hands). Clear the area.")
+        input("Enter to continue, Ctrl-C to abort... ")
+
+    robot = G1Robot(backend=backend, iface=args.iface, send=args.send, hz=args.hz,
+                    camera=args.camera, cam_hz=args.cam_hz,
+                    save=save, spawn=args.spawn, connect=args.connect)
+    policy = REGISTRY[args.policy]()
+    obs = robot.wait_ready(args.ready_timeout)
+    policy.reset(obs)
+    robot.log.meta(backend=backend, iface=args.iface, send=robot.send, hz=args.hz, policy=policy.name,
+                   started=time.strftime("%Y-%m-%d %H:%M:%S"))
+    print(f"running policy={policy.name} backend={backend} send={robot.send} hz={args.hz} -> {save}")
+
+    t_end = time.time() + duration if duration > 0 else float("inf")
+    t_report = time.time()
+    try:
+        while time.time() < t_end:
+            t0 = time.time()
+            obs = robot.observe()
+            action = policy.act(obs)
+            w = robot.act(action)
+            if time.time() - t_report > 2.0:
+                print(f"step {robot.step}  t={obs.t:6.2f}s  weight={w:.2f}  hand_data={'n' if np.isnan(obs.hand_q).all() else 'y'}")
+                t_report = time.time()
+            robot.sleep_to_rate(t0)
+    except KeyboardInterrupt:
+        print("interrupted")
+    finally:
+        robot.close()
+
+
+if __name__ == "__main__":
+    main()

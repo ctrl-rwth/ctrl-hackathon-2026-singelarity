@@ -1,0 +1,1 @@
+{"policy": "runs/slab_ppo/pinned-0303.zip", "sample": false, "max_sweeps": 10, "pose_timeout": 60, "press": ["--standoff", "0.20", "--lean-deg", "12"]}

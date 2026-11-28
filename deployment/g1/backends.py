@@ -1,0 +1,162 @@
+"""Backends: where Obs comes from and where Action goes. Same interface for sim and real."""
+import math
+import threading
+import time
+
+import numpy as np
+
+from .joints import ARM_SDK_JOINTS, ARM_SDK_WEIGHT_SLOT, G1_NUM_MOTOR
+from .types import Obs, empty_obs
+
+
+class Backend:
+    def read(self) -> Obs | None: ...
+    def send_arm(self, q, kp, kd, tau_ff, weight: float): ...
+    def send_hand(self, q12): ...
+    def close(self): ...
+
+
+# --------------------------------------------------------------------------- sim (no robot)
+class SimBackend(Backend):
+    """First-order lag toward commanded targets. Enough to see the obs/act plumbing in rerun."""
+
+    def __init__(self, hz: float = 50.0, tau_s: float = 0.15):
+        self.t0 = time.time()
+        self.dt = 1.0 / hz
+        self.alpha = self.dt / tau_s
+        self.obs = empty_obs()
+        self.obs.hand_q[:] = 1.0
+        self._arm_target = None
+        self._hand_target = None
+        self._weight = 0.0
+
+    def read(self) -> Obs:
+        o = self.obs
+        o.t = time.time() - self.t0
+        if self._arm_target is not None:
+            cur = o.q[ARM_SDK_JOINTS]
+            o.q[ARM_SDK_JOINTS] = cur + self.alpha * self._weight * (self._arm_target - cur)
+            o.dq[ARM_SDK_JOINTS] = (o.q[ARM_SDK_JOINTS] - cur) / self.dt
+            o.tau[ARM_SDK_JOINTS] = 2.0 * (self._arm_target - o.q[ARM_SDK_JOINTS])
+        if self._hand_target is not None:
+            o.hand_q += self.alpha * (self._hand_target - o.hand_q)
+        o.rpy[:] = [0.01 * math.sin(o.t), 0.01 * math.cos(o.t), 0.0]
+        o.motor_temp[:] = 35.0
+        o.tick += 1
+        return o
+
+    def send_arm(self, q, kp, kd, tau_ff, weight):
+        self._arm_target = np.asarray(q, dtype=np.float32).copy()
+        self._weight = weight
+
+    def send_hand(self, q12):
+        self._hand_target = np.clip(np.asarray(q12, dtype=np.float32), 0, 1)
+
+    def close(self):
+        pass
+
+
+# --------------------------------------------------------------------------- real robot (DDS)
+class DdsBackend(Backend):
+    """rt/lowstate + rt/inspire/state in, rt/arm_sdk + rt/inspire/cmd out.
+
+    arm_sdk keeps the built-in locomotion controller alive (it balances the legs), we only inject
+    arm + waist targets. Never touches rt/lowcmd.
+    """
+
+    def __init__(self, iface: str | None, send: bool):
+        from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher, ChannelSubscriber
+        from unitree_sdk2py.idl.default import unitree_go_msg_dds__MotorCmd_, unitree_hg_msg_dds__LowCmd_
+        from unitree_sdk2py.idl.unitree_go.msg.dds_ import MotorCmds_, MotorStates_
+        from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_, LowState_
+        from unitree_sdk2py.utils.crc import CRC
+
+        ChannelFactoryInitialize(0, iface)
+        self.send = send
+        self.t0 = time.time()
+        self.lock = threading.Lock()
+        self.obs = empty_obs()
+        self.n_low = 0
+        self.n_hand = 0
+        self.crc = CRC()
+
+        self.low_sub = ChannelSubscriber("rt/lowstate", LowState_)
+        self.low_sub.Init(self._on_low, 10)
+        self.hand_sub = ChannelSubscriber("rt/inspire/state", MotorStates_)
+        self.hand_sub.Init(self._on_hand, 10)
+
+        self.arm_pub = ChannelPublisher("rt/arm_sdk", LowCmd_)
+        self.arm_pub.Init()
+        self.hand_pub = ChannelPublisher("rt/inspire/cmd", MotorCmds_)
+        self.hand_pub.Init()
+
+        self.low_cmd = unitree_hg_msg_dds__LowCmd_()
+        self.hand_cmd = MotorCmds_()
+        self.hand_cmd.cmds = [unitree_go_msg_dds__MotorCmd_() for _ in range(12)]
+        for c in self.hand_cmd.cmds:
+            c.q = 1.0
+
+    def _on_low(self, msg):
+        ms = msg.motor_state
+        with self.lock:
+            o = self.obs
+            o.t = time.time() - self.t0
+            for i in range(G1_NUM_MOTOR):
+                o.q[i] = ms[i].q
+                o.dq[i] = ms[i].dq
+                o.tau[i] = ms[i].tau_est
+                o.motor_temp[i] = ms[i].temperature[0]
+            imu = msg.imu_state
+            w, x, y, z = imu.quaternion          # unitree order is wxyz
+            o.quat_xyzw[:] = [x, y, z, w]
+            o.gyro[:] = imu.gyroscope
+            o.accel[:] = imu.accelerometer
+            o.rpy[:] = imu.rpy
+            o.tick = msg.tick
+            self.n_low += 1
+
+    def _on_hand(self, msg):
+        qs = [m.q for m in msg.states]
+        if len(qs) < 12:
+            return
+        with self.lock:
+            self.obs.hand_q[:] = qs[:12]
+            self.n_hand += 1
+
+    def read(self) -> Obs | None:
+        with self.lock:
+            if self.n_low == 0:
+                return None
+            o = self.obs
+            return Obs(t=o.t, q=o.q.copy(), dq=o.dq.copy(), tau=o.tau.copy(), quat_xyzw=o.quat_xyzw.copy(),
+                       gyro=o.gyro.copy(), accel=o.accel.copy(), rpy=o.rpy.copy(), hand_q=o.hand_q.copy(),
+                       motor_temp=o.motor_temp.copy(), tick=o.tick)
+
+    def send_arm(self, q, kp, kd, tau_ff, weight):
+        if not self.send:
+            return
+        kp = np.broadcast_to(np.asarray(kp, dtype=np.float32), (len(ARM_SDK_JOINTS),))
+        kd = np.broadcast_to(np.asarray(kd, dtype=np.float32), (len(ARM_SDK_JOINTS),))
+        tau_ff = np.zeros(len(ARM_SDK_JOINTS)) if tau_ff is None else tau_ff
+        self.low_cmd.motor_cmd[ARM_SDK_WEIGHT_SLOT].q = float(np.clip(weight, 0, 1))
+        for k, j in enumerate(ARM_SDK_JOINTS):
+            mc = self.low_cmd.motor_cmd[j]
+            mc.q = float(q[k]); mc.dq = 0.0; mc.kp = float(kp[k]); mc.kd = float(kd[k]); mc.tau = float(tau_ff[k])
+        self.low_cmd.crc = self.crc.Crc(self.low_cmd)
+        self.arm_pub.Write(self.low_cmd)
+
+    def send_hand(self, q12):
+        if not self.send:
+            return
+        q12 = np.clip(np.asarray(q12, dtype=np.float32), 0, 1)
+        for i in range(12):
+            self.hand_cmd.cmds[i].q = float(q12[i])
+        self.hand_pub.Write(self.hand_cmd)
+
+    def close(self):
+        # hand arm_sdk back to the built-in controller: weight -> 0 while holding current pose
+        if self.send and self.n_low > 0:
+            o = self.read()
+            for w in np.linspace(self.low_cmd.motor_cmd[ARM_SDK_WEIGHT_SLOT].q, 0.0, 50):
+                self.send_arm(o.arm_q, 60.0, 1.5, None, float(w))
+                time.sleep(0.02)
