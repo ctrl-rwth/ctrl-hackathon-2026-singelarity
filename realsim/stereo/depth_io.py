@@ -96,6 +96,12 @@ class Recording:
         return depth_to_points(self.depth(stem), self.K, zmin, zmax, return_pixels)
 
     # ---- RGB registration ----------------------------------------------------------------------
+    def set_rgb_extrinsic(self, T_rgb_rect) -> None:
+        """Override the rect-left -> RGB transform (p_rgb = T @ p_rect, metres). The device calib's
+        T_left_to_rgb is ~1.2 deg / 25 mm off for this GM461; use camera_pose.json's T_rgb_rect_global."""
+        T = np.asarray(T_rgb_rect, dtype=np.float64)
+        self.R_rgb_from_rect, self.t_rgb_from_rect = T[:3, :3], T[:3, 3]
+
     def rect_to_rgb(self, pts_rect: np.ndarray) -> np.ndarray:
         return pts_rect @ self.R_rgb_from_rect.T + self.t_rgb_from_rect
 

@@ -14,3 +14,4 @@ realsim/track/demo1/
 **/__pycache__/
 realsim/**/*.log
 realsim/handtrack/*.txt
+realsim/strategy/booth_*.json

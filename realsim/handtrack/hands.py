@@ -1,18 +1,31 @@
 """Human hand/arm tracking for the booth demos, lifted to 3D with SGBM stereo depth.
 
-Pipeline per frame (RGB 1280x960, ~4 fps):
-  1. MediaPipe PoseLandmarker (heavy, num_poses=3) on the full frame -> people; the demonstrator is the
-     largest non-robot person (robot = pose centred in the left image strip / continuity check).
-  2. Arm identity (L/R = person's left/right) from pose; temporal L/R swap check against the previous frame.
-  3. MediaPipe HandLandmarker on square crops around each pose wrist (upscaled to 384 px) plus the full
-     frame; the hand whose landmark-0 is nearest the pose wrist (gated by forearm length) is attached.
-     palm centre = mean(lm 0,5,9,13,17); palm normal from hand world landmarks (sign from arm side).
-     No hand fit -> palm from pose wrist/index/pinky (source=pose).
-  4. Gaps <= 2 frames are linearly interpolated (source=interp).
-  5. 3D: SGBM points (rect-left) projected into RGB, z-buffered; within the hand polygon (or a window
-     around the palm) take the near depth cluster (excludes slab/background behind the hand), median
-     depth; palm pixel back-projected through the RGB intrinsics at that depth -> rect-left frame
-     (and box frame when track/<rec>/camera_pose.json exists).
+Pipeline per frame (RGB 1280x960, ~4 fps), cached raw detections in handtrack/<rec>/raw.json (detect_raw.py):
+  1. MediaPipe PoseLandmarker (heavy, num_poses=3) on the full frame. Demonstrator = largest non-robot pose
+     (robot: torso centre in the left 15 % of the image), with continuity to the previous frame.
+     Frames with mean intensity > 120 (auto-exposure start) are skipped.
+  2. Arm identity L/R (person's left/right) from pose; temporal L/R swap check (never triggered so far).
+  3. HandLandmarker on square crops around each pose wrist (upscaled to 384 px), cascade of crop variants
+     (0.9x, 1.4x, 1.4x rot180, 1.4x rot90, 0.9x rot90) until a hand lands on the wrist, plus full frame.
+     The hand whose wrist/palm is nearest the pose wrist (gate 0.7 forearm) is attached (source hand_crop /
+     hand_full). palm = mean(lm 0,5,9,13,17); palm normal from hand world landmarks with the model's own
+     handedness (its 3D is built for that handedness); verified: palms on the slab give n ~ -z_box.
+     No hand fit -> palm from pose wrist/index/pinky (source pose, or pose_lowvis if wrist visibility
+     0.1..0.3; a pose_lowvis hand that lands on the other hand is dropped).
+  4. Frames where pose fails (head out of frame): hands tracked from neighbouring frames (hand_track).
+  5. Gaps of <= 2 frames linearly interpolated (interp, 2D only lifted by depth).
+  6. 3D: FoundationStereo disparity (SGBM fallback) -> rect-left points projected into RGB (z-buffer); the
+     near-depth cluster inside the palm polygon gives the depth, the palm pixel is back-projected to rect-left
+     and mapped to box frame when track/<rec>/camera_pose.json exists. Reach gate (palm < 1 m from the
+     same-side shoulder, else +depth_rejected), single-frame spike repair (+depth_fixed), false-positive
+     guard (+suspect, conf x0.3: hand < 5 cm wrist->MCP while pose wrist visibility < 0.3).
+
+hands.csv columns: frame, stem, t_s (from first exported frame), hand L/R, u,v (palm px, raw RGB),
+wrist_u/v, conf, x,y,z (box frame if frame3d=box else rect_left, m), x_cam/y_cam/z_cam (rect-left, m),
+nx,ny,nz (palm normal out of the palm, same frame as x,y,z), n_depth, depth_spread_mm (IQR of palm depths),
+source, hand_label_agree (MediaPipe handedness == pose side), person, depth_method,
+surface_gap_mm (palm box-z minus local surface box-z around the hand; ~0-40 mm = resting on a surface),
+span_px, hand_size_m (wrist->middle MCP, metric).
 
     import sys; sys.path.insert(0, "realsim/handtrack")
     import hands
@@ -49,7 +62,7 @@ HAND_E = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9)
           (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20)]
 COLS = ["frame", "stem", "t_s", "hand", "u", "v", "wrist_u", "wrist_v", "conf", "x", "y", "z", "frame3d",
         "x_cam", "y_cam", "z_cam", "nx", "ny", "nz", "n_depth", "depth_spread_mm", "source", "hand_label_agree",
-        "person", "depth_method", "surface_gap_mm"]
+        "person", "depth_method", "surface_gap_mm", "span_px", "hand_size_m"]
 DEPTH_METHODS = ["fs_23-51-11_hiera", "sgbm"]  # FoundationStereo preferred, SGBM fallback
 
 
@@ -131,6 +144,74 @@ def attach_hands(fr: dict, pidx: int, lm: np.ndarray):
         out[side]["gate"] = c
         used.add(j)
     return out
+
+
+_HAND = None
+
+
+def _hand_model():
+    global _HAND
+    if _HAND is None:
+        _HAND = detect_raw.mk_hand(2)
+    return _HAND
+
+
+def track_fallback(per: list, raw_by_stem: dict, rdir: Path, max_gap: int = 4):
+    """For frames without a usable pose: predict each hand from the nearest frames that have a detected
+    hand on that side (linear interpolation, or the nearest one), run HandLandmarker crops (cascade) around
+    the prediction plus the full-frame detections, and attach the candidate nearest the prediction
+    (source=hand_track). Identity comes from the temporal neighbours, not from the model's handedness."""
+    good = lambda e, s: s in e["hands"] and e["hands"][s]["src"].startswith(("hand_crop", "hand_full", "pose"))  # noqa: E731
+    for i, e in enumerate(per):
+        if e["note"] != "no person":
+            continue
+        preds = {}
+        for side in ("L", "R"):
+            j = next((j for j in range(i - 1, max(-1, i - 1 - max_gap), -1) if good(per[j], side)), None)
+            k = next((k for k in range(i + 1, min(len(per), i + 1 + max_gap)) if good(per[k], side)), None)
+            if j is None and k is None:
+                continue
+            if j is not None and k is not None:
+                w = (i - j) / (k - j)
+                hj, hk = per[j]["hands"][side], per[k]["hands"][side]
+                preds[side] = ((1 - w) * hj["palm"] + w * hk["palm"], max(hj["span"], hk["span"]))
+            else:
+                h = per[j if j is not None else k]["hands"][side]
+                preds[side] = (h["palm"], h["span"])
+        if not preds:
+            continue
+        img = cv2.imread(str(rdir / "rgb" / f"{e['stem']}.jpg"))
+        cands = [dict(h, src="full") for h in raw_by_stem[e["stem"]]["hands_full"]]
+        for side, (p, span) in preds.items():
+            for scale, rot in ((2.5, 0), (2.5, 180), (3.5, 0)):
+                hs = detect_raw.crop_detect(_hand_model(), img, p, max(70, scale * span), rot)
+                cands += [dict(h, src="track") for h in hs]
+                if any(np.linalg.norm(np.asarray(h["lm"])[PALM_IDX].mean(0) - p) < 2.0 * span for h in hs):
+                    break
+        for h in cands:
+            h["lm"], h["wlm"] = np.asarray(h["lm"]), np.asarray(h["wlm"])
+        costs = []
+        for side, (p, span) in preds.items():
+            for ci, h in enumerate(cands):
+                d = np.linalg.norm(h["lm"][PALM_IDX].mean(0) - p)
+                if d < 2.0 * span:
+                    costs.append((d, side, ci))
+        used_c, used_pos = set(), []
+        for d, side, ci in sorted(costs):
+            if side in e["hands"] or ci in used_c:
+                continue
+            h = cands[ci]
+            palm = h["lm"][PALM_IDX].mean(0)
+            if any(np.linalg.norm(palm - q) < 0.5 * preds[side][1] for q in used_pos):
+                continue  # same physical hand found twice
+            used_c.add(ci)
+            used_pos.append(palm)
+            e["hands"][side] = dict(palm=palm, wrist=h["lm"][0], conf=0.7 * float(h["score"]), src="hand_track",
+                                    n=palm_normal(h["wlm"], h["label"][0]), h=h,
+                                    agree=int(h["label"][0] == side),
+                                    span=float(np.linalg.norm(h["lm"][0] - h["lm"][9])))
+        if e["hands"]:
+            e["note"] = "no pose (hands tracked)"
 
 
 # ---------------------------------------------------------------------------------------------- depth
@@ -233,6 +314,11 @@ def track(rec_name: str, overlay: bool = True, force_detect: bool = False, verbo
     times = {f["stem"]: f["device_time_s"] for f in rec.export["frames"]}
     t0 = min(times.values())
     cp = load_box_pose(rec)
+    if cp is not None:  # measured RGB<->depth extrinsic; the device calib's is ~25 mm off
+        T = cp.get("T_rgb_rect_global", cp.get("T_rgb_rect_effective"))
+        if T is not None:
+            for r in recs:
+                r.set_rgb_extrinsic(T)
     box_uv = None
     if cp is not None:  # box rim outline + axes for visual check of the box frame
         from track import tray
@@ -273,7 +359,7 @@ def track(rec_name: str, overlay: bool = True, force_detect: bool = False, verbo
                 # empirically (verified against pose arm identity on booth_16/21 overlays)
                 agree = int(h["label"][0] == side)
                 conf = float(h["score"]) * (1 - 0.5 * h["gate"])
-                e["hands"][side] = dict(palm=palm, wrist=wrist, conf=conf, src="hand_" + h["src"],
+                e["hands"][side] = dict(palm=palm, wrist=wrist, conf=conf, src="hand_" + h["src"], wvis=pv,
                                         n=palm_normal(h["wlm"], h["label"][0]), h=h, agree=agree,
                                         span=float(np.linalg.norm(h["lm"][0] - h["lm"][9])))
             elif pv > 0.1:  # pose-only fallback; 0.1..0.3 = low visibility (often occluded far hand)
@@ -281,6 +367,13 @@ def track(rec_name: str, overlay: bool = True, force_detect: bool = False, verbo
                 palm = wr + 0.6 * (hp - wr)
                 e["hands"][side] = dict(palm=palm, wrist=wr, conf=0.5 * pv, src="pose" if pv > 0.3 else "pose_lowvis", n=None, h=None, agree=-1,
                                         span=float(max(20, 1.5 * np.linalg.norm(hp - wr))))
+        # pose often hallucinates an occluded far arm onto the visible near hand: drop a low-visibility
+        # pose-only hand that lands on the other hand
+        for s1, s2 in (("L", "R"), ("R", "L")):
+            h1, h2 = e["hands"].get(s1), e["hands"].get(s2)
+            if h1 and h2 and h1["src"] == "pose_lowvis" and \
+                    np.linalg.norm(h1["palm"] - h2["palm"]) < max(0.8 * h2["span"], 40):
+                del e["hands"][s1]
         # L/R swap check vs previous frame (pose can flip arms in side views)
         if "L" in e["hands"] and "R" in e["hands"] and "L" in prev and "R" in prev:
             a = e["hands"]
@@ -295,6 +388,9 @@ def track(rec_name: str, overlay: bool = True, force_detect: bool = False, verbo
                     if a[s]["h"] is not None:
                         a[s]["agree"] = 1 - a[s]["agree"]
         prev = {s: v["palm"] for s, v in e["hands"].items()}
+
+    # ---- pass 1b: frames where pose failed (head out of frame, blur): track hands from neighbours ---
+    track_fallback(per, {fr["stem"]: fr for fr in raw["frames"]}, rdir)
 
     # ---- pass 2: interpolate short gaps ---------------------------------------------------------
     for side in ("L", "R"):
@@ -327,10 +423,28 @@ def track(rec_name: str, overlay: bool = True, force_detect: bool = False, verbo
                 r["depth_method"] = dl.method
                 if z is not None:
                     pcam = dl.backproject(hd["palm"], z)
+                    # reach gate: palm within 1.0 m of the same-side shoulder (3D); rejects depth taken
+                    # through a gap onto the background (seen for the occluded far hand)
+                    shp = e["pose"][POSE_IDX[side]["sh"], :2] if e["pose"] is not None else None
+                    zs = dl.palm_depth(hand_mask(dl.zimg.shape, None, shp, 15))[0] if shp is not None else None
+                    if zs is not None and np.linalg.norm(pcam - dl.backproject(shp, zs)) > 1.0:
+                        r["source"] += "+depth_rejected"
+                        pcam, z = None, None
+                if z is not None:
                     r["depth_spread_mm"] = round(spread, 1)
                     g = dl.surface_gap(hd["palm"], hd["span"], m, pcam, cp["T_box_rect"]) if cp else None
                     if g is not None:
                         r["surface_gap_mm"] = round(g, 1)
+            r["span_px"] = round(hd["span"], 1)
+            if pcam is not None:
+                size = hd["span"] * float(pcam[2]) / rec.K_rgb[0, 0]
+                r["hand_size_m"] = round(size, 4)
+                # false-positive guard: HandLandmarker hallucinates small hands on the fibrous slab texture
+                # where pose puts an occluded far arm (booth_02). Real hands here measure 0.045-0.08 m
+                # wrist->middle-MCP (foreshortened); fakes ~0.035-0.047 with pose wrist visibility < 0.2.
+                if hd["src"].startswith("hand") and hd.get("wvis", 0.0) < 0.3 and size < 0.05:
+                    r["source"] += "+suspect"
+                    r["conf"] = round(0.3 * hd["conf"], 3)
             if pcam is not None:
                 r.update(x_cam=round(pcam[0], 4), y_cam=round(pcam[1], 4), z_cam=round(pcam[2], 4))
                 if cp is not None:
@@ -344,7 +458,10 @@ def track(rec_name: str, overlay: bool = True, force_detect: bool = False, verbo
                     n_rect = cp["T_box_rect"][:3, :3] @ n_rect
                 r.update(nx=round(n_rect[0], 3), ny=round(n_rect[1], 3), nz=round(n_rect[2], 3))
             rows.append(r)
-        if overlay:
+
+    fix_depth_outliers(rows)
+    if overlay:
+        for e in per:
             draw_overlay(rdir, e, [r for r in rows if r["stem"] == e["stem"]], out_dir / "overlay", box_uv)
 
     with open(out_dir / "hands.csv", "w", newline="") as f:
@@ -354,6 +471,29 @@ def track(rec_name: str, overlay: bool = True, force_detect: bool = False, verbo
     (out_dir / "frames_meta.json").write_text(json.dumps(
         [dict(stem=e["stem"], note=e["note"], has_pose=e["pose"] is not None) for e in per]))
     return rows
+
+
+def fix_depth_outliers(rows: list[dict], jump_m: float = 0.15, still_px: float = 25.0):
+    """Single-frame 3D spikes (depth window caught the floor/background at a slab edge, or the arm):
+    if a row's 3D is > jump_m from both temporal neighbours (same hand, frames +-1) which agree with each
+    other, while the palm pixel barely moved, replace its 3D with the neighbours' mean (+depth_fixed)."""
+    keys = ("x", "y", "z", "x_cam", "y_cam", "z_cam")
+    for side in ("L", "R"):
+        rr = {int(r["frame"]): r for r in rows if r["hand"] == side and r["z_cam"] != ""}
+        for f, r in rr.items():
+            a, b = rr.get(f - 1), rr.get(f + 1)
+            if a is None or b is None:
+                continue
+            P = lambda q: np.array([float(q[k]) for k in ("x", "y", "z")])  # noqa: E731
+            U = lambda q: np.array([float(q["u"]), float(q["v"])])  # noqa: E731
+            if np.linalg.norm(P(a) - P(b)) > jump_m or np.linalg.norm(U(a) - U(b)) > 2 * still_px:
+                continue
+            if min(np.linalg.norm(P(r) - P(a)), np.linalg.norm(P(r) - P(b))) > jump_m and \
+                    np.linalg.norm(U(r) - (U(a) + U(b)) / 2) < still_px:
+                for k in keys:
+                    r[k] = round((float(a[k]) + float(b[k])) / 2, 4)
+                r["source"] += "+depth_fixed"
+                r["surface_gap_mm"] = ""
 
 
 def draw_overlay(rdir: Path, e: dict, rows: list[dict], odir: Path, box_uv=None):
@@ -393,8 +533,11 @@ def summary(rows: list[dict], n_frames: int) -> dict:
     s = {"frames": n_frames}
     for side in "LR":
         rr = [r for r in rows if r["hand"] == side]
-        s[side] = {k: sum(1 for r in rr if r["source"].split("+")[0] == k) for k in ("hand_crop", "hand_full", "pose", "pose_lowvis", "interp")}
+        s[side] = {k: sum(1 for r in rr if r["source"].split("+")[0] == k) for k in ("hand_crop", "hand_full", "hand_track", "pose", "pose_lowvis", "interp")}
         s[side]["with3d"] = sum(1 for r in rr if r["z_cam"] != "")
+        s[side]["suspect"] = sum(1 for r in rr if "suspect" in r["source"])
+        s[side]["depth_rejected"] = sum(1 for r in rr if "depth_rejected" in r["source"])
+        s[side]["depth_fixed"] = sum(1 for r in rr if "depth_fixed" in r["source"])
         ag = [r["hand_label_agree"] for r in rr if r["hand_label_agree"] in (0, 1)]
         s[side]["label_agree"] = round(float(np.mean(ag)), 2) if ag else None
     return s

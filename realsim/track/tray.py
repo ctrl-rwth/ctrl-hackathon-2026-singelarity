@@ -6,7 +6,7 @@ Cavity x 0.05..1.26, y 0.05..0.5675, floor z = -0.116.
 
     import sys; sys.path.insert(0, "realsim")          # so `stereo` and `track` import
     from track import tray
-    rec = tray.open_rec("booth_21")                     # stereo.depth_io.Recording (sgbm)
+    rec = tray.open_rec("booth_21")                     # stereo.depth_io.Recording (FoundationStereo; method="sgbm" fallback)
     cp = tray.load_camera_pose(rec)                     # dict with 4x4 numpy T_box_rgb, T_box_rect, ...
     p_box = tray.to_box(cp, p_rect)                     # Nx3 rect-left (depth frame) points -> box frame
     p_box = tray.to_box(cp, p_rgb, frame="rgb")         # Nx3 RGB-camera points -> box frame
@@ -120,7 +120,7 @@ def apply(T, p):
 
 def find_rec_dir(name: str) -> Path:
     p = Path(name)
-    if p.is_dir():
+    if (p / "K.txt").is_file():
         return p
     hits = sorted(PAIRS.glob(f"*{name}"))
     if len(hits) != 1:
@@ -234,7 +234,8 @@ def solve_camera_pose(rec: Recording, max_frame_err_px: float = 2.0, verbose: bo
 
 def _pose_from_json(d: dict) -> dict:
     d = dict(d)
-    for k in ("T_box_rgb", "T_box_rect", "T_rgb_rect", "T_box_rect_aruco", "T_rgb_rect_effective"):
+    for k in ("T_box_rgb", "T_box_rect", "T_rgb_rect", "T_box_rect_aruco", "T_rgb_rect_effective",
+              "T_rgb_rect_global", "T_box_rgb_from_depth"):
         if k in d and d[k] is not None:
             d[k] = np.array(d[k], dtype=np.float64)
     return d
@@ -398,6 +399,7 @@ IN_RIM = IN_BOX & ~IN_CAV
 
 UNKNOWN, OTHER, SLAB, HAND, FLOOR, RIMTOP = -1, 0, 1, 2, 3, 4
 ZMAX_SLAB = 0.30          # slab top never above this (m above rim)
+MIN_SLAB_CELLS = 1500   # 1 cm cells of slab top over the box footprint (full slab top ~ 6260)
 HAND_ABOVE = 0.035        # cells this far above the slab plane = hand / arm
 DEEP_BELOW = 0.035        # cells this far below the slab plane = gap / floor
 
@@ -466,11 +468,13 @@ def _rect_inside(cx, cy, yaw, L, W, X, Y):
     return (np.abs(u) <= L / 2) & (np.abs(v) <= W / 2)
 
 
-def _fit_rect(lab, L, W, init):
+def _fit_rect(lab, L, W, init, forbid=None):
     """Pattern search of (cx, cy, yaw) minimising slab cells outside + non-slab cells inside the
     L x W rectangle; UNKNOWN / HAND cells are free."""
     sl = lab == SLAB
     ot = (lab == OTHER) | (lab == FLOOR) | (lab == RIMTOP)
+    if forbid is not None:  # physically impossible cells (slab top below rim height over the rim)
+        ot = ot | forbid
     Xs, Ys = GXX[sl], GYY[sl]
     Xo, Yo = GXX[ot], GYY[ot]
 
@@ -590,7 +594,12 @@ def slab_state(rec, stem: str, cp: dict | None = None, return_maps: bool = False
     lab[rimtop] = RIMTOP
     # slab candidates: plausible heights over / near the box, not bare rim top, not ground
     region = (GXX > -0.25) & (GXX < 1.50) & (GYY > -0.20) & (GYY < 1.00)
-    cand = obs & region & (Hn > -0.085) & (Hn < ZMAX_SLAB) & ~rimtop & ~notwool
+    cand0 = obs & region & (Hn > -0.085) & (Hn < ZMAX_SLAB) & ~rimtop
+    color_ok = cand0.sum() > 0 and (notwool & cand0).sum() < 0.6 * cand0.sum()
+    if not color_ok:  # e.g. over-exposed first RGB frame: geometry only
+        wool = np.zeros_like(wool)
+        notwool = np.zeros_like(notwool)
+    cand = cand0 & ~notwool
     res = dict(frame=int(stem), stem=stem)
     if cand.sum() < 300:
         res.update(ok=False, confidence=0.0, seated=False)
@@ -606,6 +615,10 @@ def slab_state(rec, stem: str, cp: dict | None = None, return_maps: bool = False
         big = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
         keep = [i for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] > 0.15 * stats[big, cv2.CC_STAT_AREA]]
         sl = np.isin(cc, keep)
+    if (sl & IN_BOX).sum() < MIN_SLAB_CELLS:  # slab not (yet) over the box, or barely visible
+        lab[sl] = SLAB
+        res.update(ok=False, confidence=0.0, seated=False, slab_cells=int(sl.sum()))
+        return (res, dict(H=H, lab=lab, rect=None)) if return_maps else res
     c = _fit_plane(GXX[sl], GYY[sl], Hn[sl])
     dz = Hn - _plane_z(c, GXX, GYY)
     above = obs & region & ~sl & (dz > HAND_ABOVE) & (Hn < ZMAX_SLAB)
@@ -621,7 +634,7 @@ def slab_state(rec, stem: str, cp: dict | None = None, return_maps: bool = False
     # cells in the thin band between the slab tolerance and the hand threshold
     seam = obs & region & ~sl & (np.abs(dz) <= HAND_ABOVE) & cv2.dilate(sl.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     sl = sl | seam
-    hand = obs & region & ~sl & ((dz > HAND_ABOVE) | (notwool & (dz > -DEEP_BELOW) & (Hn > -0.08)))
+    hand = obs & region & ~sl & ~rimtop & ((dz > HAND_ABOVE) | (notwool & (dz > -DEEP_BELOW) & (Hn > -0.08) & ~IN_BOX) | (notwool & (dz > 0.015)))
     deep = obs & IN_CAV & ~sl & (dz < -DEEP_BELOW)
     lab[sl] = SLAB
     lab[hand] = HAND
@@ -629,6 +642,8 @@ def slab_state(rec, stem: str, cp: dict | None = None, return_maps: bool = False
     # rectangle size in top view, foreshortened by the plane tilt
     L = SLAB_L / math.sqrt(1 + c[1] ** 2)
     W = SLAB_W / math.sqrt(1 + c[2] ** 2)
+    # where the slab-top plane is below +2 cm the slab must be inside the cavity walls
+    forbid = ~IN_CAV & (_plane_z(c, GXX, GYY) < 0.02) & (lab != SLAB)
     ys, xs = GYY[sl], GXX[sl]
     pts = np.c_[xs, ys].astype(np.float32)
     (rx, ry), (rw, rh), ang = cv2.minAreaRect(pts)
@@ -636,7 +651,7 @@ def slab_state(rec, stem: str, cp: dict | None = None, return_maps: bool = False
     yaw0 = (yaw0 + math.pi / 2) % math.pi - math.pi / 2
     best = None
     for init in [(rx, ry, yaw0), (rx, ry, 0.0), (0.655, 0.309, 0.0)]:
-        prm, cost, nsl = _fit_rect(lab, L, W, init)
+        prm, cost, nsl = _fit_rect(lab, L, W, init, forbid)
         if best is None or cost < best[1]:
             best = (prm, cost, nsl)
     (cx, cy, yaw), cost, nsl = best
@@ -666,7 +681,7 @@ def slab_state(rec, stem: str, cp: dict | None = None, return_maps: bool = False
     near_e = float(_plane_z(c, *near_pt)) * 100
     far_e = float(_plane_z(c, *far_pt)) * 100
     top_mean = float(np.mean(zs)) * 100
-    conf = float(np.clip(vis / 0.8, 0, 1) * np.clip(1 - fit_err / 0.3, 0, 1))
+    conf = float(np.clip(vis / 0.8, 0, 1) * np.clip(1 - fit_err / 0.3, 0, 1)) * (1.0 if color_ok else 0.6)
     res.update(
         ok=True,
         along_cm=cx * 100, across_cm=cy * 100, yaw_deg=math.degrees(yaw),
@@ -677,7 +692,7 @@ def slab_state(rec, stem: str, cp: dict | None = None, return_maps: bool = False
         covered_frac=covered,
         tilt_across_deg=math.degrees(math.atan(c[2])), tilt_along_deg=math.degrees(math.atan(c[1])),
         slab_cells=int(sl.sum()), hand_cells=int(hand.sum()), visible_frac=float(vis), hidden_frac=float(hid),
-        fit_err=float(fit_err), plane=c.tolist(),
+        fit_err=float(fit_err), plane=c.tolist(), color_ok=bool(color_ok),
     )
     gaps_ok = all(np.isfinite(g) and g < 1.0 for g in (ng, fg)) or (covered > 0.97)
     res["seated"] = bool(abs(near_e) <= 1.5 and abs(far_e) <= 1.5 and abs(top_mean) <= 1.0 and gaps_ok and covered >= 0.9)
