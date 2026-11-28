@@ -166,10 +166,15 @@ class RaisedEdge(G1Scene):
         other, loads = self.slab_contact_loads()
         return other, loads.sum(axis=1)
 
-    def advance_physics(self):
+    def advance_physics(self, after_substep=None):
         d = self.data
         d.qfrc_applied[self.robot_dofs] = d.qfrc_bias[self.robot_dofs]
-        mujoco.mj_step(self.model, d, nstep=5)
+        if after_substep is None:
+            mujoco.mj_step(self.model, d, nstep=5)
+        else:
+            for _ in range(5):
+                mujoco.mj_step(self.model, d)
+                after_substep()
 
     def step(self):
         if SETTLE <= self.tick < WITHDRAWN and self.action != "wait":

@@ -39,7 +39,7 @@ def main():
     records = [json.loads(line) for line in (args.run / "steps.jsonl").read_text().splitlines()]
     if len(records) != report["steps"]:
         raise ValueError("Decision count differs from the run report")
-    direct = report.get("interface") in {"rgb_encoders_to_absolute_joint_targets", "inspect_robots_coding_remote"}
+    direct = report.get("interface") in {"rgb_encoders_to_absolute_joint_targets", "inspect_robots_coding_remote", "astra_pose_remote"}
     model = build(model_directory(args.model_dir), encoders=direct, material=report.get("material", "legacy"))
     sim = RaisedEdge(model, "wait", report["offset_mm"])
     for _ in range(SETTLE):

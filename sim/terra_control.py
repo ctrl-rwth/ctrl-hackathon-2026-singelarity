@@ -129,9 +129,9 @@ class TrialMeter:
         self.peak_load = np.zeros((2, len(HAND_PARTS)))
         self.impulse = np.zeros_like(self.peak_load)
 
-    def advance(self):
+    def advance(self, after_substep=None):
         before = self.sim.data.time
-        self.sim.advance_physics()
+        self.sim.advance_physics(after_substep)
         if self.sim.data.warning.number.any() or not np.isfinite(self.sim.data.qpos).all():
             raise RuntimeError("Invalid physics state")
         contacts, loads = self.sim.slab_contact_loads()
