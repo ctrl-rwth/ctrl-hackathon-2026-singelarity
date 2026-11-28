@@ -310,6 +310,11 @@ class SlabBatch:
         m.body_inertia[w, self.slab_bodies[None, :]] = self.nominal["inertia"][None] * drawn["mass"][:, None, None]
         m.jnt_stiffness[w, self.pad_joints[None, :]] = self.nominal["pad"][None] * drawn["pad_stiffness"][:, None]
         m.jnt_stiffness[w, self.hinge_joints[None, :]] = self.nominal["hinge"][None] * drawn["bending"][:, None]
+        if "push_force" in drawn:                                    # and its sideways force (x and y)
+            for axis in (0, 1):
+                xy = self.hand_u[:, axis][None, :]
+                m.actuator_forcerange[w, xy, 0] = -drawn["push_force"][:, None]
+                m.actuator_forcerange[w, xy, 1] = drawn["push_force"][:, None]
         if "press_force" in drawn:                                   # slab_env draws the hand's downward force too
             z = self.hand_u[:, 2][None, :]
             m.actuator_forcerange[w, z, 0] = -drawn["press_force"][:, None]
@@ -330,22 +335,30 @@ class SlabBatch:
         wide = 1.6 if self.stance != "front" else 1.0
         out = np.zeros((count, 7))
         for i in range(count):
-            kind = self.rng.choice(self.cases)
-            sign = self.rng.choice([-1, 1], size=2)
-            offset = np.array([self.rng.uniform(-0.05, 0.05), self.rng.uniform(-0.06, 0.04)])
-            yaw = sign[0] * np.radians(self.rng.uniform(0, 6))
-            if kind == "seam":                                        # scenario 2: across the seam
-                offset[1] = self.rng.uniform(0.18, 0.34)
-            elif kind == "diagonal":
-                yaw = sign[0] * np.radians(self.rng.uniform(10, 30 * wide))
-            elif kind == "toward":
-                offset[1] = -self.rng.uniform(0.06, 0.22)
-            elif kind == "away":
-                offset[1] = self.rng.uniform(0.05, 0.15 * wide)
-            else:
-                offset[0] = sign[1] * self.rng.uniform(0.06, 0.20 * wide)
+            while True:                                               # as slab_env.reset: redraw starts the robot
+                kind, offset, yaw = self._draw_start(wide)            # could not stand in front of
+                if self.stance != "front" or not hasattr(se, "overhang") or se.overhang(offset, yaw) <= se.STAND_CLEAR:
+                    break
             out[i] = (*(sp.TARGET + offset), self.on_rails + 0.01, np.cos(yaw / 2), 0, 0, np.sin(yaw / 2))
         return out
+
+    def _draw_start(self, wide):
+        """One start as slab_env.reset draws it: (kind, offset, yaw)."""
+        kind = self.rng.choice(self.cases)
+        sign = self.rng.choice([-1, 1], size=2)
+        offset = np.array([self.rng.uniform(-0.05, 0.05), self.rng.uniform(-0.06, 0.04)])
+        yaw = sign[0] * np.radians(self.rng.uniform(0, 6))
+        if kind == "seam":                                            # scenario 2: across the seam
+            offset[1] = self.rng.uniform(0.18, 0.34)
+        elif kind == "diagonal":
+            yaw = sign[0] * np.radians(self.rng.uniform(10, 30 * wide))
+        elif kind == "toward":
+            offset[1] = -self.rng.uniform(0.06, 0.22)
+        elif kind == "away":
+            offset[1] = self.rng.uniform(0.05, 0.15 * wide)
+        else:
+            offset[0] = sign[1] * self.rng.uniform(0.06, 0.20 * wide)
+        return kind, offset, yaw
 
     def _fill_pool(self, size):
         """Settle random starts in all worlds at once (500 steps, as SlabEnv.reset) and keep the
