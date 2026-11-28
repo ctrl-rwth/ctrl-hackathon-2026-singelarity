@@ -71,6 +71,13 @@ class Localizer:
         Q = np.diag([sd * sd, sd * sd, syaw * syaw]) + np.diag(self.floor_q ** 2) * (dist > 1e-4 or dyaw > 1e-4)
         self.P = F @ self.P @ F.T + Q
 
+    def update_time(self, dt: float, sigma_xy_per_s: float = 0.05, sigma_yaw_per_s: float = 0.03):
+        """Predict without odometry: random walk, uncertainty grows with time (robot standing / swaying)."""
+        if not self.have_fix or dt <= 0:
+            return
+        q = np.array([sigma_xy_per_s * dt, sigma_xy_per_s * dt, sigma_yaw_per_s * dt]) ** 2
+        self.P = self.P + np.diag(q)
+
     # ------------------------------------------------------------------ update
     def update_fix(self, world_xyyaw, R=None, odom_then=None, t: float | None = None) -> bool:
         """Absolute pose measurement. R = 3x3 covariance (default 5 cm, 2 deg). odom_then = odometry

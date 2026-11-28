@@ -20,8 +20,25 @@ class ThreadedCamera:
         self.th.start()
 
     def _loop(self):
+        import time
+        fails = 0
         while self.running:
-            rgb, depth, intr = self.cam.read()
+            try:
+                rgb, depth, intr = self.cam.read()
+            except Exception as e:                      # a single bad read must not kill the stream for the rest of the run
+                fails += 1
+                if fails in (1, 10, 100) or fails % 1000 == 0:
+                    print(f"[camera] read failed ({fails}): {e}")
+                time.sleep(min(2.0, 0.1 * fails))
+                if hasattr(self.cam, "reconnect"):
+                    try:
+                        self.cam.reconnect()
+                        print("[camera] reconnected")
+                    except Exception as e2:
+                        if fails in (1, 10, 100):
+                            print(f"[camera] reconnect failed: {e2}")
+                continue
+            fails = 0
             if rgb is None:
                 continue
             with self.lock:
@@ -102,10 +119,20 @@ class RemoteCamera:
         import struct
 
         import cv2
-        self.cv2, self.json, self.struct = cv2, json, struct
-        self.sock = socket.create_connection((host, port), timeout=5.0)
-        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.cv2, self.json, self.struct, self.socket = cv2, json, struct, socket
+        self.host, self.port = host, port
         self.intr = None
+        self.sock = None
+        self.reconnect()
+
+    def reconnect(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+        self.sock = self.socket.create_connection((self.host, self.port), timeout=5.0)
+        self.sock.setsockopt(self.socket.IPPROTO_TCP, self.socket.TCP_NODELAY, 1)
 
     def _recv(self, n):
         buf = bytearray()
