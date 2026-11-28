@@ -97,8 +97,7 @@ def main():
                     rr.log("obs/box", rr.Transform3D(translation=[f.x, f.y, f.z_rim - BOX_H / 2], rotation=rr.RotationAxisAngle(axis=[0, 0, 1], radians=f.yaw)))
                     rr.log("obs/box/outline", rr.Boxes3D(half_sizes=[[BOX_L / 2, BOX_W / 2, BOX_H / 2]], colors=[[255, 180, 60]], labels=[f"lidar box q{f.quality:.2f} {f.size[0]:.2f}x{f.size[1]:.2f}"]))
                     rr.log("obs/box/fit", rr.Scalars([f.x, f.y, f.yaw, f.quality]))
-                elif tsec - t_last_fit > 1.0:
-                    rr.log("obs/box/outline", rr.Clear(recursive=False))   # keep the last fit visible for 1 s
+                # no Clear: the last fit stays visible until the next one (fits are sparse at 1-2 m)
             print(f"lidar: {n_hit} box fits (q>0.3) in {n_scan} scans" + (f", centre spread x {np.std([f[0] for f in fits]):.2f} y {np.std([f[1] for f in fits]):.2f} m" if fits else ""))
         if a.no_tags:
             print(f"wrote {out}  ->  uv run rerun {src} {out}")
