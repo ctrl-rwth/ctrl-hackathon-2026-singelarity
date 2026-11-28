@@ -31,7 +31,8 @@ SEGMENTS, PADS_ACROSS = 13, 3
 BENDING_RIGIDITY = 1.15      # N m^2 for the whole width, as sim/flexible_slab.py (overhang tests)
 WIDTH_FACTOR = 0.3           # hinge stiffness over the naive estimate: with 3 strips, 0.3 makes a 25 cm overhang
                              # droop the same across as along (2.7 / 2.5 cm), i.e. wool equally stiff both ways
-WIDTH_RANGE = 25             # degrees each side strip may fold relative to the middle one
+WIDTH_RANGE = 25             # degrees each side strip may fold relative to the middle one (written in
+                             # radians: sim.panel_scene compiles with angle="radian")
 
 
 def values(array):
@@ -99,7 +100,7 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model=N
         if direction:
             parent = ET.SubElement(parent, "body", name=f"section_{index}", pos=f"{direction * length} 0 0")
             ET.SubElement(parent, "joint", type="hinge", axis="0 1 0", pos=f"{-direction * length / 2} 0 0",
-                          stiffness=str(BENDING_RIGIDITY / length), damping=".08", limited="true", range="-55 55")
+                          stiffness=str(BENDING_RIGIDITY / length), damping=".08", limited="true", range=f"{-np.radians(55)} {np.radians(55)}")
         x = (index - center) * length
         wx = np.maximum(0, 1 - np.abs(along - index)) if skin is not None else None
         for col in range(PADS_ACROSS):
@@ -111,7 +112,7 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model=N
                 holder = ET.SubElement(parent, "body", name=f"section_{index}_side{col}", pos=f"0 {offset} 0")
                 ET.SubElement(holder, "joint", type="hinge", axis="1 0 0", pos=f"0 {-side * width / 2} {-depth * .20}",
                               stiffness=str(across_stiffness), damping=".08", limited="true",
-                              range=f"{-WIDTH_RANGE} {WIDTH_RANGE}")
+                              range=f"{-np.radians(WIDTH_RANGE)} {np.radians(WIDTH_RANGE)}")
                 y = 0.0
             pad = strip(holder, index, col, y)
             if skin is not None:
@@ -125,6 +126,33 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model=N
         parent = body
         for offset in range(1, center + 1):
             parent = section(parent, center + direction * offset, direction)
+
+
+MIX_WIDTH_FACTOR = 0.7       # crosswise hinge stiffness of the mix, times Derck's biaxial value
+MIX_LENGTH_FACTOR = 0.8      # lengthwise hinge stiffness of the mix, times Derck's biaxial value
+
+
+def add_mixed_slab(body, dims, deformable=None, *, tendons=None, slab_model=None, width_factor=None, length_factor=None):
+    """Derck's "biaxial" slab (sim/flexible_slab.py) with softer crosswise hinges.
+
+    His model ties neighbouring sections' crosswise folds together with tendons and damps every
+    hinge, so a sagging edge stays smooth and settles; but its crosswise hinges are about three
+    times stiffer than the overhang tests suggest for wool that is equally stiff both ways, so a
+    slab spanning the cavity hardly sags. Here those hinges (and their damping) are scaled by
+    `width_factor` (MIX_WIDTH_FACTOR); everything else is his. Needs the scene's <tendon> element.
+    """
+    from sim.flexible_slab import add_flexible_slab as derck
+    if tendons is None:
+        raise ValueError("the mixed slab needs a <tendon> element (sim.panel_scene passes one)")
+    across = MIX_WIDTH_FACTOR if width_factor is None else width_factor
+    along = MIX_LENGTH_FACTOR if length_factor is None else length_factor
+    derck(body, dims, deformable, tendons=tendons, slab_model="biaxial")
+    for joint in body.iter("joint"):
+        name = joint.get("name") or ""
+        factor = across if name.startswith("cross_") else along if name.startswith("bend_") else None
+        if factor is not None:
+            for key in ("stiffness", "damping"):
+                joint.set(key, str(float(joint.get(key)) * factor))
 
 
 def install():
@@ -148,6 +176,7 @@ def _scene(model_fn, support, extra=""):
     dims = panel_scene.DIMS if hasattr(panel_scene, "DIMS") else __import__("json").loads(
         (panel_scene.ASSETS / "dimensions.json").read_text())
     root = ET.Element("mujoco")
+    ET.SubElement(root, "compiler", angle="radian")              # as sim.panel_scene
     ET.SubElement(root, "option", timestep="0.002", integrator="implicitfast", cone="elliptic", impratio="10")
     asset = ET.SubElement(root, "asset")
     ET.SubElement(asset, "material", name="insulation")
