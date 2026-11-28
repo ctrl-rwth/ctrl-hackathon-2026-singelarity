@@ -201,3 +201,19 @@ $UV sim.press_in e2e --slab-model mix --friction 1.3 --pattern default_1pass --p
 # 3) Hand contact face comparison (all 6 moves x 5 faces)
 $UV sim.hand_contact_eval --friction 1.3 --sweep-approach 0.22 --workers 8
 ```
+
+---
+
+## 7. Human Recordings (Independent Review)
+
+Reviewed all 32 local takes (`demo1`, `booth_01`–`booth_31`, standing `01–21`, kneeling `22–30` at G1 height; frames kept local, not committed).
+
+- **(Q1) Palm drag on top (Confidence: High, ~95%):** On rails, the slab follows open flat palms on top **nearly 1:1 with essentially zero slip**, both in straight pulls (`booth_16` `006–021`, dark fiber swirl stays locked under right fingertips across a ~20 cm pull; `booth_29` `024–036` kneeling push-away; `booth_30` `014–018`) and ~30° rotations (`booth_17` `008–036`, single right palm squares the slab cleanly). Downward pressure is **light** (upright/arms-only, ~1–2 cm surface indentation, never leaning body weight). While kneeling on far reaches he briefly curls fingers into a light claw/pinch on top (`booth_29` `042–054`, `booth_30` `022–026`). Bare palms/fingers micro-key into wool fibers at low normal load; a smooth G1 wrist will likely slip unless wrapped in high-grip rubber or using side pushes.
+- **(Q2) Pushing by the side face (Confidence: High, ~95%):** **Yes — done repeatedly in both standing and kneeling takes, and works cleanly without bunching.** Direct two-hand side-face pushes away square overhanging/near-edge-up slabs (`booth_18` `036–048`, `booth_20` `014–026`, `booth_24` `008–014`, `booth_25` `016–020`, `booth_26` `009–023`, `booth_28` `014–024`) with only ~1–2 cm local face compression. Side-face pulls/hooks are also used from far starts (`booth_02` `010–025`, `booth_21` `006–026`, `booth_22` `018–042`).
+- **(Q3) Near-edge-up drop-in (Confidence: High, ~95%):** Drops **very easily** (1–2 s, light arms-only force, no heavy leaning). When overhanging ~2–5+ cm onto the near rail, a **side-face push away** (`booth_18` `036–048`, `booth_20` `014–026`, `booth_24` `008–014`) or **top press-and-slide away** (`booth_29` `024–036`, `booth_30` `030–038`) clears the rim lip first; once within ~0–2 cm of the lip, **gentle downward presses on top along the edge and both ends** drop it flush (`booth_03` `011–025`, `booth_11` `036–051`, `booth_15` `010–026`, `booth_24` `017–045`).
+- **(Q4) End resting on end rail, ~1–2 cm off along (Confidence: Medium-High, ~85–90%):** For small overlaps (~1–3 cm visually relative to the 5 cm rail), **pressing directly on the raised end folds/compresses the wool end straight past the rail lip into the cavity without shifting the whole slab along first** (`booth_05` `008–020`, `booth_08` `014–034`, `booth_11` `046–051`, `booth_15` `018–026`, `booth_27` `015–028`). Only larger `along` overhangs (~10+ cm) are shifted along first (`booth_08` `006–014`, `booth_05` `002–008`). This shows real wool has **lengthwise** edge compliance (~1–3 cm) missing from `mix` (which only has widthwise squeeze), *provided* the hand can reach the proud end.
+- **Surprises:**
+  1. **`booth_27` (`007–028`, kneeling) explicitly uses closed fists/wrists on top** (not flat palms) and seats the slab cleanly—directly validating robot-like wrist/fist pressing!
+  2. Unlike the earlier summary, **side-face pushes do occur and work cleanly**, whereas **top palm drags grip 1:1 on real wool** (opposite of our smooth-box sim).
+  3. Even while kneeling at G1 height (`booth_21` `034–044`, `booth_24` `023–045`, `booth_25` `032–036`, `booth_28` `032–036`), the person routinely sweeps/pats out to **both ends (`±50–55 cm`)** to tuck corners flush—confirming that the G1's single-stance `±32 cm` reach is the main physical bottleneck for `along` errors.
+
