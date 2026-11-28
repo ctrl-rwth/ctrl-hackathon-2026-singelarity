@@ -40,9 +40,10 @@ def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=
             arms = np.concatenate(gym.arm)
             gym.ik.qpos[gym.qpos_addresses[arms]] += command[arms]-gym.data.ctrl[arms]
             mujoco.mj_kinematics(gym.model, gym.ik)
-            fixture = grid.near_fixture(gym.model, gym.ik)
-            if fixture:
-                trace.append(dict(result="hand or arm near fixture", fixture=fixture))
+            obstruction = grid.near_fixture(gym.model, gym.ik, link_name=True)
+            if obstruction:
+                fixture, link = obstruction
+                trace.append(dict(result="hand or arm near fixture", fixture=fixture, link=link))
                 break
             moving = np.flatnonzero(directions.any(axis=1))
             if face_contact:
@@ -190,17 +191,44 @@ def execute_slide(gym, renderer, grid, points, heights, hover, joints, center, y
         gym.peak_hand[:] = 0.
         before = gym.joint_guard.contact_impulse.copy()
         descent, gaps = lower_palms(gym, contact_grid, active, row)
+        if finish_end_tap and gym.stance == "front":
+            # Near the corner, lift clear before moving away from either rail.
+            # Rehearse the candidate increment against the same fixture margin.
+            inward = {
+                "panel_1_long_rail_-1": [0., .025, .014],
+                "panel_1_end_rail_-1": [.025, 0., .014],
+                "panel_1_end_rail_1": [-.025, 0., .014],
+            }
+            last_descent = row["descent_steps"]
+            row["rail_retries"] = []
+            for _ in range(2):
+                fixture = last_descent[-1].get("fixture") if last_descent else None
+                if fixture not in inward:
+                    break
+                clearance = active[:, None] * inward.pop(fixture)
+                direction = clearance / np.hypot(.025, .014)
+                palms = gym.data.site_xpos[gym.palms].copy()
+                retry = dict(fixture=fixture, clearance_steps=[])
+                row["rail_retries"].append(retry)
+                if not slide_palms(gym, palms + clearance, direction, descent, retry["clearance_steps"],
+                                   max_steps=6, grid=contact_grid, ticks=150):
+                    break
+                retry_path, gaps = lower_palms(gym, contact_grid, active, retry)
+                descent.extend(retry_path)
+                last_descent = retry["descent_steps"]
+                row["palm_gap_mm"] = retry["palm_gap_mm"]
         row["phase"] = "correct"
         if finish_end_tap:
             row["tap_steps"] = []
-            if np.all(gaps[:,0] < .005):
+            row["tapping_hands"] = active.tolist()
+            if np.all(gaps[active,0] < .005):
                 palm = gym.data.site_xpos[gym.palms].copy()
-                down = np.array([[0., 0., -1.]]*2)
+                down = active[:, None] * np.array([0., 0., -1.])
                 ticks = round(.2 / gym.model.opt.timestep)
                 slide_palms(gym, palm + .009*down, down, descent, row["tap_steps"], max_steps=1,
                             grid=contact_grid, audit_contact=True, ticks=ticks)
             else:
-                row["result"] = "paired palm contact missed"
+                row["result"] = "tap contact missed"
         else:
             xy = gym.data.site_xpos[gym.palms,:2]
             c, s = np.cos(yaw), np.sin(yaw)

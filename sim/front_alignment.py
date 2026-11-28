@@ -34,12 +34,13 @@ def sample_pose(rng, kind, *, wide=False):
 
 
 class FrontGym(G1Scene):
-    def __init__(self, friction, *, camera_background=False, stance="front", gentle=False, hand="both", end_distance=.84, rim_height=RIM, standing=False, front_distance=.60625):
+    def __init__(self, friction, *, camera_background=False, stance="front", gentle=False, hand="both", end_distance=.84, rim_height=RIM, standing=False, front_distance=.60625, front_offset=0., damp_slab=True):
         self.rim = rim_height
         self.enabled_hands = {"both": (0, 1), "left": (0,), "right": (1,)}[hand]
         self.gentle = gentle
         self.waypoint_ticks = 330 if gentle else 180
         self.stance = stance
+        self.front_offset = front_offset
         self.camera_background = camera_background
         self.background_depth = None
         xml = scene_xml(self.rim, material="exact-fit")
@@ -49,7 +50,7 @@ class FrontGym(G1Scene):
             pelvis.insert(0, ET.Element("freejoint", name="g1_root"))
         xyz = np.fromstring(pelvis.get("pos"), sep=" ")
         station = np.fromstring(xml.find(".//body[@name='panel_1']").get("pos"), sep=" ")
-        positions = {"front": (0, station[1]-front_distance), "left-end": (-end_distance, station[1]),
+        positions = {"front": (station[0]+front_offset, station[1]-front_distance), "left-end": (-end_distance, station[1]),
                      "right-end": (end_distance, station[1])}
         quaternions = {"front": [2**-.5, 0, 0, 2**-.5], "left-end": [1, 0, 0, 0],
                        "right-end": [np.cos(np.pi/2), 0, 0, np.sin(np.pi/2)]}
@@ -67,6 +68,7 @@ class FrontGym(G1Scene):
             self.model.actuator_gainprm[arms, 0] *= .3
             self.model.actuator_biasprm[arms, 1] *= .3
             self.model.actuator_biasprm[arms, 2] *= np.sqrt(.3)
+        if gentle and damp_slab:
             for joint, body in enumerate(self.model.jnt_bodyid):
                 if self.model.body(body).name.startswith(("section_", "pad_")):
                     self.model.dof_damping[self.model.jnt_dofadr[joint]] *= 2.5
@@ -85,7 +87,7 @@ class FrontGym(G1Scene):
         if self.data.warning.number.any():
             raise RuntimeError("MuJoCo warning")
 
-    def reset_case(self, rng, kind, *, wide=False):
+    def reset_case(self, rng, kind, *, wide=False, centered_release=.025):
         for _ in range(1 if kind == "caught-both-ends" else 40):
             self.joint_guard.reset()
             mujoco.mj_resetData(self.model, self.data)
@@ -101,7 +103,7 @@ class FrontGym(G1Scene):
             elif kind == "caught-both-ends":
                 # Reproduce the centered release from the rim mechanics bench.
                 half_depth = self.model.geom("panel_1_long_rail_1").size[2]
-                self.data.qpos[q:q+7] = [*self.target, self.rim + .025 - half_depth, 1., 0., 0., 0.]
+                self.data.qpos[q:q+7] = [*self.target, self.rim + centered_release - half_depth, 1., 0., 0., 0.]
             elif kind == "caught-near":
                 tilt = rng.uniform(.26, .34)
                 offset = [rng.uniform(-.005, .005), rng.uniform(-.025, -.004)]
@@ -126,8 +128,10 @@ class FrontGym(G1Scene):
             score = self.score()
             if kind == "caught-both-ends":
                 left, middle, right = score["section_peak_above_rim_mm"]
-                valid = (score["outcome"] == "seated" and not score["strict_seat"]
-                         and max(left, right) < 20. and min(left, right) > 5. and abs(middle) < 2.)
+                backing = self.model.geom("panel_1_backing").id
+                supported = any(backing in contact.geom and self.slab_geoms.intersection(contact.geom)
+                                for contact in self.data.contact)
+                valid = supported and score["aligned"] and min(left, right) > 5. and abs(middle) < 2.
             else:
                 valid = score["outcome"] == expected
             if valid and not any(self.touching()):

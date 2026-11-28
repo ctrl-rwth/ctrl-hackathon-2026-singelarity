@@ -10,8 +10,6 @@ from .palm_clearance import SlabClearance, choose_slide_patches, plan_contact
 
 def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clearance=False, encoder_slide=False, finish_tuck=False, finish_end_tap=False):
     end = gym.stance != "front"
-    if finish_end_tap and not end:
-        raise ValueError("End taps require a short-end stance")
     if end and not (encoder_slide and plan_clearance):
         raise ValueError("Short-end palm sweeps require the guarded encoder controller")
     sign = 1 if gym.stance == "left-end" else -1
@@ -24,7 +22,7 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
         rotations[hand] = np.array([[c,0,s],[0,1,0],[-s,0,c]]) @ rotations[hand]
     previous_error = None
     for decision in range(budget):
-        refresh_depth = end and decision > 0
+        refresh_depth = (end or finish_end_tap) and decision > 0
         center, yaw, points, z = gym.survey(renderer, mask_robot=refresh_depth)
         along, across = center-gym.target
         if not (finish_tuck or finish_end_tap) and abs(along)<=.020 and -.040<=across<=.005 and abs(np.degrees(yaw))<=3:
@@ -45,7 +43,8 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
                 break
             error = near_z
         if finish_end_tap:
-            inward = ((points-gym.target) @ frame)[:, 1]
+            inward = ((points-gym.target) @ frame)[:, 1] if end else (
+                (points[:, 0]-gym.target[0]) * (-1 if gym.front_offset > 0 else 1))
             stripe = (inward > -.605) & (inward < -.53)
             if stripe.sum() < 20 or abs(along) > .04 or abs(across) > .035 or abs(yaw) > .075:
                 trace.append(dict(result="short end not over opening"))
@@ -61,7 +60,7 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
         c, s = np.cos(yaw), np.sin(yaw)
         local = np.array([[-.25,-.19],[.25,-.19]])
         xy = center + local @ np.array([[c,s],[-s,c]])
-        if follow_surface and not end:
+        if follow_surface and not (end or finish_end_tap):
             # Choose visible patches nearest the parked hands. A centre-relative
             # patch moves out of arm reach when the slab shifts away or yaws.
             for hand in range(2):
@@ -72,10 +71,10 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
                     if high-low > .06:
                         xy[hand] = [desired[0], np.clip(desired[1], low+.03, high-.03)]
         patches = [z[np.linalg.norm(points-p, axis=1)<.045] for p in xy]
-        if not end and min(map(len,patches)) < 8:
+        if not (end or finish_end_tap) and min(map(len,patches)) < 8:
             trace.append(dict(result="insufficient depth"))
             break
-        surface = np.zeros(2) if end else np.array([np.median(p) for p in patches])
+        surface = np.zeros(2) if end or finish_end_tap else np.array([np.median(p) for p in patches])
         row = dict(offset_mm=((center-target)*1000).round(1).tolist(),
                    yaw_deg=round(np.degrees(yaw),1))
         if finish_tuck:
@@ -87,7 +86,7 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
         if plan_clearance:
             grid = SlabClearance(gym, points, z, include_shoulders=encoder_slide,
                                  pad_cells=1 if encoder_slide else 0)
-            plans = [None, None] if end else [
+            plans = [None, None] if end or finish_end_tap else [
                 plan_contact(gym, grid, h, xy[h], surface[h], check_hover=encoder_slide) for h in range(2)]
             if encoder_slide:
                 choose_slide_patches(gym, grid, points, z, xy, surface, plans, frame, end_tap=finish_end_tap)
@@ -97,8 +96,9 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
                 row["patch_xy_m"] = [(xy[h]-gym.target).round(3).tolist() if active[h] else None
                                      for h in range(2)]
             row["contact_plan"] = [p[3] if p is not None else None for p in plans]
-            if not (active.any() if end and not finish_end_tap else active.all()):
-                row["result"] = ("no clear two-palm tap pose" if finish_end_tap
+            partial_approach = (end and not finish_end_tap) or (finish_end_tap and not end)
+            if not (active.any() if partial_approach else active.all()):
+                row["result"] = ("no clear palm tap pose" if finish_end_tap
                                  else "palm outside observed slab")
                 break
             if not encoder_slide:

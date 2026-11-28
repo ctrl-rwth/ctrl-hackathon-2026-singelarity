@@ -64,7 +64,7 @@ class SlabClearance:
             radii = gym.model.geom_rbound
             self.fixture_bound = (radii[self.moving] + radii[self.fixture] + .012)**2
 
-    def near_fixture(self, model, data, hand=None):
+    def near_fixture(self, model, data, hand=None, *, link_name=False):
         delta = data.geom_xpos[self.moving] - data.geom_xpos[self.fixture]
         near = np.einsum("ij,ij->i", delta, delta) < self.fixture_bound
         if hand is not None:
@@ -73,7 +73,10 @@ class SlabClearance:
         for pair in candidates:
             geom, fixture = self.moving[pair], self.fixture[pair]
             if mujoco.mj_geomDistance(model, data, geom, fixture, .012, None) < .012:
-                return model.geom(fixture).name
+                name = model.geom(fixture).name
+                if link_name:
+                    return name, model.body(model.geom_bodyid[geom]).name
+                return name
         return None
 
     def face_obstruction(self, data, hand, margin=.018):
@@ -203,9 +206,10 @@ def choose_slide_patches(gym, grid, points, z, xy, surface, plans, frame, *, end
     local_points = (points-gym.target) @ frame
     spans = (.075, .13, .18) if end_tap else (.13, .27)
     insets = (.012, .035, .065) if end_tap else (.035, .10, .16)
+    patch_origin = gym.front_offset if end_tap and gym.stance == "front" else 0.
     for hand, side in enumerate((-1, 1)):
         for span in spans:
-            x = side*span
+            x = patch_origin + side*span
             band = np.abs(local_points[:,0]-x) < .035
             if band.sum() < 30:
                 continue
