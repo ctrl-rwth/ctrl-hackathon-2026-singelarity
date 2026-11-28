@@ -1,0 +1,50 @@
+# slab_lab: a soft-body insulation slab we can calibrate and grip
+
+Standalone MuJoCo scenes (no robot) to get the slab right before it goes back into the G1 scene.
+State: 28 Nov 2026, late evening. Needs **MuJoCo 4.0.1** (the repo's main venv is 3.2.7, so use a second venv).
+
+```bash
+uv venv --python 3.12 .venv-mj4
+uv pip install --python .venv-mj4/bin/python "mujoco==4.0.1" numpy pillow        # + "mujoco-warp==4.0.1" for GPU work
+.venv-mj4/bin/python -m sim.slab_lab.sandwich both      # bottle + overhang droop + flat/claw grip, default parameters
+.venv-mj4/bin/python -m sim.slab_lab.video              # mp4s in runs/videos/ (needs ffmpeg)
+.venv-mj4/bin/python -m sim.slab_lab.fit --trials 64 --workers 16 --with-grip
+```
+
+## Model (`sandwich.py`)
+- **Core**: `flexcomp type="grid" dim="3"`, 1.21 x 0.5175 x 0.116 m, 1.48 kg (20 kg/m3), Young ~4 kPa. Soft through the
+  thickness, so a hand can dent it.
+- **Skins**: two `flex dim="2" elastic2d="stretch"` membranes built on the core's top and bottom vertex layers (shared
+  vertex bodies, so they are bonded exactly). They carry the bending. E_skin * t = 2 EI / (w t^2) = 330 N/m from the
+  measured EI = 1.15 N m2 (default 66 kPa x 5 mm).
+- **Integrator**: `discrete` (MuJoCo 4: implicit flex elasticity). Stable at dt = 2 ms with material damping.
+  Explicit Euler is CFL-limited (wool is light: dt < element / sqrt(E / rho), about 1 ms for the core alone and worse
+  with skins) and material/edge damping make it blow up.
+
+## Targets and where we are
+Latest, 11x25x4 mesh, CG, dt 2 ms: droop 3.5 / 8.2 / 17.0, bottle 0.77, flat grip 0.07, claw grip 0.19.
+
+| test | rig | sim (7x13x3 mesh, default parameters) |
+|---|---|---|
+| overhang droop 30 / 40 / 50 cm | 3.5 / 7.0 / 15.0 cm | 3.5 / 7.2 / 16.2 cm |
+| 0.5 kg bottle (6.5 cm dia) dent at the centre | 2.0 cm | 0.3 cm (9x19x3: 0.55) **too stiff locally** |
+| flat palm pressed 20 N, dragged 10 cm | slides over the wool (booth_29) | grip 0.07 (9x19x3) |
+| clawed fingertips at the near edge, dragged | slab follows (booth_21) | grip 0.21 (9x19x3) **too weak** |
+
+grip = slab travel / hand travel. Wool on timber mu = 1.3 (tilt test), hand mu = 1.0, wool contact mu = 0.8.
+
+## Open problems (for the fit)
+1. **Dent too shallow**: mesh cells (5-10 cm) are larger than the bottle; the skin also resists local dents.
+   Try finer x/y mesh, softer core, softer top skin than bottom skin, lower Poisson.
+2. **Grip**: a smooth elastic mesh has no fibres to catch on. Options: finer surface mesh + smaller vertex radius,
+   `condim` 4/6, a depth-dependent friction rule for fingertip-flex contacts, calibrated to a rig pull test.
+3. **Speed**: use `solver="CG"` (default here; Newton is 5-10x slower with flex). Full test suite (bottle, 3 droops,
+   2 grips) at 11x25x4: ~40 s at dt 2 ms, ~20 s at dt 5 ms on one M5 Pro core. PGS and noslip do not work with flex.
+   mujoco_warp 4.0.1 loads this model (skins included) but has no Metal backend; on CUDA, batch trials as worlds.
+4. Parameters marked as guesses: `poisson`, vertex `radius`, contact `solref`, hand shapes in `hand_xml`.
+
+## Files
+- `sandwich.py`  model builder + tests (`bottle`, `droop`, `press_drag`), CLI `calibrate | grip | both`, `--sweep`.
+- `fit.py`       random search over core/skin stiffness against the targets, parallel over CPU cores.
+- `video.py`     renders the four tests.
+- `bench.py`, `compare_hands.py`  earlier core-only experiments (explicit integrator), kept for reference.
