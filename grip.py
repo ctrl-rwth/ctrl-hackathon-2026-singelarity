@@ -16,7 +16,10 @@ if the slab holds back more than --pull-limit newtons per hand. Then the fingers
 arms go back the way they came. The operator is asked how far the slab moved; with the arm's force trace
 that says how much a grip can pull. Ctrl-C at any point: the fingers open first, then the arms retrace.
 
-Inspire hands on rt/inspire/{cmd,state} (as deployment/g1/backends.py): 12 motors, 0-5 right, 6-11 left,
+Inspire hands on rt/inspire/{cmd,state} (as deployment/g1/backends.py): 12 motors. On the robot on 29 Nov 0-5 drove
+the LEFT hand and 6-11 the right (commands and state alike), the reverse of deployment/g1/joints.py; the service reads
+the two hands from two USB serial ports, whose order may change at boot, so check with `fingers` and flip with
+--hands-order if a run moves the wrong hand. Per hand 6 motors
 in the order pinky, ring, middle, index, thumb bend, thumb rotation; q from 0 (closed) to 1 (open). The
 hand service must be running on the robot, as for the deployment loop.
 
@@ -36,7 +39,7 @@ import g1_arms as g
 import press as P
 
 FINGERS = ("pinky", "ring", "middle", "index", "thumb_bend", "thumb_rotation")
-OFFSET = {"right": 0, "left": 6}
+OFFSET = {"left": 0, "right": 6}       # measured on the robot 2026-11-29 (see --hands-order); team code says the reverse
 OPEN = np.ones(6)
 
 
@@ -149,6 +152,8 @@ def parse(argv):
     parser.add_argument("command", choices=("hands", "run", "fingers"))
     parser.add_argument("--side", choices=("left", "right", "both"), default=None,
                         help="hand(s) to use: right by default for hands/run, both for fingers")
+    parser.add_argument("--hands-order", choices=("left-first", "right-first"), default="left-first",
+                        help="which hand motors 0-5 drive (left-first measured on 29 Nov; may change after a reboot)")
     parser.add_argument("--pose", choices=("fist", "open"), default="fist", help="fingers: the pose to leave the hands in")
     parser.add_argument("--along", type=float, default=0.20, help="metres from the tray centre along its near edge; "
                         "the left hand goes to +along (robot's left), the right hand to -along")
@@ -174,6 +179,7 @@ def parse(argv):
 
 def main(argv=None):
     args, cfg = parse(sys.argv[1:] if argv is None else argv)
+    OFFSET.update({"left": 0, "right": 6} if args.hands_order == "left-first" else {"right": 0, "left": 6})
     on_robot = cfg.robot is not None
     if args.side is None and args.command != "fingers":
         args.side = "right"
