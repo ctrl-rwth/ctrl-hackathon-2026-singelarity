@@ -3,7 +3,11 @@ import mujoco
 import numpy as np
 
 
-def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False):
+from .front_edge_push import _approach_segment
+from .palm_clearance import SlabClearance, plan_contact
+
+
+def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clearance=False):
     if gym.stance != "front":
         raise ValueError("palm-sweep requires the long-side stance")
     gym.peak_hand = np.zeros(2)
@@ -49,7 +53,17 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False):
         row = dict(offset_mm=((center-target)*1000).round(1).tolist(),
                    yaw_deg=round(np.degrees(yaw),1))
         trace.append(row)
-        if follow_surface:
+        touch_z = surface+.005
+        if plan_clearance:
+            grid = SlabClearance(gym, points, z)
+            plans = [plan_contact(gym, grid, h, xy[h], surface[h]) for h in range(2)]
+            if any(p is None for p in plans):
+                row["result"] = "palm outside observed slab"
+                break
+            rotations = np.array([p[1] for p in plans])
+            touch_z = np.array([p[2] for p in plans])
+            row["contact_plan"] = [p[3] for p in plans]
+        elif follow_surface:
             wrist_errors = []
             for hand in range(2):
                 best_error = float("inf")
@@ -72,6 +86,9 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False):
         approach = []
 
         def move(goals):
+            if plan_clearance and row["phase"] == "approach":
+                _approach_segment(gym, goals, rotations)
+                return
             gym.move(goals, ticks=400, orientation=rotations, increment=.18)
         hover = np.column_stack((xy,surface+.105))
         row["phase"] = "approach"
@@ -80,12 +97,12 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False):
             high = gym.data.site_xpos[gym.palms].copy()
             high[:,2] = np.maximum(high[:,2],surface+.16) if follow_surface else surface+.16
             for targets in (high, np.column_stack((xy,surface+.16))):
-                for _ in range(8):
+                for _ in range(24 if plan_clearance else 8):
                     approach.append(gym.data.ctrl.copy())
                     move(targets)
                     if np.max(np.linalg.norm(gym.data.site_xpos[gym.palms]-targets, axis=1)) < .035:
                         break
-        for _ in range(12):
+        for _ in range(32 if plan_clearance else 12):
             approach.append(gym.data.ctrl.copy())
             move(hover)
             if np.max(np.linalg.norm(gym.data.site_xpos[gym.palms]-hover, axis=1)) < .025:
@@ -96,7 +113,7 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False):
                 gym.data.site_xpos[gym.palms]-hover, axis=1)).round(1).tolist()
         if "result" not in row:
             row["phase"] = "descent"
-            touch = np.column_stack((xy,surface+.005))
+            touch = np.column_stack((xy,touch_z))
             gym.peak_hand[:] = 0
             before = gym.joint_guard.contact_impulse.copy()
             if follow_surface:
@@ -114,7 +131,8 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False):
             row["phase"] = "correct"
             goal = touch.copy()
             correction = target+local-xy
-            scale = min(1., .045/max(.001,np.max(np.linalg.norm(correction,axis=1))))
+            travel = .012 if plan_clearance else .045
+            scale = min(1., travel/max(.001,np.max(np.linalg.norm(correction,axis=1))))
             goal[:,:2] += correction*scale
             if follow_surface:
                 # Slide in small increments at the height actually reached.

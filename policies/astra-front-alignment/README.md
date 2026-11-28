@@ -117,3 +117,9 @@ python -m sim.motion_trials --seed 92 --motions surface-drag --decisions 1 --fro
 ```
 
 On seed 92 the raised approach reached descent in all four configurations. The thumb-load guard stopped three descents and wrist contact stopped the fourth. On seed 91 at 0.64 m, the edge glide added 0.7 mm inward displacement on the toward start and declined an inward stroke on the other three. None entered the tray. [Four-family trial records](four-start-contact.jsonl)
+
+## Planning the first palm contact
+
+Run `python -m sim.motion_trials --seed 92 --motions palm-first --decisions 1 --front-distance .56 --matched-idle`. Each wrist compares 75 orientations using sampled points on its collision meshes and a 15 mm height grid from overhead depth. The arm approaches in segments and requests 1 mm of palm indentation followed by up to 12 mm of lateral travel. The grid describes the surface at survey time. Slab deflection, servo tracking and contact along the approach can change which link touches first.
+
+On the seed 92 lengthwise start, both palms touched first. Their accepted impulses were 23.74 and 18.49 N·s over the trial, with zero measured thumb impulse. After withdrawal the slab was only 0.3 mm closer along the tray than its equal-time parked control. Three of the four starts returned to park, one triggered a wrist-contact stop, and none seated. [Trial records](palm-first.jsonl)

@@ -91,6 +91,7 @@ class JointGuard:
     def reset(self):
         if self.standing:
             self.standing.reset()
+        self.first_hand_contact = [None, None]
         self.contact_impulse = np.zeros((3, 2))  # hand total, palm link, thumb links
         self.fault = None
         self.previous = None
@@ -145,6 +146,9 @@ class JointGuard:
             if side < 0 or not self.slab[other]:
                 raise JointStop(f"unexpected contact {self.model.body(self.model.geom_bodyid[g]).name} / "
                                 f"{self.model.geom(other).name} ({load:.2f} N)")
+            if self.first_hand_contact[side] is None:
+                self.first_hand_contact[side] = dict(time_s=round(d.time, 4),
+                    link=self.model.body(self.model.geom_bodyid[g]).name, load_N=round(load, 3))
             hand[side] += load
             if self.palm[g]:
                 palm[side] += load
