@@ -1,10 +1,10 @@
 {
   "dictionary": "DICT_4X4_50",
-  "size_m": 0.05,
+  "size_m": 0.04,
   "_frame": "World = wooden frame. Origin = outer corner of the frame at the robot's NEAR-LEFT when it faces the frame from the near (long) side. +x along the near long side to the robot's right (1.31 m), +y away from the robot across the frame (0.72 m), +z up, z = height above floor. Numbers below are from the sim mock-up (wall.xml); MEASURE the real frame and fix them.",
   "_tags": "[x, y, z, yaw_deg, size_m]. Flat, face up. yaw 0 = printed +x arrow points along world +x (robot's right), i.e. printed top edge faces away from the robot.",
   "tags": {
-    "_rim": "50 mm tags centred on the timber top (60 mm wide), 30 mm in from both outer edges; z = timber top",
+    "_rim": "40 mm black square, 50 mm cut-out incl. 5 mm white border, centred on the timber top, 30 mm in from both outer edges; z = timber top",
     "0": [0.030, 0.030, 0.575, 0],
     "1": [0.655, 0.030, 0.575, 0],
     "2": [1.280, 0.030, 0.575, 0],
