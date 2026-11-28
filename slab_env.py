@@ -94,8 +94,12 @@ RANGES = {"timber_friction": (0.6, 1.4),      # slab on the rims and walls. Firs
           "mass": (0.95, 1.05),               # times 1.478 kg; the two weighed slabs differ by 5%
           "pad_stiffness": (0.7, 1.4),        # times the value from the bottle test
           "bending": (0.8, 1.25),             # times the value from the overhang tests
-          "press_force": (12.0, 22.0)}        # newtons the hand presses down with: press.py stops a hand that
+          "press_force": (12.0, 22.0),        # newtons the hand presses down with: press.py stops a hand that
                                               # meets 20 N on its way down, and its force estimate is rough
+          "push_force": (12.0, 25.0)}         # newtons a hand pushes sideways with. With the real arm in the scene
+                                              # (sim/level_b_eval.py) a push puts about 20 N on the fingers
+STAND_CLEAR = 0.10                            # metres: with the robot 20 cm from the tray, a slab that hangs further
+                                              # than this over the tray's near edge is in the robot's own space
 NOISE = (0.004, np.radians(1.0))              # what a camera adds to the pose: metres, radians
 # The other camera model ("confidence", the same numbers as slab_mjlab.py): each episode draws a quality u
 # in [0, 1]. Every measurement then jitters by 0.5 to 3 cm and 1 to 8 degrees, growing with u, and the
@@ -105,6 +109,13 @@ CAMERA = {"jitter": ((0.005, 0.030), (np.radians(1.0), np.radians(8.0))), "bias"
 KINDS = ("diagonal", "toward", "away", "along")
 REWARD = {"seated": 4.0, "near edge up": 3.0, "in, one end up": 2.0, "far edge up": -1.5, "off": -3.0}
 SUCCESS = ("seated", "near edge up")
+
+
+def overhang(offset, yaw):
+    """How far the slab's nearest corner hangs over the tray block's near edge, metres (negative:
+    it does not), for a slab whose centre is `offset` from the cavity's centre, turned by `yaw`."""
+    nearest = TARGET[1] + offset[1] - SLAB[0] * abs(np.sin(yaw)) - SLAB[1] * abs(np.cos(yaw))
+    return float(-HALF_BLOCK - nearest)
 
 
 def build_model(rim_height=0.798, slab="bends", hands=1, filled_tray=False):
@@ -356,6 +367,7 @@ class SlabEnv:
         model.jnt_stiffness[self.pad_joints] = self.nominal["pad"] * self.drawn["pad_stiffness"]
         model.jnt_stiffness[self.hinge_joints] = self.nominal["hinge"] * self.drawn["bending"]
         for controls in self.hands_u:
+            model.actuator_forcerange[controls[:2]] = (-self.drawn["push_force"], self.drawn["push_force"])
             model.actuator_forcerange[controls[2]] = (-self.drawn["press_force"], self.drawn["press_force"])
 
     def reset(self, seed=None, case="any"):
@@ -387,6 +399,8 @@ class SlabEnv:
                 offset[1] = self.rng.uniform(0.05, 0.15 * wide)
             else:
                 offset[0] = sign[1] * self.rng.uniform(0.06, 0.20 * wide)
+            if self.stance == "front" and overhang(offset, yaw) > STAND_CLEAR:
+                continue                                          # the robot could not be standing there: draw again
             mujoco.mj_resetData(self.model, self.data)
             self._draw_physics()
             self.data.qpos[self.slab_q:self.slab_q + 7] = (*(TARGET + offset), self.on_rails + 0.01,
