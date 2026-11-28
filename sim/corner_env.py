@@ -16,14 +16,19 @@ HISTORY = 4
 
 
 class CornerEnv:
-    def __init__(self, directory, worlds, device, stroke="sweep", slab_model="coupled-strips"):
+    def __init__(
+        self, directory, worlds, device, stroke="sweep", slab_model="coupled-strips",
+        *, fixture=None, move=None,
+    ):
         self.n, self.device = worlds, device
-        self.move = MOVE if stroke == "sweep" else 2 * MOVE
+        self.move = move if move is not None else (MOVE if stroke == "sweep" else 2 * MOVE)
         self.horizon = self.move + 10
         self.stroke = stroke
         self.slab_model = slab_model
-        self.m = build(directory, slab_model=slab_model)
-        f = self.fixture = RaisedEdge(self.m, "sweep", 0)
+        if fixture is None:
+            fixture = RaisedEdge(build(directory, slab_model=slab_model), "sweep", 0)
+        f = self.fixture = fixture
+        self.m = f.model
         self.t = lambda x: torch.as_tensor(x, device=device)
         # Precompute local inverse kinematics around each nominal palm pose.
         # Residuals are expressed in metres of the level tray axes.

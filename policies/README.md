@@ -68,3 +68,62 @@ All four controllers seated 0/100 after withdrawal. The agent learned to redistr
 One training seed, 48 parallel worlds, 80 PPO updates, 3,840 training episodes. The earlier single-sweep experiment scored 0/100 on its separate scouting bank. The final comparison includes 400 held-out rollouts, with all 100 starting corners reconfirmed in the GPU solver. Camera landmarks, missed detections and occlusion are emulated. These results apply to the fixed-pelvis simulation.
 
 [Trained checkpoint](corner-ppo/checkpoint.pt) · [Per-trial measurements](corner-ppo/evaluation.csv) · [Paired contact plot](corner-ppo/paired-contacts.png) · [First held-out pair replay](../assets/previews/g1-corner-ppo.gif)
+
+## Palm contact, pressing and repositioning
+
+Each task has its own six-output PPO checkpoint under `palm-ppo/`. The runs use
+the DFQ hand-base meshes for pressing and record external loads on each thumb,
+the remaining fingers, and the wooden fixture. The learned outputs adjust a
+nominal stroke. The press results apply to a fixed G1 pelvis and a simulated
+camera. The horizontal tasks take place on a flat backing surface.
+
+[Per-task results](palm-ppo/summary.csv) · [Simulation and scoring](../sim/README.md#palm-contact-curriculum-on-mjlab) · [Joint and hand specifications](../notes/g1-sim2real.md#g1-arm-and-dfq-hand-loads-for-pressing)
+
+To replay the held-out shallow press and the confirmed light contact on a Mac
+with the repo's mjlab environment and imageio-ffmpeg installed, run:
+
+```bash
+.venv-mjlab/bin/python -m sim.palm_replay policies/palm-ppo/seat-firm .build/press.mp4
+.venv-mjlab/bin/python -m sim.palm_replay policies/palm-ppo/touch-confirm .build/touch.mp4 --case 1
+```
+
+To evaluate a saved actor on a new bank of starts, choose a fresh output
+directory and seed:
+
+```bash
+python -m sim.palm_curriculum --task touch --worlds 24 --cases 48 --seed 410 \
+  --checkpoint policies/palm-ppo/touch/checkpoint.pt --model-dir /path/to/inspire-hand-dfq \
+  --output .build/touch-410
+```
+
+### RTX 5090 results
+
+The six actors trained for 2,400 simulated episodes in total, using 24
+parallel worlds. Each experiment used seed 91 and a disjoint held-out bank
+(seed 1091). The frozen touch actor also ran on 48 fresh starts (seed 1409).
+Each row below uses the same evaluation starts for all three controllers.
+
+| Task | Cases | Wait, task outcome | Nominal stroke, task outcome | PPO, task outcome | PPO, full contact check |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Light touch and release | 24 | 0 | 0 | 5 | 5 |
+| Frozen light touch, second bank | 48 | 0 | 0 | 13 | 13 |
+| Seat, initial fixture | 24 | 19 | 24 | 24 | 0 |
+| Seat, firmer fixture | 48 | 0 | 11 | 12 | 0 |
+| Sideways alignment | 24 | 0 | 0 | 0 | 0 |
+| Pull toward the robot | 24 | 0 | 0 | 0 | 0 |
+| Push away | 24 | 0 | 0 | 0 | 0 |
+
+On the firmer seating fixture, twelve trials stayed seated after withdrawal.
+None passed the full contact check. Across the 48 PPO trials, median peak
+left/right hand-base loads were 4.0/4.0 N and median other-finger loads
+were 2.5/2.6 N. Both thumbs registered zero across this evaluation. Median
+final horizontal alignment errors were 25.7 mm sideways, 32.1 mm pulling and
+24.8 mm pushing; the goal was 8 mm. The matched waiting median was 25.3 mm.
+
+The experiment uses mjlab 1.6.1, MuJoCo and MuJoCo Warp 3.11.0, Warp 1.19.0
+and PyTorch 2.15.0. Training used 16 updates for each horizontal task and
+the initial seating fixture, 24 for the firmer fixture and 12 for light touch.
+The nominal horizontal baseline runs the same vertical stroke with zero
+learned correction. All checkpoints are experimental.
+
+[Confirmed light-contact example, case 1](../assets/previews/g1-palm-ppo-touch.mp4) · [Seated slab with finger contact, case 0](../assets/previews/g1-palm-ppo-press.mp4)

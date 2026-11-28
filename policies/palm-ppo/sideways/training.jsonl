@@ -1,0 +1,16 @@
+{"update": 1, "return_mean": -6.9152984619140625, "seated": 0, "worlds": 24, "elapsed_s": 9.37}
+{"update": 2, "return_mean": -7.022391319274902, "seated": 0, "worlds": 24, "elapsed_s": 18.51}
+{"update": 3, "return_mean": -7.252950668334961, "seated": 0, "worlds": 24, "elapsed_s": 27.7}
+{"update": 4, "return_mean": -7.455885887145996, "seated": 0, "worlds": 24, "elapsed_s": 36.92}
+{"update": 5, "return_mean": -7.040870666503906, "seated": 0, "worlds": 24, "elapsed_s": 46.15}
+{"update": 6, "return_mean": -7.544765472412109, "seated": 0, "worlds": 24, "elapsed_s": 55.3}
+{"update": 7, "return_mean": -7.479010581970215, "seated": 0, "worlds": 24, "elapsed_s": 64.52}
+{"update": 8, "return_mean": -6.875392913818359, "seated": 0, "worlds": 24, "elapsed_s": 73.73}
+{"update": 9, "return_mean": -6.796050548553467, "seated": 0, "worlds": 24, "elapsed_s": 82.96}
+{"update": 10, "return_mean": -7.690097808837891, "seated": 0, "worlds": 24, "elapsed_s": 92.14}
+{"update": 11, "return_mean": -7.310619354248047, "seated": 0, "worlds": 24, "elapsed_s": 101.33}
+{"update": 12, "return_mean": -6.301703929901123, "seated": 0, "worlds": 24, "elapsed_s": 110.62}
+{"update": 13, "return_mean": -7.583022117614746, "seated": 0, "worlds": 24, "elapsed_s": 119.9}
+{"update": 14, "return_mean": -6.604764461517334, "seated": 0, "worlds": 24, "elapsed_s": 129.05}
+{"update": 15, "return_mean": -5.826488494873047, "seated": 0, "worlds": 24, "elapsed_s": 144.68}
+{"update": 16, "return_mean": -6.18511962890625, "seated": 0, "worlds": 24, "elapsed_s": 162.67}

@@ -16,3 +16,35 @@ For our first hardware comparison, record the same right-hand approach, press an
 3. Measure sliding resistance separately from the fit of the box. Lay a weighed slab on a level sample of the same OSB with the sides clear. Pull horizontally with a force gauge or luggage scale, distributing the pull across the edge. Record peak force just before sliding and typical force during steady sliding. Repeat three times. Estimate each coefficient from horizontal force in newtons divided by slab weight in newtons. Repeat on matching timber if available.
 
 The laptop scene currently uses an estimated sliding coefficient of 1.4 for slab contact with the backing and rails. The snug physical fit and fibers catching on the timber can also resist insertion. The measured free-slide force and the filmed edge trial will help distinguish those effects. [Raised-edge experiment](../sim/README.md#raised-edge-recovery)
+
+## G1 arm and DFQ hand loads for pressing
+
+The organizers identify the installed left hand from its label as RH56DFQ-2L.
+Unitree's matching G1 DFQ model gives the following joint effort limits on both
+arms. These values bound actuator torque in simulation. Continuous thermal
+limits and allowable external hand loads require separate specifications.
+[Organizer hand identification](https://github.com/ctrl-rwth/ctrl-hackathon-2026/tree/main/insulate-the-wall/inspire-hand-dfq) · [Unitree DFQ arm model](https://github.com/unitreerobotics/unitree_ros/blob/master/robots/g1_description/g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf)
+
+| Joint | Model effort limit |
+| --- | ---: |
+| Shoulder pitch, roll and yaw | 25 N·m each |
+| Elbow and wrist roll | 25 N·m each |
+| Wrist pitch and yaw | 5 N·m each |
+
+The cited H2 parts listing names RH56DFQ-2R/2L and gives active grip forces of
+6 N for the thumb and 4 N for the four-finger entry. Inspire's generic RH56
+manual lists different values by series and does not resolve the allowable
+external bending load on this DFQ thumb. The team's reported 27/32 N thumb
+contacts are external simulation loads. Neither source establishes a permitted
+external thumb load or palm pressure for our setup. Unitree describes G1 EDU
+arm payload as approximately 3 kg and dependent on arm extension.
+[Exact part listing](https://stokesrobotics.com/repair-parts/inspire-dfq-dexterous-hand-for-h2/) · [Inspire series manual](https://en.inspire-robots.com/wp-content/uploads/2023/11/INSPIRE-ROBOTS-THE-DEXTEROUS-HAND-RH56-SERIES-USER-MANUAL.pdf) · [Unitree G1 specifications and footnote 2](https://www.unitree.com/g1/)
+
+In the palm curriculum, both arm chains act through the limited joint servos.
+Each 2 ms physics step records per-joint actuator torque and sums the magnitudes
+of contact forces separately for the palm, thumb, and remaining fingers of
+each hand. “Palm” here means the hand-base collision mesh, which also covers the side and back of the hand. The contact score rejects digit-supported trajectories and body or
+tray contact by the robot above the 0.05 N detection tolerance. Moment at a
+joint depends on contact location, load direction and posture. Estimating
+pressure in pascals also requires contact area. The fixed pelvis, absent
+linkage damage and absent thermal dynamics limit hardware interpretation.

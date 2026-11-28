@@ -325,3 +325,44 @@ python -m sim.corner_replay .build/corner-ppo-tuck/replay-policy.npz
 ```
 
 This variant adds a second nominal tucking stroke and rewards shifting the measured centre of hand load toward the supported corner while both palms have contact. The actor still chooses its six corrections from the same sensor inputs. The paired replay uses simulation states saved on the GPU for the first held-out pair. Render it on a machine with a graphics context.
+
+## Palm contact curriculum on mjlab
+
+Run each primitive independently. The seat task starts aligned, with one end
+14–30 mm high before the one-second settling period. The horizontal tasks
+start with a 16–40 mm offset on flat OSB. Their goal is to align both ends to
+within 8 mm of their targets. The sideways task samples both signs. Pull starts
+farther from the G1 and push starts closer. For the horizontal tasks the timber
+rim is lowered to isolate sliding before combining it with insertion.
+
+```bash
+for task in touch seat-firm sideways pull push; do
+  python -m sim.palm_curriculum --task "$task" --worlds 24 --updates 16 --cases 24 \
+    --model-dir /path/to/inspire-hand-dfq --output ".build/palm-$task"
+done
+```
+
+The firmer seating fixture extends the edge-contact geometry over the first two
+sections and uses a shallower reference 10 cm farther inside the opening. The
+touch task uses this supported start and asks for 0.1 s of simultaneous 1–5 N
+hand-base contact followed by a full second of release. The two-palm touch score
+also requires peak hand-base load below 5 N throughout the episode. This is an
+experimental light-contact target. The mesh cannot distinguish which face of
+the hand base made contact.
+
+Each task trains its own PPO actor with six bounded Cartesian offsets around a
+mirrored press. Inputs are four frames of the existing noisy, intermittently
+visible slab landmarks, joint positions and velocities, palm positions,
+previous actions and phase. The nominal stance is 15 cm closer than the corner
+fixture. The application sends position targets and leaves gravity compensation
+to the limited actuator dynamics. The pelvis remains fixed in simulation.
+
+The evaluator replays an idle robot, the nominal vertical stroke, and the learned
+policy from identical held-out states. It scores the last second hands-off and
+also reports a stricter two-palm result. The stricter result requires at least
+0.1 s with both palms carrying over 1 N and excludes detected digit, non-hand
+body and robot-to-wood loads over 0.05 N. These are task-scoring thresholds.
+The export records contact peaks and each arm joint's peak torque and duration
+at or above 95% of its model effort limit. The arrays are ordered shoulder pitch,
+roll and yaw, elbow, wrist roll, pitch and yaw, left arm first. A passing
+simulation still needs hardware validation. [G1 and RH56DFQ load specifications](../notes/g1-sim2real.md#g1-arm-and-dfq-hand-loads-for-pressing)

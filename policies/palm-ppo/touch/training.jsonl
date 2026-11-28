@@ -1,0 +1,12 @@
+{"update": 1, "return_mean": -0.05911428853869438, "seated": 0, "worlds": 24, "elapsed_s": 13.25}
+{"update": 2, "return_mean": 0.57013338804245, "seated": 2, "worlds": 24, "elapsed_s": 26.72}
+{"update": 3, "return_mean": 0.3725880980491638, "seated": 1, "worlds": 24, "elapsed_s": 38.95}
+{"update": 4, "return_mean": 1.2823737859725952, "seated": 4, "worlds": 24, "elapsed_s": 52.24}
+{"update": 5, "return_mean": 1.3575189113616943, "seated": 4, "worlds": 24, "elapsed_s": 66.01}
+{"update": 6, "return_mean": 0.6273619532585144, "seated": 2, "worlds": 24, "elapsed_s": 73.91}
+{"update": 7, "return_mean": 0.33612924814224243, "seated": 1, "worlds": 24, "elapsed_s": 80.23}
+{"update": 8, "return_mean": 1.3194668292999268, "seated": 4, "worlds": 24, "elapsed_s": 86.56}
+{"update": 9, "return_mean": 1.0563960075378418, "seated": 3, "worlds": 24, "elapsed_s": 98.63}
+{"update": 10, "return_mean": 0.565504789352417, "seated": 2, "worlds": 24, "elapsed_s": 111.46}
+{"update": 11, "return_mean": 0.9676947593688965, "seated": 3, "worlds": 24, "elapsed_s": 124.79}
+{"update": 12, "return_mean": 0.3467881381511688, "seated": 1, "worlds": 24, "elapsed_s": 138.51}
