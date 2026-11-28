@@ -15,10 +15,12 @@ from .terra_practice import SensorPolicy
 class Operator:
     """Request a right palm pose in pelvis coordinates and mirror it on the left."""
 
-    def __init__(self, offset_mm, *, practice=False, directory=None, model=None, material="fitted"):
+    def __init__(self, offset_mm, *, practice=False, directory=None, model=None, material="cut-face"):
         if model is not None:
             fitted = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "pad_edge_0_1") >= 0
             material = "fitted" if fitted else "firm"
+            if fitted and model.geom("pad_edge_0_1").type[0] == mujoco.mjtGeom.mjGEOM_CAPSULE:
+                material = "cut-face"
         else:
             model = tc.build(tc.model_directory(None), encoders=True, material=material)
         self.sim = tc.RaisedEdge(model, "wait", offset_mm)
@@ -183,7 +185,13 @@ def tuck(operator, *, follow=True):
     # Once both palms descend with the yielding edge, continue inward past
     # the rim. Heights come from fixed-base forward kinematics.
     sweep = operator.go(end, .072, roll=.48, pitch=-.2, slots=5, yield_height=.085)
-    if sweep["yielded"]:
+    if operator.material == "cut-face":
+        # Follow the inward sweep with a lower press and move the open palms
+        # 40 mm back toward the near edge before lifting.
+        operator.go(.485, .035, roll=.48, pitch=.17, slots=5)
+        operator.go(.445, .033, roll=.48, pitch=.25, slots=5)
+        operator.go(.445, .24, roll=.48, pitch=.25, slots=6)
+    elif sweep["yielded"]:
         operator.go(.485, .035, roll=.48, pitch=.17, slots=6)
         operator.go(.485, .24, roll=.48, pitch=.17, slots=6)
     else:
@@ -194,7 +202,7 @@ def tuck(operator, *, follow=True):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offset-mm", type=int, choices=range(10, 41), default=27, metavar="10..40")
-    parser.add_argument("--material", choices=("fitted", "firm"), default="fitted")
+    parser.add_argument("--material", choices=("cut-face", "fitted", "firm"), default="cut-face")
     parser.add_argument("--sweep-only", action="store_true", help="Use the earlier fitted-batt controller")
     parser.add_argument("--output", type=Path, required=True, help="New directory for the trace and score")
     args = parser.parse_args()

@@ -16,6 +16,10 @@
     1.44,
     1.515
   ],
+  "slab_timber_tilt_test": {
+    "breakaway_angle_deg": 54,
+    "contact": "Batt resting on a single 0.05 m wide timber rim. The team tilted the tray until sliding began."
+  },
   "slab_bending_samples": [
     {
       "overhang_m": 0.3,

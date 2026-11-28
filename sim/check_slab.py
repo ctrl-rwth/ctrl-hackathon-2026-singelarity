@@ -96,5 +96,5 @@ def run(material="firm"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--material", choices=("firm", "legacy"), default="firm")
+    parser.add_argument("--material", choices=("cut-face", "fitted", "firm", "legacy"), default="firm")
     raise SystemExit(run(parser.parse_args().material))

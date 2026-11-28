@@ -127,6 +127,10 @@ def build(photos, output):
         "insulation_note": "The team confirmed that the slab length, width and thickness match the cavity dimensions. Surface ripples are illustrative.",
         "slab_mass_samples_kg": [1.440, 1.515],
         # Interpret the team's distance pairs as unsupported length and tip drop.
+        "slab_timber_tilt_test": {
+            "breakaway_angle_deg": 54,
+            "contact": "Batt resting on a single 0.05 m wide timber rim. The team tilted the tray until sliding began."
+        },
         "slab_bending_samples": [
             {"overhang_m": .30, "tip_drop_m": .035},
             {"overhang_m": .40, "tip_drop_m": .070},

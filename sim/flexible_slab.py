@@ -29,9 +29,14 @@ def add_flexible_slab(body, dims, deformable=None, *, material="legacy"):
     bottle = dims["slab_bottle_test"]
     drop = next(s["reported_indentation_m"] for s in bottle["samples"] if s["location"] == "center")
     pad_stiffness = bottle["water_mass_kg"] * 9.81 / drop
-    if material not in ("legacy", "firm", "fitted"):
+    if material not in ("legacy", "firm", "fitted", "cut-face"):
         raise ValueError(f"Unknown slab material {material!r}")
-    fitted = material == "fitted"
+    fitted = material in ("fitted", "cut-face")
+    cut_face = material == "cut-face"
+    # Lump neighbouring fibre mass onto each lateral spring. The mass total
+    # stays fixed. This partition and unloaded edge fit are provisional.
+    edge_fraction = .10 if cut_face else .01
+    core_fraction = .85 - 2 * edge_fraction if fitted else .85
     firm = material != "legacy"
     # Keep the small-load springs fitted to the rig. Resist deep local dimples
     # and tight creases under a hand. The high-load limits are provisional.
@@ -81,19 +86,23 @@ def add_flexible_slab(body, dims, deformable=None, *, material="legacy"):
             wx = np.maximum(0, 1 - np.abs(along - index))
             bind(parent.get("name"), x, 0, wx * ~top)
         ET.SubElement(parent, "geom", name=f"base_{index}", size=f"{length/2} {width*PADS_ACROSS/2} {depth*.30}",
-                      pos=f"0 0 {-depth*.20}", mass=str(mass * (.83 if fitted else .85)), **contact)
+                      pos=f"0 0 {-depth*.20}", mass=str(mass * core_fraction), **contact)
         if fitted:
             # Narrow, compressible strips bear against the two long rails.
             # Their mass comes out of this section's core mass.
             edge_halfwidth = .004
-            edge_center = dims["inner_width"] / 2 + EDGE_INTERFERENCE - edge_halfwidth
+            interference = .002 if cut_face else EDGE_INTERFERENCE
+            edge_center = dims["inner_width"] / 2 + interference - edge_halfwidth
             for sign in (-1, 1):
                 name = f"pad_edge_{index}_{sign}"
                 edge = ET.SubElement(parent, "body", name=name, pos=f"0 {sign * edge_center} 0")
                 ET.SubElement(edge, "joint", type="slide", axis=f"0 {-sign} 0", limited="true",
-                              range="0 .008", stiffness=str(EDGE_STIFFNESS), damping="1.5")
-                ET.SubElement(edge, "geom", name=name, size=f"{length / 2} {edge_halfwidth} {depth * .40}",
-                              mass=str(mass * .01), **(contact | {"type": "ellipsoid"}))
+                              range="0 .008", stiffness=str(600. if cut_face else EDGE_STIFFNESS), damping="1.5")
+                # A straight vertical flank bears on the rail through most of
+                # the thickness. Rounded ends allow the strip to enter the lip.
+                shape = (dict(type="capsule", size=f"{edge_halfwidth} {depth / 2 - 2 * edge_halfwidth}")
+                         if cut_face else dict(type="ellipsoid", size=f"{length / 2} {edge_halfwidth} {depth * .40}"))
+                ET.SubElement(edge, "geom", name=name, mass=str(mass * edge_fraction), **(contact | shape))
         for col in range(PADS_ACROSS):
             pad = ET.SubElement(parent, "body", name=f"pad_{index}_{col}", pos=f"0 {(col-1)*width} 0")
             if skin is not None:

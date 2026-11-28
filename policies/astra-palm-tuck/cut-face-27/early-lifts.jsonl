@@ -1,0 +1,4 @@
+{"lift_threshold_mm": 70, "at_lift_command_mm": 69.95012213023774, "at_last_hand_load_mm": 69.97009289372191, "final_height_mm": 37.85736418465757, "seated_hands_off": false}
+{"lift_threshold_mm": 45, "at_lift_command_mm": 44.927134364724644, "at_last_hand_load_mm": 42.72156937424712, "final_height_mm": 17.28241124269614, "seated_hands_off": false}
+{"lift_threshold_mm": 25, "at_lift_command_mm": 24.86620683348585, "at_last_hand_load_mm": 24.28833088536128, "final_height_mm": 3.811219613396033, "seated_hands_off": false}
+{"lift_threshold_mm": 12, "at_lift_command_mm": 11.86371257528318, "at_last_hand_load_mm": 11.673550815525111, "final_height_mm": 0.0, "seated_hands_off": true}

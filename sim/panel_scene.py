@@ -16,7 +16,8 @@ from .flexible_slab import add_flexible_slab
 ASSETS = Path(__file__).resolve().parents[1] / "assets/panels"
 
 
-# Provisional sliding coefficient for slab contact with OSB and timber.
+# Timber rim breakaway at 54 degrees gives tan(54°) = 1.38. The same
+# rounded value for sliding and for OSB remains a modelling assumption.
 SLAB_TRAY_FRICTION = 1.4
 
 
@@ -99,7 +100,7 @@ def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_fri
     for i in (1, 2):
         for part in dims["components"]:
             for geom in slab.iter("geom"):
-                if geom.get("type") not in ("box", "ellipsoid"):
+                if geom.get("type") not in ("box", "ellipsoid", "capsule"):
                     continue
                 # The edge spring supplies lateral compliance. Firm contact keeps
                 # its lightweight collision strip from sinking into the wood.
@@ -164,7 +165,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rim-height", type=float, default=.798, help="Initial top-rim height, metres (measured .798)")
     parser.add_argument("--headless", action="store_true", help="Simulate five seconds without a window")
-    parser.add_argument("--material", choices=("fitted", "firm", "legacy"), default="firm")
+    parser.add_argument("--material", choices=("cut-face", "fitted", "firm", "legacy"), default="firm")
     parser.add_argument("--rigid", action="store_true", help="Use the original rigid slab for comparison")
     parser.add_argument("--slab-tray-friction", type=float, default=SLAB_TRAY_FRICTION)
     args = parser.parse_args()

@@ -123,7 +123,21 @@ class RaisedEdge(G1Scene):
         d.qpos[self.qpos_addresses] = d.ctrl
         slab = self.model.joint("slab_free").qposadr[0]
         d.qpos[slab] -= self.offset
-        d.qpos[slab + 2] += .125
+        side_strip = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "pad_edge_0_1")
+        if side_strip >= 0 and self.model.geom_type[side_strip] == mujoco.mjtGeom.mjGEOM_CAPSULE:
+            # Start the far end inside the opening. A level release can catch
+            # on both long rails before the far end reaches the backing.
+            tilt = .15
+            half_length = sum(self.model.geom_size[g, 0] for g in self.bases)
+            base = self.bases[0]
+            half_depth = self.model.geom_size[base, 2] - self.model.geom_pos[base, 2]
+            panel_z = self.model.body(PANEL).pos[2]
+            backing = self.model.geom(self.backing)
+            floor_z = panel_z + backing.pos[2] + backing.size[2]
+            d.qpos[slab + 2] = floor_z + half_length * np.sin(tilt) + half_depth * np.cos(tilt)
+            d.qpos[slab + 3:slab + 7] = [np.cos(tilt / 2), 0, np.sin(tilt / 2), 0]
+        else:
+            d.qpos[slab + 2] += .125
         mujoco.mj_forward(self.model, d)
         self.tick = 0
         self.failure = None
@@ -229,7 +243,7 @@ class RaisedEdge(G1Scene):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir")
-    parser.add_argument("--material", choices=("fitted", "firm", "legacy"), default="firm")
+    parser.add_argument("--material", choices=("cut-face", "fitted", "firm", "legacy"), default="firm")
     parser.add_argument("--watch", choices=ACTIONS, help="Open one interactive replay")
     parser.add_argument("--offset-mm", type=float, choices=range(10, 41), default=25, metavar="10..40",
                         help="Initial release offset for the replay")

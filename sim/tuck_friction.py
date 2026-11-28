@@ -78,7 +78,7 @@ def run(model, targets, *, idle, release_mu=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--friction", type=float, nargs="+", default=[.8, SLAB_TRAY_FRICTION, 2., 3.])
-    parser.add_argument("--material", choices=("firm", "fitted"), default="firm")
+    parser.add_argument("--material", choices=("firm", "fitted", "cut-face"), default="firm")
     parser.add_argument("--trace", type=Path, default=TRACE, help="Encoder/target trace from a 27 mm run")
     args = parser.parse_args()
     targets = [json.loads(line)["target_rad"] for line in args.trace.read_text().splitlines()]

@@ -83,6 +83,10 @@ class G1Scene:
             for g, b in enumerate(model.geom_bodyid)
             if model.body(b).name.startswith(("pad_", "section_")) or model.body(b).name == "slab"
         }
+        self.geom_half_extents = model.geom_size.copy()
+        capsules = model.geom_type == mujoco.mjtGeom.mjGEOM_CAPSULE
+        radii, half_lengths = model.geom_size[capsules, :2].T
+        self.geom_half_extents[capsules] = np.column_stack((radii, radii, radii + half_lengths))
         self.bases = [model.geom(f"base_{i}").id for i in range(SEGMENTS)]
         self.robot_dofs = np.flatnonzero(model.dof_bodyid >= model.body("pelvis").id)
         self.yaw = model.actuator("waist_yaw").id
@@ -134,10 +138,10 @@ class G1Scene:
         ]
 
     def corners(self, geoms, signs):
-        model, data = self.model, self.data
+        data = self.data
         return np.concatenate(
             [
-                data.geom_xpos[g] + (signs * model.geom_size[g]) @ data.geom_xmat[g].reshape(3, 3).T
+                data.geom_xpos[g] + (signs * self.geom_half_extents[g]) @ data.geom_xmat[g].reshape(3, 3).T
                 for g in geoms
             ]
         )
