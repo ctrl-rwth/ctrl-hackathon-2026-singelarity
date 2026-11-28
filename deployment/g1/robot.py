@@ -186,7 +186,9 @@ class G1Robot:
         self.step += 1
         # loop health, once a second: rate, worst tick, ticks over budget, logger queue / drops
         now = time.time()
-        if self._t_tick is not None:
+        if self._t_tick is None:
+            self._t_stats = now                          # first window starts here (not at __init__ / wait_ready)
+        else:
             dt = now - self._t_tick
             self._dt_max = max(self._dt_max, dt); self._late += dt > 1.5 * self.dt; self._n_ticks += 1
         self._t_tick = now

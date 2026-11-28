@@ -37,6 +37,7 @@ class WalkToPolicy:
         self.aborted = None
         self._close_since = None          # keepout debounce: one noisy pose sample must not latch an abort
         self._at_goal_since = None        # arrival must hold, not be one lucky sample
+        self._t_eval = None               # obs.t of the last tick that reached the checks
 
     keepout_hold_s = 0.25                 # abort when inside keepout this long (or at once inside keepout / 2)
     arrive_hold_s = 0.5
@@ -45,7 +46,7 @@ class WalkToPolicy:
         self.done = False
         self.wp = 0
         self.aborted = None
-        self._close_since = self._at_goal_since = None
+        self._close_since = self._at_goal_since = self._t_eval = None
 
     @staticmethod
     def box_distance(x, y):
@@ -58,6 +59,12 @@ class WalkToPolicy:
         if self.aborted:
             info["state"] = f"ABORT {self.aborted}"
             return stop
+        if self.done:                                  # arrived is final: stand, never walk off again on pose noise
+            info["state"] = "arrived"
+            return stop
+        # debounce / arrival timers need consecutive evaluations: forget them across gaps (no fix, waiting, ...)
+        if self._t_eval is not None and obs.t - self._t_eval > 0.2:
+            self._close_since = self._at_goal_since = None
         if obs.world_xyyaw is None or not obs.fix_fresh:
             info["state"] = "no fix"
             return stop
@@ -67,6 +74,7 @@ class WalkToPolicy:
             info["state"] = f"ABORT {self.aborted}"
             return stop
         d_box = self.box_distance(x, y)
+        self._t_eval = obs.t
         info["box_dist"] = round(d_box, 3)
         info["wp"] = self.wp
         if d_box < self.keepout:
@@ -78,6 +86,7 @@ class WalkToPolicy:
             info["state"] = f"too close? ({d_box:.2f} m), holding"
             return stop
         self._close_since = None
+        self._t_eval = obs.t
         age = getattr(obs, "fix_age", None)
         if age is not None and self.max_fix_age is not None and age > self.max_fix_age:
             info["state"] = f"waiting for fix ({age:.1f} s old)"

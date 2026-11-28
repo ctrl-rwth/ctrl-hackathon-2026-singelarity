@@ -254,7 +254,14 @@ class DdsBackend(Backend):
         """What the sender thread really did this cycle -> rerun (loco/sent, loco/status, loco/fsm); never raises."""
         try:
             import rerun as rr
-            rr.set_time("wall", timestamp=time.time())
+            now = time.time()
+            rr.set_time("wall", timestamp=now)
+            if hasattr(self, "t0"):
+                rr.set_time("t", duration=now - self.t0)          # same time base as Obs.t, so it lines up with act/vel
+            if not getattr(self, "_rr_styled", False):
+                # points, not lines: cycles where nothing is sent (held / idle) must not look like a held velocity
+                rr.log("loco/sent", rr.SeriesPoints(names=["vx", "vy", "vyaw"], marker_sizes=[2, 2, 2]), static=True)
+                self._rr_styled = True
             if cmd is not None:
                 rr.log("loco/sent", rr.Scalars(list(cmd)))
             rr.log("loco/status", rr.Scalars([status]))
@@ -272,12 +279,18 @@ class DdsBackend(Backend):
         if th is not None and th.is_alive() and th is not threading.current_thread():
             th.join(timeout=2.0)                                # longer than one RPC timeout (0.5 s)
         if self.loco is not None:
-            for _ in range(3):
+            # StopMove() is SetVelocity(0,0,0) with the return code thrown away (RPC timeouts come back as codes,
+            # not exceptions): call SetVelocity directly and retry until the robot acknowledges.
+            for i in range(5):
                 try:
-                    self.loco.StopMove()
-                    break
+                    code = self.loco.SetVelocity(0.0, 0.0, 0.0, 1.0)
                 except Exception as e:
-                    print(f"[loco] StopMove failed: {e}")
+                    code = f"exception {e}"
+                if code == 0:
+                    break
+                print(f"[loco] stop (zero velocity) attempt {i + 1} failed: {code}")
+            else:
+                print("[loco] STOP NOT ACKNOWLEDGED - robot-side command expires within 1 s; use the remote if it keeps walking")
 
     def _on_lidar(self, msg):
         # Livox Mid-360 via unitree: point_step 22 = x,y,z,intensity float32 + ring u16 + time float32

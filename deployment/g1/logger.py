@@ -343,7 +343,9 @@ class RerunLogger:
             rr.log("act/vel", rr.Scalars(list(a.vel)))
         rr.log("act/weight", rr.Scalars([weight_applied]))
         rr.log("act/sent", rr.Scalars([1.0 if sent else 0.0]))
-        if a.info:
+        if a.info and "state" not in a.info:
+            rr.log("act/info", rr.TextLog(json.dumps(a.info, default=str)))     # other policies: as before
+        elif a.info:
             st = str(a.info.get("state", ""))
             # plottable walk status; the full JSON text only when the state changes (it used to be 50 lines/s)
             code = next((c for k, c in WALK_STATE_CODES if st.startswith(k)), -1)
