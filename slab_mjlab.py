@@ -69,8 +69,9 @@ def reachable(stance, x, y):
     return (inside >= -0.20) & (inside <= 0.40)
 
 
-def sweep_from_action(action, offset, yaw, stance="front"):
-    """slab_policy.sweep_from_action for (n, 4) actions: returns x, y, height, heading, length, on_top."""
+def sweep_from_action(action, offset, yaw, stance="front", x=None):
+    """slab_policy.sweep_from_action for (n, 4) actions: returns x, y, height, heading, length, on_top.
+    x: the start's sideways position, given instead of taken from action[:, 0] (two hands)."""
     a = action.clamp(-1, 1)
     move = a[:, 2:] * sp.SWEEP / a[:, 2:].norm(dim=1, keepdim=True).clamp(min=1.0)
     c, s = torch.cos(yaw), torch.sin(yaw)
@@ -79,7 +80,8 @@ def sweep_from_action(action, offset, yaw, stance="front"):
     target = torch.as_tensor(sp.TARGET, dtype=a.dtype, device=a.device)
     slab = torch.as_tensor(sp.SLAB, dtype=a.dtype, device=a.device)
     if stance == "front":
-        x = torch.where(a[:, 0] >= 0, 1.0, -1.0) * (sp.FRONT_NEAR + a[:, 0].abs() * (sp.FRONT_FAR - sp.FRONT_NEAR))
+        if x is None:
+            x = torch.where(a[:, 0] >= 0, 1.0, -1.0) * (sp.FRONT_NEAR + a[:, 0].abs() * (sp.FRONT_FAR - sp.FRONT_NEAR))
         nearest, farthest = front_span(x)
         start = torch.stack([x, nearest + (a[:, 1] + 1) / 2 * (farthest - nearest) - sp.HALF_BLOCK], 1)
         steps = torch.linspace(0.04, 1, 25, dtype=a.dtype, device=a.device)
@@ -151,7 +153,14 @@ class SlabBatch:
         ids = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.long, device=self.device)
         self.slab, self.ends = cpu.slab, cpu.ends
         self.slab_q = cpu.slab_q
-        self.hand_q, self.hand_v, self.hand_u = ids(cpu.hand_q), ids(cpu.hand_v), ids(cpu.hand_u)
+        # One hand block ("hand") or two ("hand", "hand2"), as slab_env built them; ids are (hands, 3).
+        names = [h for h in ("hand", "hand2") if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, h) >= 0]
+        self.hands = len(names)
+        self.num_actions = 4 * self.hands
+        self.hand_q = ids([[model.joint(f"{h}_{a}").qposadr[0] for a in "xyz"] for h in names])
+        self.hand_v = ids([[model.joint(f"{h}_{a}").dofadr[0] for a in "xyz"] for h in names])
+        self.hand_u = ids([[model.actuator(f"{h}_{a}").id for a in "xyz"] for h in names])
+        self.hand_geoms = ids([model.geom(h).id for h in names])
         self.tray_geoms, self.hand_geom = ids(cpu.tray_geoms), cpu.hand_geom
         self.slab_bodies, self.pad_joints, self.hinge_joints = ids(cpu.slab_bodies), ids(cpu.pad_joints), ids(cpu.hinge_joints)
         f32 = lambda a: torch.as_tensor(a, dtype=torch.float32, device=self.device)
@@ -261,21 +270,24 @@ class SlabBatch:
     def _apply(self, worlds, drawn):
         m, w = self.sim.model, worlds[:, None]
         m.geom_friction[w, self.tray_geoms[None, :], 0] = drawn["timber_friction"][:, None]
-        m.geom_friction[worlds, self.hand_geom, 0] = drawn["hand_friction"]
+        m.geom_friction[w, self.hand_geoms[None, :], 0] = drawn["hand_friction"][:, None]
         m.body_mass[w, self.slab_bodies[None, :]] = self.nominal["mass"][None] * drawn["mass"][:, None]
         m.body_inertia[w, self.slab_bodies[None, :]] = self.nominal["inertia"][None] * drawn["mass"][:, None, None]
         m.jnt_stiffness[w, self.pad_joints[None, :]] = self.nominal["pad"][None] * drawn["pad_stiffness"][:, None]
         m.jnt_stiffness[w, self.hinge_joints[None, :]] = self.nominal["hinge"][None] * drawn["bending"][:, None]
         if "press_force" in drawn:                                   # slab_env draws the hand's downward force too
-            m.actuator_forcerange[worlds, self.hand_u[2], 0] = -drawn["press_force"]
-            m.actuator_forcerange[worlds, self.hand_u[2], 1] = drawn["press_force"]
+            z = self.hand_u[:, 2][None, :]
+            m.actuator_forcerange[w, z, 0] = -drawn["press_force"][:, None]
+            m.actuator_forcerange[w, z, 1] = drawn["press_force"][:, None]
 
     def _hand_to(self, mask, xyz):
-        """Put the hand at xyz (and its target there, at rest) in the worlds where mask is set."""
+        """Put hands at xyz (n, hands, 3) (and their targets there, at rest) where mask (n or n, hands) is set."""
         data = self.sim.data
+        mask = (mask[:, None] if mask.dim() == 1 else mask)[:, :, None]
+        xyz = (xyz[:, None, :] if xyz.dim() == 2 else xyz).to(torch.float32)
         for field, columns in ((data.qpos, self.hand_q), (data.ctrl, self.hand_u)):
-            field[:, columns] = torch.where(mask[:, None], xyz.to(torch.float32), field[:, columns])
-        data.qvel[:, self.hand_v] = torch.where(mask[:, None], 0.0, data.qvel[:, self.hand_v])
+            field[:, columns] = torch.where(mask, xyz, field[:, columns])
+        data.qvel[:, self.hand_v] = torch.where(mask, 0.0, data.qvel[:, self.hand_v])
 
     # ---- starts
     def _sample_starts(self, count):
@@ -325,7 +337,11 @@ class SlabBatch:
 
     def _park(self, count=None):
         count = count or self.num_envs
-        return torch.tensor([*PARK_XY, self.top], dtype=torch.float64, device=self.device).expand(count, 3)
+        if self.hands == 1:
+            spots = [[*PARK_XY, self.top]]
+        else:                                                         # left and right of the centre line
+            spots = [[PARK_XY[0] - 0.3, PARK_XY[1], self.top], [PARK_XY[0] + 0.3, PARK_XY[1], self.top]]
+        return torch.tensor(spots, dtype=torch.float64, device=self.device).expand(count, self.hands, 3)
 
     def _reset(self, worlds):
         if len(worlds) == 0:
@@ -346,25 +362,30 @@ class SlabBatch:
 
     # ---- one sweep in every world
     def _sweep(self, valid, x, y, height, heading, length):
-        """SlabEnv.sweep in all worlds at once. Worlds with valid False keep the hand parked."""
+        """SlabEnv.sweep in all worlds at once, for (n, hands) tensors; valid says which hands act.
+        Acting hands come down together, move at SPEED from the same moment (a shorter sweep holds
+        at its end until the longest is done) and lift together. Hands that do not act stay parked."""
         ex, ey = x + length * torch.cos(heading), y + length * torch.sin(heading)
         top, low = torch.full_like(x, self.top), height + se.HAND[2]
         n1, n3 = int(0.5 / self.chunk), int(0.4 / self.chunk)       # int(), as slab_env.py, so the ticks agree
-        n2 = ((torch.clamp(length / se.SPEED, min=0.05) + 0.2) / self.chunk).floor().long()
+        own = ((torch.clamp(length / se.SPEED, min=0.05) + 0.2) / self.chunk).floor().long()   # (n, hands)
+        acting = valid.any(1)
+        n2 = torch.where(valid, own, 0).amax(1)                      # (n,)
         end1, end2 = n1, n1 + n2
         end3 = end2 + n3
-        finish = torch.where(valid, end3 + 25, 0)                    # then 250 steps of rest
+        finish = torch.where(acting, end3 + 25, 0)                   # then 250 steps of rest
         total = int(finish.max())
         if total == 0:
             return
-        self._hand_to(valid, torch.stack([x, y, top], 1))
-        phases = (  # (in phase, tick, ticks, start, goal), k being the chunk index for every world
-            lambda k: (valid & (k < end1), k, torch.full_like(n2, n1),
-                       torch.stack([x, y, top], 1), torch.stack([x, y, low], 1)),
-            lambda k: (valid & (k >= end1) & (k < end2), k - end1, n2,
-                       torch.stack([x, y, low], 1), torch.stack([ex, ey, low], 1)),
-            lambda k: (valid & (k >= end2) & (k < end3), k - end2, torch.full_like(n2, n3),
-                       torch.stack([ex, ey, low], 1), torch.stack([ex, ey, top], 1)),
+        self._hand_to(valid, torch.stack([x, y, top], -1))
+        first, last = end2[:, None], end3[:, None]
+        phases = (  # (in phase, tick, ticks, start, goal), per world and hand at chunk k
+            lambda k: (valid & (k < end1), k, torch.full_like(own, n1),
+                       torch.stack([x, y, top], -1), torch.stack([x, y, low], -1)),
+            lambda k: (valid & (k >= end1) & (k < first), k - end1, own,
+                       torch.stack([x, y, low], -1), torch.stack([ex, ey, low], -1)),
+            lambda k: (valid & (k >= first) & (k < last), k - first, torch.full_like(own, n3),
+                       torch.stack([ex, ey, low], -1), torch.stack([ex, ey, top], -1)),
         )
         data = self.sim.data
         ctrl = data.ctrl
@@ -374,13 +395,14 @@ class SlabBatch:
             if bool(done.any()):                                      # as slab_env.py stops simulating there
                 frozen_q = torch.where((finish == k)[:, None], data.qpos, frozen_q)
                 frozen_v = torch.where((finish == k)[:, None], data.qvel, frozen_v)
-            target = ctrl[:, self.hand_u].to(torch.float64)
+            target = ctrl[:, self.hand_u].to(torch.float64)          # (n, hands, 3)
+            kk = torch.full_like(own, k)
             for phase in phases:
-                inside, tick, ticks, start, goal = phase(torch.full_like(n2, k))
+                inside, tick, ticks, start, goal = phase(kk)
                 blend = torch.clamp((tick + 1).to(torch.float64) / torch.clamp(ticks - 10, min=1), max=1.0)
-                target = torch.where(inside[:, None], start + (goal - start) * blend[:, None], target)
+                target = torch.where(inside[..., None], start + (goal - start) * blend[..., None], target)
             ctrl[:, self.hand_u] = target.to(torch.float32)
-            self._hand_to(valid & (end3 == k), self._park())         # done: park it, the slab rests
+            self._hand_to(valid & (last == k), self._park())          # done: park it, the slab rests
             for _ in range(10):
                 self.sim.step()
             if bool(done.any()):
@@ -392,6 +414,48 @@ class SlabBatch:
             data.qvel[:] = torch.where(stopped[:, None], frozen_v, data.qvel)
             self.sim.forward()
 
+    def _plan(self, actions, offset, yaw):
+        """The sweeps for (n, 4 * hands) actions: (valid, x, y, height, heading, length, on_top, asked),
+        each (n, hands). One hand: as slab_env.py. Two hands: [l0..l3, r0..r3], each hand in its own
+        lobe (h0 = -1 innermost, 8 cm from the centre line; +1 outermost), acting when its cut sweep
+        is at least 2 cm long; on the top a hand that does not travel presses there and holds."""
+        a = actions.to(torch.float64).clamp(-1, 1)
+        off, yw = offset.to(torch.float64), yaw.to(torch.float64)
+        rows = []
+        for h in range(self.hands):
+            part = a[:, 4 * h:4 * h + 4]
+            if self.hands == 1:
+                x = None
+                table_a0 = part[:, 0]
+            else:
+                side = -1.0 if h == 0 else 1.0
+                share = (part[:, 0] + 1) / 2
+                x = side * (sp.FRONT_NEAR + share * (sp.FRONT_FAR - sp.FRONT_NEAR))
+                table_a0 = side * share - (1e-9 if side < 0 else 0.0)     # the table's left lobe starts at -0 - 1e-9
+            sx, sy, height, heading, length, on_top = sweep_from_action(part, off, yw, self.stance, x=x)
+            valid = reachable(self.stance, sx, sy) & reachable(self.stance, sx + length * torch.cos(heading),
+                                                               sy + length * torch.sin(heading))
+            asked = length
+            if self.arm_cut:                                         # as far as the robot's arm planner gets
+                args = (table_a0.cpu().numpy(), part[:, 1].cpu().numpy(), heading.cpu().numpy(), on_top.cpu().numpy())
+                try:
+                    limit = sp.sweep_limit(*args, both=self.hands > 1)
+                except TypeError:                                    # a slab_policy without the two-hand table
+                    limit = sp.sweep_limit(*args)
+                length = torch.minimum(length, torch.as_tensor(limit, dtype=length.dtype, device=length.device))
+            if self.hands == 1:
+                if not self.drags:                                   # push-only: a sweep on the top does nothing
+                    valid = valid & ~on_top
+            else:
+                moves = length >= 0.02
+                holds = on_top & ~moves                              # comes down on the top and presses there
+                if not self.drags:
+                    moves = moves & ~on_top
+                valid = valid & (moves | holds)
+                length = torch.where(moves, length, 0.0)
+            rows.append((valid, sx, sy, height, heading, length, on_top, asked))
+        return tuple(torch.stack(column, 1) for column in zip(*rows))
+
     # ---- RSL-RL VecEnv interface
     def get_observations(self):
         return self._observations()
@@ -399,18 +463,9 @@ class SlabBatch:
     def step(self, actions):
         offset, yaw = self._pose()
         before = self._error(offset, yaw)
-        x, y, height, heading, length, on_top = sweep_from_action(actions.to(torch.float64), offset.to(torch.float64),
-                                                                  yaw.to(torch.float64), self.stance)
-        valid = reachable(self.stance, x, y) & reachable(self.stance, x + length * torch.cos(heading),
-                                                         y + length * torch.sin(heading))
-        asked = length
-        if self.arm_cut:                                             # as far as the robot's arm planner gets
-            a = actions.clamp(-1, 1).double().cpu().numpy()
-            limit = sp.sweep_limit(a[:, 0], a[:, 1], heading.cpu().numpy(), on_top.cpu().numpy())
-            length = torch.minimum(length, torch.as_tensor(limit, dtype=length.dtype, device=length.device))
-        if not self.drags:                                           # push-only: a sweep on the top does nothing
-            valid = valid & ~on_top
-        self._sweep(valid, x, y, height, heading, length)
+        hands_valid, x, y, height, heading, length, on_top, asked = self._plan(actions, offset, yaw)
+        self._sweep(hands_valid, x, y, height, heading, length)
+        valid = hands_valid.any(1)                                   # the sweep did something
         self.episode_length_buf += 1
         # A world whose physics blew up (float32 Warp, about one sweep in 1500 here) ends without
         # reward or penalty, as if cut off by time, and starts afresh.
@@ -445,7 +500,7 @@ class SlabBatch:
             extras["log"]["sweeps_per_episode"] = self.episode_length_buf[done_ok].float().mean()
             extras["log"]["invalid_sweeps"] = (~valid).float().mean()
             if self.arm_cut:
-                extras["log"]["arm_cut_sweeps"] = (valid & (length < asked - 0.011)).float().mean()
+                extras["log"]["arm_cut_sweeps"] = (hands_valid & (length < asked - 0.011)).float().mean()
         self._last = {"outcome": outcome, "valid": valid, "on_top": on_top, "broken": broken, "stopped": stopped,
                       "aligned": aligned,
                       "sweep": (x, y, height, heading, length)}
@@ -527,12 +582,12 @@ def check(args):
 
 def speed(args):
     batch = SlabBatch(num_envs=args.envs, device=args.device, seed=args.seed, solver=args.solver)
-    actions = torch.rand(args.envs, 4, device=batch.device) * 2 - 1
+    actions = torch.rand(args.envs, batch.num_actions, device=batch.device) * 2 - 1
     batch.step(actions)
     torch.cuda.synchronize() if batch.device.type == "cuda" else None
     started = time.time()
     for _ in range(args.rounds):
-        batch.step(torch.rand(args.envs, 4, device=batch.device) * 2 - 1)
+        batch.step(torch.rand(args.envs, batch.num_actions, device=batch.device) * 2 - 1)
     torch.cuda.synchronize() if batch.device.type == "cuda" else None
     rate = args.rounds * args.envs / (time.time() - started)
     print(f"{rate:,.0f} sweeps per second with {args.envs} worlds")
@@ -564,7 +619,7 @@ def evaluate(args):
         runner.load(args.checkpoint)
         policy = runner.get_inference_policy(device=args.device)
     else:
-        policy = lambda obs: torch.rand(args.envs, 4, device=batch.device) * 2 - 1
+        policy = lambda obs: torch.rand(args.envs, batch.num_actions, device=batch.device) * 2 - 1
     obs = batch.get_observations()
     ended = torch.zeros(args.envs, dtype=torch.bool, device=batch.device)
     final = torch.zeros(args.envs, dtype=torch.long, device=batch.device)
