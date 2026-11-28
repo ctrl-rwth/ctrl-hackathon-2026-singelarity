@@ -17,8 +17,10 @@ Saved skills are registered in `sim/front_skills.py`. Select `--skill repeated-d
 
 ## Offset correction and two-hand finishing presses
 
-Run `python -m sim.front_alignment --skill offset-correction --seed 4 --sweeps 10 --finish-presses 4` to reproduce the four start families at timber friction 1.4. The correction skill alternates hands for a large initial offset along the tray and uses both hands for the other starts. The finishing skill samples nine visible patches per hand and presses the tallest reachable candidate on each side. The reach region is fixed relative to the tray. A missing patch parks that hand.
+Run `python -m sim.front_alignment --skill offset-correction --seed 4 --sweeps 10 --finish-presses 4 --press-roll 0` to reproduce the four start families at timber friction 1.4. The correction skill alternates hands for a large initial offset along the tray and uses both hands for the other starts. The finishing skill samples nine visible patches per hand and presses the tallest reachable candidate on each side. The reach region is fixed relative to the tray. A missing patch parks that hand.
 
 On the toward start, the near edge remained caught after alignment. From that state, four presses left the centre 7.5 mm toward the robot after five seconds with hands withdrawn. An equal-duration parked control ended 22.8 mm toward the robot. The four presses delivered 73% of the left hand's normal impulse and 65% of the right hand's through the palm links. Thumb loads peaked at 20 and 26 N respectively, measured every 2 ms. The near edge remained raised. None of the four starts passed the strict seating check.
 
 [Watch the four presses alongside the matched parked control](../../assets/previews/astra-front-press-comparison.mp4)
+
+Finishing presses default to a mirrored −12° wrist roll. On toward seeds 4, 5 and 6, the worst thumb peaks per run fell from 26, 45 and 41 N with neutral wrists to 15, 17 and 17 N. Palm peaks increased. All six trials finished aligned with the slab still caught. These link loads are simulator diagnostics.

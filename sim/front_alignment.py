@@ -107,12 +107,13 @@ class FrontGym(G1Scene):
         yaw = (np.arctan2(axes[1,0], axes[0,0]) + np.pi/2) % np.pi - np.pi/2
         return center, yaw, points, z[mask]
 
-    def move(self, goals, ticks=180):
+    def move(self, goals, ticks=180, *, orientation=None):
         self.ik.qpos[:] = self.data.qpos
         command = self.park.copy()
         for side, goal in enumerate(goals):
             if goal is not None:
-                self.solve_palm(side, goal, self.orientation[side])
+                rotations = self.orientation if orientation is None else orientation
+                self.solve_palm(side, goal, rotations[side])
                 arm = self.arm[side]
                 command[arm] = self.ik.qpos[self.qpos_addresses[arm]]
         start = self.data.ctrl.copy()
@@ -209,6 +210,8 @@ def main():
     parser.add_argument("--skill", choices=SKILLS, default="repeated-drag")
     parser.add_argument("--finish-presses", type=int, default=0,
                         help="Follow alignment with RGB-D guided downward presses")
+    parser.add_argument("--press-roll", type=float, choices=(0., -12.), default=-12.,
+                        help="Mirrored wrist roll in degrees during the finishing presses")
     args = parser.parse_args()
     if min(args.sweeps, args.finish_presses) < 0 or not np.isfinite(args.friction) or args.friction <= 0:
         parser.error("Require nonnegative sweeps and finite positive friction")
@@ -223,7 +226,7 @@ def main():
         elif args.sweeps or args.finish_presses:
             with mujoco.Renderer(sim.model, height=360, width=540) as renderer:
                 reads = SKILLS[args.skill](sim, renderer, args.sweeps)
-                presses = press_high_patches(sim, renderer, args.finish_presses)
+                presses = press_high_patches(sim, renderer, args.finish_presses, roll=args.press_roll)
         sim.advance(2500)
         print(json.dumps(dict(kind=kind, skill=args.skill, seed=args.seed, friction=args.friction, idle=args.idle, start=start, camera=reads, presses=presses, final=sim.score())),flush=True)
 

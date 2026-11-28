@@ -68,9 +68,14 @@ def offset_correction(gym, renderer, budget):
     return history
 
 
-def press_high_patches(gym, renderer, count):
+def press_high_patches(gym, renderer, count, *, roll=-12.):
     """Press the highest visible patch in reach on each half of the near edge."""
     history = []
+    rotations = gym.orientation.copy()
+    for side, sign in enumerate((1, -1)):
+        angle = np.radians(sign * roll)
+        c, s = np.cos(angle), np.sin(angle)
+        rotations[side] = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]]) @ rotations[side]
     for _ in range(count):
         _, _, points, heights = gym.survey(renderer)
         goals = []
@@ -86,9 +91,9 @@ def press_high_patches(gym, renderer, count):
         gym.peak_hand = np.zeros(2)
         gym.peak_tray = 0.
         for dz in (.085, -.035, -.035, .085):
-            gym.move([p + [0, 0, dz] if p is not None else None for p in goals])
+            gym.move([p + [0, 0, dz] if p is not None else None for p in goals], orientation=rotations)
         gym.move([None, None])
-        history.append(dict(hand_targets_m=[p.tolist() if p is not None else None for p in goals],
+        history.append(dict(roll_deg=roll, hand_targets_m=[p.tolist() if p is not None else None for p in goals],
                             peak_hand_N=gym.peak_hand.round(1).tolist(),
                             peak_tray_N=round(gym.peak_tray, 1)))
     return history
