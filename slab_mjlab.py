@@ -143,24 +143,29 @@ class SlabBatch:
 
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
                  seed=0, pool_size=None, nconmax=256, njmax=1024, solver=None, arm_reach=None,
-                 push_only=False, no_away=False):
+                 push_only=False, no_away=False, filled_tray=False, with_history=False):
         import inspect
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
-        self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise)   # the model (with priorities) and its ids
+        self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise,
+                                    filled_tray=filled_tray, with_history=with_history)
         model = cpu.model
         self.num_envs, self.num_actions, self.max_episode_length = num_envs, 4, horizon
         self.device, self.stance, self.horizon, self.noise = torch.device(device), stance, horizon, noise
         self.push_only, self.no_away = push_only, no_away
+        self.filled_tray, self.with_history = filled_tray, with_history
         # arm_reach: a table from tools/sweep_reach.py; each sweep is then cut where the arms stop
         self.arm_reach = ArmReach(arm_reach, self.device) if arm_reach else None
         self.cfg = {"task": "slab", "stance": stance, "horizon": horizon, "noise": noise, "rim_height": rim_height,
                     "arm_reach": self.arm_reach.path if self.arm_reach else None,
-                    "push_only": push_only, "no_away": no_away}
+                    "push_only": push_only, "no_away": no_away,
+                    "filled_tray": filled_tray, "with_history": with_history}
         self.rng = np.random.default_rng(seed)
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
         # solver: MujocoCfg overrides, e.g. {"iterations": 20, "tolerance": 1e-5}. MuJoCo's defaults
         # (100 iterations, tolerance 1e-8) are what slab_env.py uses; float32 never reaches 1e-8.
+        if filled_tray:
+            nconmax, njmax = max(nconmax, 512), max(njmax, 2200)
         sim_kwargs = dict(nconmax=nconmax, njmax=njmax,
                           mujoco=MujocoCfg(timestep=model.opt.timestep, integrator="implicitfast", **(solver or {})))
         if "graph_conditional" in inspect.signature(SimulationCfg).parameters:
@@ -172,6 +177,7 @@ class SlabBatch:
         self.slab_q = cpu.slab_q
         self.hand_q, self.hand_v, self.hand_u = ids(cpu.hand_q), ids(cpu.hand_v), ids(cpu.hand_u)
         self.tray_geoms, self.hand_geom = ids(cpu.tray_geoms), cpu.hand_geom
+        self.installed_geoms = ids(cpu.installed_geoms) if len(cpu.installed_geoms) else None
         self.slab_bodies, self.pad_joints, self.hinge_joints = ids(cpu.slab_bodies), ids(cpu.pad_joints), ids(cpu.hinge_joints)
         f32 = lambda a: torch.as_tensor(a, dtype=torch.float32, device=self.device)
         self.nominal = {key: f32(value) for key, value in cpu.nominal.items()}
@@ -182,6 +188,12 @@ class SlabBatch:
         self.reward_of = f32([0.0] + [se.REWARD.get(name, 0.0) for name in OUTCOMES[1:]])
         self.success_of = torch.tensor([name in se.SUCCESS for name in OUTCOMES], device=self.device)
         self.episode_length_buf = torch.zeros(num_envs, dtype=torch.long, device=self.device)
+        self._last_action = torch.zeros((num_envs, 4), dtype=torch.float32, device=self.device)
+        self._prev_true_offset = torch.zeros((num_envs, 2), dtype=torch.float32, device=self.device)
+        self._prev_true_yaw = torch.zeros(num_envs, dtype=torch.float32, device=self.device)
+        self._prev_noisy_offset = torch.zeros((num_envs, 2), dtype=torch.float32, device=self.device)
+        self._prev_noisy_yaw = torch.zeros(num_envs, dtype=torch.float32, device=self.device)
+        self._has_prev = torch.zeros(num_envs, dtype=torch.bool, device=self.device)
         self._fill_pool(pool_size or max(4096, 2 * num_envs))
         self._reset(torch.arange(num_envs, device=self.device))
 
@@ -225,11 +237,26 @@ class SlabBatch:
         offset, yaw = self._pose()
         left = (1 - self.episode_length_buf.float() / self.horizon)[:, None]
         true = torch.cat([offset / sp.POSE_SCALE, torch.sin(2 * yaw)[:, None], torch.cos(2 * yaw)[:, None], left], 1)
-        if not self.noise:
-            return TensorDict({"actor": true, "critic": true}, batch_size=[self.num_envs])
-        offset = offset + torch.randn(offset.shape, generator=self.gen, device=self.device) * se.NOISE[0]
-        yaw = yaw + torch.randn(yaw.shape, generator=self.gen, device=self.device) * se.NOISE[1]
-        noisy = torch.cat([offset / sp.POSE_SCALE, torch.sin(2 * yaw)[:, None], torch.cos(2 * yaw)[:, None], left], 1)
+        if self.noise:
+            noisy_offset = offset + torch.randn(offset.shape, generator=self.gen, device=self.device) * se.NOISE[0]
+            noisy_yaw = yaw + torch.randn(yaw.shape, generator=self.gen, device=self.device) * se.NOISE[1]
+        else:
+            noisy_offset, noisy_yaw = offset, yaw
+        noisy = torch.cat([noisy_offset / sp.POSE_SCALE, torch.sin(2 * noisy_yaw)[:, None],
+                           torch.cos(2 * noisy_yaw)[:, None], left], 1)
+        if self.with_history:
+            has = self._has_prev.float()[:, None]
+            d_true_off = has * (offset - self._prev_true_offset) / sp.POSE_SCALE
+            d_true_yaw = has * (wrap(yaw - self._prev_true_yaw) / 0.5)[:, None]
+            d_noisy_off = has * (noisy_offset - self._prev_noisy_offset) / sp.POSE_SCALE
+            d_noisy_yaw = has * (wrap(noisy_yaw - self._prev_noisy_yaw) / 0.5)[:, None]
+            true = torch.cat([true, self._last_action, d_true_off, d_true_yaw], 1)
+            noisy = torch.cat([noisy, self._last_action, d_noisy_off, d_noisy_yaw], 1)
+            self._prev_true_offset = offset.clone()
+            self._prev_true_yaw = yaw.clone()
+            self._prev_noisy_offset = noisy_offset.clone()
+            self._prev_noisy_yaw = noisy_yaw.clone()
+            self._has_prev[:] = True
         return TensorDict({"actor": noisy, "critic": true}, batch_size=[self.num_envs])
 
     # ---- physics per world
@@ -240,6 +267,8 @@ class SlabBatch:
     def _apply(self, worlds, drawn):
         m, w = self.sim.model, worlds[:, None]
         m.geom_friction[w, self.tray_geoms[None, :], 0] = drawn["timber_friction"][:, None]
+        if self.installed_geoms is not None:
+            m.geom_friction[w, self.installed_geoms[None, :], 0] = drawn["batt_friction"][:, None]
         m.geom_friction[worlds, self.hand_geom, 0] = drawn["hand_friction"]
         m.body_mass[w, self.slab_bodies[None, :]] = self.nominal["mass"][None] * drawn["mass"][:, None]
         m.body_inertia[w, self.slab_bodies[None, :]] = self.nominal["inertia"][None] * drawn["mass"][:, None, None]
@@ -257,14 +286,19 @@ class SlabBatch:
     def _sample_starts(self, count):
         """Slab poses drawn as SlabEnv.reset draws them: (count, 7) free-joint qpos."""
         wide = 1.6 if self.stance != "front" else 1.0
-        cases = ("diagonal", "toward", "along") if self.no_away else CASES
+        if self.filled_tray:
+            cases = ("seam",)
+        else:
+            cases = ("diagonal", "toward", "along") if self.no_away else CASES
         out = np.zeros((count, 7))
         for i in range(count):
             kind = self.rng.choice(cases)
             sign = self.rng.choice([-1, 1], size=2)
             offset = np.array([self.rng.uniform(-0.05, 0.05), self.rng.uniform(-0.06, 0.04)])
             yaw = sign[0] * np.radians(self.rng.uniform(0, 6))
-            if kind == "diagonal":
+            if kind == "seam":
+                offset[1] = self.rng.uniform(0.18, 0.34)
+            elif kind == "diagonal":
                 yaw = sign[0] * np.radians(self.rng.uniform(10, 30 * wide))
             elif kind == "toward":
                 offset[1] = -self.rng.uniform(0.06, 0.22)
@@ -317,6 +351,8 @@ class SlabBatch:
         mask[worlds] = True
         self._hand_to(mask, self._park())
         self.episode_length_buf[worlds] = 0
+        self._last_action[worlds] = 0.0
+        self._has_prev[worlds] = False
         self.sim.forward()
 
     # ---- one sweep in every world
@@ -372,6 +408,7 @@ class SlabBatch:
         return self._observations()
 
     def step(self, actions):
+        self._last_action = actions.clamp(-1, 1).to(torch.float32)
         offset, yaw = self._pose()
         before = self._error(offset, yaw)
         x, y, height, heading, length, on_top = sweep_from_action(actions.to(torch.float64), offset.to(torch.float64),
@@ -502,7 +539,8 @@ def speed(args):
 def train(args):
     from rsl_rl.runners import OnPolicyRunner
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed, solver=args.solver,
-                      arm_reach=args.arm_reach, push_only=args.push_only, no_away=args.no_away)
+                      arm_reach=args.arm_reach, push_only=args.push_only, no_away=args.no_away,
+                      filled_tray=args.filled_tray, with_history=args.with_history)
     log_dir = Path(args.out) / time.strftime("%Y%m%d-%H%M%S")
     runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
@@ -514,7 +552,8 @@ def train(args):
 def evaluate(args):
     """One episode per world with a trained policy, or with random sweeps when no checkpoint is given."""
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed + 7, solver=args.solver,
-                      arm_reach=args.arm_reach, push_only=args.push_only, no_away=args.no_away)
+                      arm_reach=args.arm_reach, push_only=args.push_only, no_away=args.no_away,
+                      filled_tray=args.filled_tray, with_history=args.with_history)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -569,7 +608,8 @@ def export(args):
     np.savez(out, **arrays)
     # The numpy version must give the torch version's actions.
     from rsl_rl.runners import OnPolicyRunner  # noqa: F401  (only to fail early if the format is unexpected)
-    probe = np.random.default_rng(0).uniform(-1, 1, (64, 5)).astype(np.float32)
+    obs_dim = int(actor[f"mlp.{linear[0]}.weight"].shape[1])
+    probe = np.random.default_rng(0).uniform(-1, 1, (64, obs_dim)).astype(np.float32)
     h = torch.as_tensor(probe)
     for i, index in enumerate(linear):
         h = torch.nn.functional.linear(h, actor[f"mlp.{index}.weight"], actor[f"mlp.{index}.bias"])
@@ -626,6 +666,8 @@ def main():
     parser.add_argument("--arm-reach", help="Table from tools/sweep_reach.py: cut each sweep where the arms stop")
     parser.add_argument("--push-only", action="store_true", help="Disallow top drags (side pushes only)")
     parser.add_argument("--no-away", action="store_true", help="Exclude unreachable 'away' starts from front-stance training")
+    parser.add_argument("--filled-tray", action="store_true", help="Scenario 2: fill far tray with installed batt and start across the seam")
+    parser.add_argument("--with-history", action="store_true", help="12-dim observation with last sweep and observed displacement")
     parser.add_argument("--solver", default="", help='MujocoCfg overrides, e.g. "iterations=20,ls_iterations=10,tolerance=1e-5"')
     args = parser.parse_args()
     args.solver = {k: (int(v) if k.endswith("iterations") else float(v))

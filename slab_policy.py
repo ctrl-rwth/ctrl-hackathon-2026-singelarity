@@ -47,10 +47,27 @@ def wrap(yaw):
     return (yaw + np.pi / 2) % np.pi - np.pi / 2
 
 
-def observation(offset, yaw, sweeps_left):
-    """The policy's input from a slab pose: offset (m) along and across, yaw (rad), share of sweeps left."""
-    return np.array([offset[0] / POSE_SCALE, offset[1] / POSE_SCALE, np.sin(2 * yaw), np.cos(2 * yaw), sweeps_left],
+def observation(offset, yaw, sweeps_left, history=None):
+    """The policy's input from a slab pose: 5 numbers (offset, sin/cos 2*yaw, sweeps_left),
+    or 12 numbers when `history=(last_action, delta_offset, delta_yaw)` is provided."""
+    base = np.array([offset[0] / POSE_SCALE, offset[1] / POSE_SCALE, np.sin(2 * yaw), np.cos(2 * yaw), sweeps_left],
                     dtype=np.float32)
+    if history is None:
+        return base
+    last_action, delta_offset, delta_yaw = history
+    extra = np.concatenate([
+        np.asarray(last_action, dtype=np.float32).reshape(4),
+        np.asarray(delta_offset, dtype=np.float32).reshape(2) / POSE_SCALE,
+        np.array([wrap(float(delta_yaw)) / 0.5], dtype=np.float32),
+    ])
+    return np.concatenate([base, extra]).astype(np.float32)
+
+
+def policy_obs_dim(policy):
+    """Input dimension expected by an ArrayPolicy or Stable-Baselines3 policy."""
+    if hasattr(policy, "layers"):
+        return int(policy.layers[0][0].shape[1])
+    return int(policy.observation_space.shape[0])
 
 
 def front_span(x):
@@ -149,21 +166,19 @@ def load_policy(path):
     return PPO.load(path, device="cpu")
 
 
-def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=False):
+def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=False, history=None):
     """One decision from a measured slab pose. Returns a dict: the sweep in the tray block's
-    frame, whether it is a drag on top or a push on the side, and whether pressing should start
-    instead (`press`: the pose already satisfies ready_to_press).
-
-    By default the sweep is the policy's most likely one, so the same pose gives the same sweep.
-    With `sample` it is drawn from the policy's distribution, which keeps a sweep that changed
-    nothing from simply being repeated. In simulation the two did equally well for the policy
-    trained for 2.0 million steps (53 and 52 of 96 starts); sampling helped an early one (31
-    against 24)."""
+    frame, whether it is a drag on top or a push on the side, whether pressing should start
+    instead (`press`: the pose already satisfies ready_to_press), and the raw 4-number `action`."""
     offset, yaw = np.array([along, across], float), wrap(yaw)
-    action = policy.predict(observation(offset, yaw, sweeps_left), deterministic=not sample)[0]
+    use_history = policy_obs_dim(policy) > 5
+    hist = history if use_history else None
+    if use_history and hist is None:
+        hist = (np.zeros(4, dtype=np.float32), np.zeros(2, dtype=np.float32), 0.0)
+    action = policy.predict(observation(offset, yaw, sweeps_left, history=hist), deterministic=not sample)[0]
     x, y, height, heading, length, on_top = sweep_from_action(action, offset, yaw, stance)
     return {"x": x, "y": y, "height_above_rim": height, "heading": heading, "length": length, "on_top": on_top,
-            "press": ready_to_press(offset, yaw)}
+            "press": ready_to_press(offset, yaw), "action": np.asarray(action, float).tolist()}
 
 
 if __name__ == "__main__":

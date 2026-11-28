@@ -207,6 +207,7 @@ class SlabSweepPolicy:
             player.move(self.layout["transit"], label="transit")
             self._note("arms are over the tray")
             last = time.time()
+            prev_pose, last_action = None, np.zeros(4, dtype=np.float32)
             for number in range(1, self.cfg["max_sweeps"] + 1 if self.ppo else 0):
                 pose = self._pose(player, last)
                 if pose is None:
@@ -215,8 +216,14 @@ class SlabSweepPolicy:
                 if slab_policy.ready_to_press(pose[:2], pose[2]):
                     self._note("the slab is lined up: ready for pressing")
                     break
+                if prev_pose is None:
+                    history = (np.zeros(4, dtype=np.float32), np.zeros(2, dtype=np.float32), 0.0)
+                else:
+                    history = (last_action, np.array(pose[:2]) - np.array(prev_pose[:2]), pose[2] - prev_pose[2])
                 choice = slab_policy.decide(self.ppo, *pose, sweeps_left=1 - (number - 1) / self.cfg["max_sweeps"],
-                                            sample=bool(self.cfg["sample"]))
+                                            sample=bool(self.cfg["sample"]), history=history)
+                prev_pose = pose
+                last_action = np.asarray(choice["action"], dtype=np.float32)
                 sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
                 kind = "drag on top" if choice["on_top"] else "side push"
                 self._note(f"sweep {number}: {kind} from ({sweep[0]:+.2f}, {sweep[1]:+.2f}) m, {100 * sweep[4]:.0f} cm "

@@ -52,6 +52,7 @@ How this differs from the real thing:
 """
 
 import argparse
+from copy import deepcopy
 import json
 import sys
 import xml.etree.ElementTree as ET
@@ -84,6 +85,7 @@ SPEED = 0.10                                  # sweep speed, m/s
 PUSH, PRESS = 25.0, 20.0                      # most the hand pushes sideways and downwards, newtons (matches press.py 20 N abort)
 RANGES = {"timber_friction": (1.1, 1.65),     # slab on timber: measured tilt slip at 54 deg -> mu_s = tan(54 deg) = 1.38
           "hand_friction": (0.6, 1.4),        # hand on slab                          (unmeasured)
+          "batt_friction": (0.6, 1.2),        # slab on installed batt (scenario 2)   (unmeasured)
           "mass": (0.95, 1.05),               # times 1.478 kg; the two weighed slabs differ by 5%
           "pad_stiffness": (0.7, 1.4),        # times the value from the bottle test
           "bending": (0.8, 1.25)}             # times the value from the overhang tests
@@ -92,7 +94,7 @@ REWARD = {"seated": 4.0, "near edge up": 3.0, "in, one end up": 2.0, "far edge u
 SUCCESS = ("seated", "near edge up")
 
 
-def build_model(rim_height=0.798, slab_model="biaxial-firm"):
+def build_model(rim_height=0.798, slab_model="biaxial-firm", filled_tray=False):
     """The team's tray scene with fixed trays, a free slab and one force-limited hand."""
     root = panel_scene.scene_xml(rim_height, slab_model=slab_model)
     # Drop explicit slab-tray contact pairs so per-episode geom_friction randomization
@@ -101,6 +103,36 @@ def build_model(rim_height=0.798, slab_model="biaxial-firm"):
     if contacts is not None:
         root.remove(contacts)
     world, equality = root.find("worldbody"), root.find("equality")
+    if filled_tray:
+        fill = deepcopy(world.find("body[@name='slab']"))
+        fill.remove(fill.find("freejoint"))
+        fill.set("pos", panel_scene.vec((0, 0, DIMS["outer_depth"] / 2 - DEPTH / 2)))
+        for section in fill.iter("body"):
+            for hinge in section.findall("joint[@type='hinge']"):
+                section.remove(hinge)
+        for node in fill.iter():
+            name = node.get("name")
+            if name:
+                node.set("name", "installed_" + name)
+            if node.tag == "geom":
+                if name and name.startswith("pad_surface_"):
+                    node.set("priority", "1")
+                    node.set("friction", "0.8 .01 .001")
+                    node.set("contype", "1")
+                    node.set("conaffinity", "2")
+                else:
+                    node.set("contype", "0")
+                    node.set("conaffinity", "0")
+        world.find("body[@name='panel_2']").append(fill)
+        # Keep the default slab pose over panel_1 so initial mj_forward has no overlap with panel_2's batt.
+        world.find("body[@name='slab']").set("pos", panel_scene.vec((0, TARGET[1], rim_height + DEPTH / 2 + 0.02)))
+        skins = root.find("deformable")
+        if skins is not None:
+            skin = deepcopy(skins.find("skin[@name='slab_surface']"))
+            skin.set("name", "installed_surface")
+            for bone in skin.findall("bone"):
+                bone.set("body", "installed_" + bone.get("body"))
+            skins.append(skin)
     for name in ("panel_1", "panel_2"):       # the trays do not move here: drop their joints and holders
         body = world.find(f"body[@name='{name}']")
         body.remove(body.find("freejoint"))
@@ -122,10 +154,12 @@ def build_model(rim_height=0.798, slab_model="biaxial-firm"):
 class SlabEnv:
     """reset() puts the slab somewhere wrong; step(action) sweeps the hand once."""
 
-    def __init__(self, stance="front", rim_height=0.798, horizon=10, noise=True, slab_model="biaxial-firm"):
-        self.model = build_model(rim_height, slab_model=slab_model)
+    def __init__(self, stance="front", rim_height=0.798, horizon=10, noise=True, slab_model="biaxial-firm",
+                 filled_tray=False, with_history=False):
+        self.model = build_model(rim_height, slab_model=slab_model, filled_tray=filled_tray)
         self.data = mujoco.MjData(self.model)
         self.rim, self.stance, self.horizon, self.noise = rim_height, stance, horizon, noise
+        self.filled_tray, self.with_history = filled_tray, with_history
         model = self.model
         self.slab = model.body("slab").id
         self.ends = [model.body("section_0").id, model.body(f"section_{SEGMENTS - 1}").id]
@@ -141,14 +175,20 @@ class SlabEnv:
         names = [model.body(b).name for b in range(model.nbody)]
         self.slab_bodies = np.array([b for b, n in enumerate(names) if n.startswith(("slab", "section_", "pad_"))])
         self.tray_geoms = np.array([g for g in range(model.ngeom) if model.geom(g).name.startswith("panel_")])
+        self.installed_geoms = np.array([g for g in range(model.ngeom) if model.geom(g).name.startswith("installed_")], dtype=int)
         self.hand_geom = model.geom("hand").id
         model.geom_priority[self.tray_geoms], model.geom_priority[self.hand_geom] = 1, 2
+        if len(self.installed_geoms):
+            model.geom_priority[self.installed_geoms] = 1
         owner = [names[b] for b in model.jnt_bodyid]
         self.pad_joints = np.array([j for j, n in enumerate(owner) if n.startswith("pad_")])
         self.hinge_joints = np.array([j for j, n in enumerate(owner) if n.startswith("section_")])
         self.nominal = {"mass": model.body_mass[self.slab_bodies].copy(), "inertia": model.body_inertia[self.slab_bodies].copy(),
                         "pad": model.jnt_stiffness[self.pad_joints].copy(), "hinge": model.jnt_stiffness[self.hinge_joints].copy()}
         self.drawn = {}
+        self._last_action = np.zeros(4, dtype=np.float32)
+        self._prev_obs = None
+        self._delta_obs = (np.zeros(2, dtype=np.float32), 0.0)
 
     # ---- state
     def pose(self):
@@ -197,7 +237,13 @@ class SlabEnv:
         offset, yaw = self.pose()
         if self.noise:
             offset, yaw = offset + self.rng.normal(0, NOISE[0], 2), yaw + self.rng.normal(0, NOISE[1])
-        return observation(offset, yaw, 1 - self.steps / self.horizon)
+        if not self.with_history:
+            return observation(offset, yaw, 1 - self.steps / self.horizon)
+        if self._prev_obs is not None:
+            self._delta_obs = (offset - self._prev_obs[0], wrap(yaw - self._prev_obs[1]))
+        self._prev_obs = (offset.copy(), float(yaw))
+        return observation(offset, yaw, 1 - self.steps / self.horizon,
+                           history=(self._last_action, self._delta_obs[0], self._delta_obs[1]))
 
     def snapshot(self):
         state = np.empty(mujoco.mj_stateSize(self.model, mujoco.mjtState.mjSTATE_INTEGRATION))
@@ -222,6 +268,8 @@ class SlabEnv:
         self.drawn = {key: float(self.rng.uniform(*span)) for key, span in RANGES.items()}
         model = self.model
         model.geom_friction[self.tray_geoms, 0] = self.drawn["timber_friction"]
+        if len(self.installed_geoms):
+            model.geom_friction[self.installed_geoms, 0] = self.drawn["batt_friction"]
         model.geom_friction[self.hand_geom, 0] = self.drawn["hand_friction"]
         model.body_mass[self.slab_bodies] = self.nominal["mass"] * self.drawn["mass"]
         model.body_inertia[self.slab_bodies] = self.nominal["inertia"] * self.drawn["mass"]
@@ -232,18 +280,23 @@ class SlabEnv:
         """Lay the slab down wrongly and let it settle.
 
         `case`: diagonal (turned 10 to 30 degrees), toward (up to 22 cm towards the robot, hanging
-        over the near side), away (up to 15 cm too far), along (up to 20 cm along the tray), or
-        any of them. Starts that already ended up in the cavity or off the trays are redrawn.
+        over the near side), away (up to 15 cm too far), along (up to 20 cm along the tray),
+        seam (bridging the filled second tray and empty target tray), or any of them.
         """
         if seed is not None:
             self.rng = np.random.default_rng(seed)
         wide = 1.6 if self.stance != "front" else 1.0             # one stance cannot fetch from as far away
         while True:
-            kind = case if case != "any" else self.rng.choice(["diagonal", "toward", "away", "along"])
+            if case == "any" and self.filled_tray:
+                kind = "seam"
+            else:
+                kind = case if case != "any" else self.rng.choice(["diagonal", "toward", "away", "along"])
             sign = self.rng.choice([-1, 1], size=2)
             offset = np.array([self.rng.uniform(-0.05, 0.05), self.rng.uniform(-0.06, 0.04)])
             yaw = sign[0] * np.radians(self.rng.uniform(0, 6))
-            if kind == "diagonal":
+            if kind == "seam":
+                offset[1] = self.rng.uniform(0.18, 0.34)
+            elif kind == "diagonal":
                 yaw = sign[0] * np.radians(self.rng.uniform(10, 30 * wide))
             elif kind == "toward":
                 offset[1] = -self.rng.uniform(0.06, 0.22)
@@ -260,6 +313,9 @@ class SlabEnv:
             if self.outcome() == "on top":
                 break
         self.steps = 0
+        self._last_action = np.zeros(4, dtype=np.float32)
+        self._prev_obs = None
+        self._delta_obs = (np.zeros(2, dtype=np.float32), 0.0)
         return self.observe()
 
     def sweep(self, x, y, height, heading, length):
@@ -284,6 +340,7 @@ class SlabEnv:
 
     def step(self, action):
         """One sweep. Returns the usual (observation, reward, terminated, truncated, info)."""
+        self._last_action = np.clip(np.asarray(action, dtype=np.float32), -1, 1).reshape(4)
         x, y, height, heading, length, on_top = sweep_from_action(action, *self.pose(), self.stance)
         before = self.error()
         valid = self.sweep(x, y, height, heading, length)
