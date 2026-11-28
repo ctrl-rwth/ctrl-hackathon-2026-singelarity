@@ -305,32 +305,80 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng, twist=None):
     return best
 
 
+def plan_bimanual_sweep(body, checker, cfg, layout, sweep, rng):
+    """Arm poses for a mirrored two-hand sweep: left at (-|x|, y) and right at (+|x|, y),
+    moving together by (dx, dy) with waist yaw fixed at 0 so both arms stay clear."""
+    x, y, height, heading, length = sweep
+    x_abs = abs(x)
+    saved_twist = cfg.sweep_twist_deg
+    cfg.sweep_twist_deg = 0.0
+    try:
+        left = plan_sweep(body, checker, cfg, layout, (-x_abs, y, height, heading, length), rng)
+        right = plan_sweep(body, checker, cfg, layout, (x_abs, y, height, heading, length), rng)
+    finally:
+        cfg.sweep_twist_deg = saved_twist
+
+    def combine(q_left_list, q_right_list):
+        n = max(len(q_left_list), len(q_right_list))
+        out = []
+        for i in range(n):
+            ql = q_left_list[min(i, len(q_left_list) - 1)]
+            qr = q_right_list[min(i, len(q_right_list) - 1)]
+            q = layout["ready"].copy()
+            q[g.SIDES["left"]] = ql[g.SIDES["left"]]
+            q[g.SIDES["right"]] = qr[g.SIDES["right"]]
+            if not checker.clear(q):
+                raise g.Abort("two-hand sweep caused arm-to-arm or tray collision")
+            out.append(q)
+        return out
+
+    n_along = min(len(left["along"]), len(right["along"]))
+    covered = min(left["covered"], right["covered"])
+    return {
+        "side": "both",
+        "enter": combine(left["enter"], right["enter"]),
+        "along": combine(left["along"][:n_along], right["along"][:n_along]) if n_along else [],
+        "leave": combine(left["leave"], right["leave"]),
+        "covered": covered,
+        "direction": left["direction"],
+    }
+
+
 def run_sweep(player, body, cfg, plan_):
-    """Play one planned sweep from the waiting pose and come back to it. Returns what happened."""
+    """Play one planned sweep (single-arm or bimanual) from the waiting pose and come back to it."""
     side = plan_["side"]
+    sides = ("left", "right") if side == "both" else (side,)
     soft = np.ones(17)
-    soft[g.SIDES[side]] = cfg.press_gain
-    touch = Touch(body, cfg, side, cfg.force)
+    for s in sides:
+        soft[g.SIDES[s]] = cfg.press_gain
+    touches = [Touch(body, cfg, s, cfg.force) for s in sides]
+
+    def touch_guard(q, q_des, kp):
+        res = [t(q, q_des, kp) for t in touches]
+        return max(r[0] for r in res), any(r[1] for r in res)
+
     waiting = player.target.copy()
-    outcome = player.move(plan_["enter"], label="sweep down", speed=cfg.press_speed, gain=soft, guard=touch, settle=0.3)
+    outcome = player.move(plan_["enter"], label="sweep down", speed=cfg.press_speed, gain=soft, guard=touch_guard, settle=0.3)
     result = {"side": side, "covered_cm": 0.0, "stopped": None}
     if outcome == "guard":
         result["stopped"] = "met resistance on the way down"
     elif plan_["along"]:
         zero, peak = [], [0.0]
+        limit = cfg.push_force * len(sides)
 
         def pushing(q, q_des, kp):                                 # stop if the slab pushes back too hard
-            force = -body.push_force(side, q, (kp * (q_des - q))[g.SIDES[side]], plan_["direction"])
+            force = sum(-body.push_force(s, q, (kp * (q_des - q))[g.SIDES[s]], plan_["direction"]) for s in sides)
             if len(zero) < 10:
                 zero.append(force)
                 return 0.0, False
             peak[0] = max(peak[0], force - np.median(zero))
-            return force - np.median(zero), force - np.median(zero) > cfg.push_force
+            return force - np.median(zero), force - np.median(zero) > limit
 
-        start = body.contact(side, player.robot.state()[0])[0]
+        lead = sides[0]
+        start = body.contact(lead, player.robot.state()[0])[0]
         if player.move(plan_["along"], label="sweep", speed=cfg.press_speed, gain=soft, guard=pushing, settle=0.3) == "guard":
             result["stopped"] = "push force limit"
-        result["covered_cm"] = round(100 * float(np.linalg.norm((body.contact(side, player.robot.state()[0])[0] - start)[:2])), 1)
+        result["covered_cm"] = round(100 * float(np.linalg.norm((body.contact(lead, player.robot.state()[0])[0] - start)[:2])), 1)
         result["peak_push_n"] = round(peak[0], 1)
     if result["stopped"]:
         player.back_to(waiting, label="sweep retreat", gain=soft)   # back the way it came

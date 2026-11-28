@@ -100,15 +100,23 @@ class SlabBatch:
     """slab_env.SlabEnv over `num_envs` worlds, behind RSL-RL's VecEnv interface."""
 
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
-                 seed=0, pool_size=None, nconmax=256, njmax=1024, solver=None, arm_cut=True, cases=None,
+                 seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_cut=True, cases=None,
                  drags=True, noise_model="fixed", stop_rule=False, ranges=None, stop_tolerance=None, hands=1,
-                 slab="rigid"):
+                 slab="bends", filled_tray=False, with_history=False, bimanual=False):
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         # slab_env builds the model (with priorities) and its ids; hands=2 adds "hand2", slab="bends"
         # uses slab_model.py's slab that also bends across its width
-        extra = {key: value for key, value in (("hands", hands), ("slab", slab)) if value not in (1, "rigid")}
-        self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise, **extra)
+        # filled_tray: scenario 2 (Derck): the far tray holds an installed batt and starts lie across the
+        # seam. bimanual: Derck's 5-number layout, one hand's sweep plus a switch that adds the other
+        # hand at (-x, y) making the same move; it needs the second hand block, so hands becomes 2.
+        if bimanual:
+            hands = 2
+        extra = {"filled_tray": True} if filled_tray else {}
+        self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise, hands=hands, slab=slab, **extra)
+        self.filled_tray, self.with_history, self.bimanual = filled_tray, with_history, bimanual
+        if filled_tray:
+            nconmax, njmax = max(nconmax, 512), max(njmax, 2200)
         model = cpu.model
         self.num_envs, self.num_actions, self.max_episode_length = num_envs, 4, horizon
         self.device, self.stance, self.horizon, self.noise = torch.device(device), stance, horizon, noise
@@ -122,7 +130,7 @@ class SlabBatch:
         # draws its own camera error (a fixed bias plus per-sweep jitter) and the actor gets a 6th
         # input saying how good the pose is. stop_rule: an episode also ends when
         # slab_policy.ready_to_press holds for the pose the actor sees, as the robot decides to stop.
-        self.cases = tuple(cases or CASES)
+        self.cases = tuple(cases or (("seam",) if filled_tray else CASES))
         # ranges: overrides of slab_env.RANGES, e.g. {"timber_friction": (0.6, 1.4)}.
         # stop_tolerance: (along m, yaw rad, across low m, across high m) for the stop rule and for
         # "lined up"; default slab_policy.ready_to_press's (0.02, 3 deg, -0.04, 0.005).
@@ -134,6 +142,8 @@ class SlabBatch:
         self.cfg = {"task": "slab", "stance": stance, "horizon": horizon, "noise": noise, "rim_height": rim_height,
                     "arm_cut": self.arm_cut, "cases": self.cases,
                     "drags": drags, "noise_model": noise_model, "stop_rule": stop_rule,
+                    "filled_tray": filled_tray, "with_history": with_history, "bimanual": bimanual,
+                    "hands": hands, "slab": slab,
                     "ranges": self.ranges, "stop_tolerance": self.stop_tolerance}
         self.rng = np.random.default_rng(seed)
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
@@ -153,19 +163,28 @@ class SlabBatch:
         self.sim = Simulation(num_envs, SimulationCfg(nconmax=nconmax, njmax=njmax, graph_conditional=True,
                                                       mujoco=MujocoCfg(**options)),
                               model=model, device=device)
-        self.sim.expand_model_fields(("geom_friction", "body_mass", "body_inertia", "jnt_stiffness", "actuator_forcerange"))
+        fields = ("geom_friction", "body_mass", "body_inertia", "jnt_stiffness", "actuator_forcerange")
+        self.sim.expand_model_fields(fields + (("pair_friction",) if model.npair else ()))
         ids = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.long, device=self.device)
         self.slab, self.ends = cpu.slab, cpu.ends
         self.slab_q = cpu.slab_q
         # One hand block ("hand") or two ("hand", "hand2"), as slab_env built them; ids are (hands, 3).
         names = [h for h in ("hand", "hand2") if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, h) >= 0]
         self.hands = len(names)
-        self.num_actions = 4 * self.hands
+        self.num_actions = 5 if bimanual else 4 * self.hands
         self.hand_q = ids([[model.joint(f"{h}_{a}").qposadr[0] for a in "xyz"] for h in names])
         self.hand_v = ids([[model.joint(f"{h}_{a}").dofadr[0] for a in "xyz"] for h in names])
         self.hand_u = ids([[model.actuator(f"{h}_{a}").id for a in "xyz"] for h in names])
         self.hand_geoms = ids([model.geom(h).id for h in names])
         self.tray_geoms, self.hand_geom = ids(cpu.tray_geoms), cpu.hand_geom
+        # Derck's scene gives slab-on-tray friction per <pair>, which overrides the geoms' own: the drawn
+        # timber friction goes into those pairs too; pairs with the installed batt get batt_friction.
+        installed = set(np.asarray(getattr(cpu, "installed_geoms", []), int).tolist())
+        tray = set(np.asarray(cpu.tray_geoms, int).tolist())
+        on = lambda p, group: model.pair_geom1[p] in group or model.pair_geom2[p] in group
+        self.tray_pairs = ids([p for p in range(model.npair) if on(p, tray) and not on(p, installed)])
+        self.batt_pairs = ids([p for p in range(model.npair) if on(p, installed)])
+        self.installed_geoms = ids(sorted(installed))
         self.slab_bodies, self.pad_joints, self.hinge_joints = ids(cpu.slab_bodies), ids(cpu.pad_joints), ids(cpu.hinge_joints)
         f32 = lambda a: torch.as_tensor(a, dtype=torch.float32, device=self.device)
         self.nominal = {key: f32(value) for key, value in cpu.nominal.items()}
@@ -179,6 +198,7 @@ class SlabBatch:
         zeros = lambda *shape: torch.zeros(shape, dtype=torch.float32, device=self.device)
         self.quality, self.bias_offset, self.bias_yaw = zeros(num_envs), zeros(num_envs, 2), zeros(num_envs)
         self.seen_offset, self.seen_yaw = zeros(num_envs, 2), zeros(num_envs)
+        self.last_action, self.moved_true, self.moved_seen = zeros(num_envs, 4), zeros(num_envs, 3), zeros(num_envs, 3)
         self._fill_pool(pool_size or max(4096, 2 * num_envs))
         self._reset(torch.arange(num_envs, device=self.device))
 
@@ -264,6 +284,8 @@ class SlabBatch:
         if self.noise_model == "confidence":
             confidence = (1 - 0.9 * self.quality)[:, None]
             true, seen = true + [confidence], seen + [confidence]
+        if self.with_history:
+            true, seen = true + [self.last_action, self.moved_true], seen + [self.last_action, self.moved_seen]
         return TensorDict({"actor": torch.cat(seen, 1), "critic": torch.cat(true, 1)}, batch_size=[self.num_envs])
 
     # ---- physics per world
@@ -275,6 +297,15 @@ class SlabBatch:
         m, w = self.sim.model, worlds[:, None]
         m.geom_friction[w, self.tray_geoms[None, :], 0] = drawn["timber_friction"][:, None]
         m.geom_friction[w, self.hand_geoms[None, :], 0] = drawn["hand_friction"][:, None]
+        if len(self.tray_pairs):
+            for k in (0, 1):
+                m.pair_friction[w, self.tray_pairs[None, :], k] = drawn["timber_friction"][:, None]
+        if "batt_friction" in drawn:
+            if len(self.installed_geoms):
+                m.geom_friction[w, self.installed_geoms[None, :], 0] = drawn["batt_friction"][:, None]
+            if len(self.batt_pairs):
+                for k in (0, 1):
+                    m.pair_friction[w, self.batt_pairs[None, :], k] = drawn["batt_friction"][:, None]
         m.body_mass[w, self.slab_bodies[None, :]] = self.nominal["mass"][None] * drawn["mass"][:, None]
         m.body_inertia[w, self.slab_bodies[None, :]] = self.nominal["inertia"][None] * drawn["mass"][:, None, None]
         m.jnt_stiffness[w, self.pad_joints[None, :]] = self.nominal["pad"][None] * drawn["pad_stiffness"][:, None]
@@ -303,7 +334,9 @@ class SlabBatch:
             sign = self.rng.choice([-1, 1], size=2)
             offset = np.array([self.rng.uniform(-0.05, 0.05), self.rng.uniform(-0.06, 0.04)])
             yaw = sign[0] * np.radians(self.rng.uniform(0, 6))
-            if kind == "diagonal":
+            if kind == "seam":                                        # scenario 2: across the seam
+                offset[1] = self.rng.uniform(0.18, 0.34)
+            elif kind == "diagonal":
                 yaw = sign[0] * np.radians(self.rng.uniform(10, 30 * wide))
             elif kind == "toward":
                 offset[1] = -self.rng.uniform(0.06, 0.22)
@@ -363,6 +396,7 @@ class SlabBatch:
         self.sim.forward()
         self._draw_camera(worlds)
         self._observe(worlds)
+        self.last_action[worlds], self.moved_true[worlds], self.moved_seen[worlds] = 0.0, 0.0, 0.0
 
     # ---- one sweep in every world
     def _sweep(self, valid, x, y, height, heading, length):
@@ -426,6 +460,8 @@ class SlabBatch:
         the other hand moves. As slab_env: nothing happens (an invalid step) unless a hand moves."""
         a = actions.to(torch.float64).clamp(-1, 1)
         off, yw = offset.to(torch.float64), yaw.to(torch.float64)
+        if self.bimanual:
+            return self._plan_mirrored(a, off, yw)
         rows, moving = [], []
         for h in range(self.hands):
             part = a[:, 4 * h:4 * h + 4]
@@ -465,6 +501,51 @@ class SlabBatch:
             out[0] = out[0] & torch.stack(moving, 1).any(1, keepdim=True)
         return tuple(out)
 
+    def _limit(self, a0, a1, heading, on_top, both):
+        args = (a0.cpu().numpy(), a1.cpu().numpy(), heading.cpu().numpy(), on_top.cpu().numpy())
+        try:
+            limit = sp.sweep_limit(*args, both=both)
+        except TypeError:                                            # a slab_policy without the two-hand table
+            limit = sp.sweep_limit(*args)
+        return torch.as_tensor(limit, dtype=torch.float64, device=self.device)
+
+    def _plan_mirrored(self, a, off, yw):
+        """Derck's 5-number layout: the first four as one hand; if the fifth is above 0 the other hand
+        comes down at (-x, y) and makes the same move. Both then get the shorter of the two cut
+        lengths (slab_policy.sweeps_from_switch); each hand has its own on_top and height."""
+        two = a[:, 4] > 0
+        part = a[:, :4]
+        x0, y0, h0, heading, length0, top0 = sweep_from_action(part, off, yw, self.stance)
+        x1, y1, h1, _, length1, top1 = sweep_from_action(part, off, yw, self.stance, x=-x0)
+        reach = lambda x, y, length: reachable(self.stance, x, y) & reachable(
+            self.stance, x + length * torch.cos(heading), y + length * torch.sin(heading))
+        valid0, valid1 = reach(x0, y0, length0), reach(x1, y1, length1)
+        asked = torch.where(two, torch.minimum(length0, length1), length0)
+        length = asked
+        if self.arm_cut:
+            mirror = torch.where(part[:, 0] >= 0, -part[:, 0] - 1e-9, -part[:, 0])   # the other lobe, -0 on the left
+            l0 = self._limit(part[:, 0], part[:, 1], heading, top0, both=False)
+            l0b = self._limit(part[:, 0], part[:, 1], heading, top0, both=True)
+            l1 = self._limit(mirror, part[:, 1], heading, top1, both=True)
+            length = torch.minimum(length, torch.where(two, torch.minimum(l0b, l1), l0))
+        moves = length >= 0.02
+        if not self.drags:
+            valid0, valid1 = valid0 & ~top0, valid1 & ~top1
+        valid0 = valid0 & moves
+        valid1 = valid1 & moves & two
+        if bool(two.any()):                                          # both or neither when two are asked for
+            both_ok = valid0 & valid1
+            valid0 = torch.where(two, both_ok, valid0)
+            valid1 = torch.where(two, both_ok, valid1)
+        # an unused second hand: no length, side height, not on top (slab_policy.sweeps_from_switch)
+        length1 = torch.where(two, length, 0.0)
+        h1 = torch.where(two, h1, torch.full_like(h1, sp.SIDE_HEIGHT))
+        top1 = top1 & two
+        right = x0 >= 0                                              # left hand first, as slab_policy does
+        stack = lambda p, q: torch.stack([torch.where(right, q, p), torch.where(right, p, q)], 1)
+        return (stack(valid0, valid1), stack(x0, x1), stack(y0, y1), stack(h0, h1), stack(heading, heading),
+                stack(length, length1), stack(top0, top1), stack(asked, torch.where(two, asked, 0.0)))
+
     # ---- RSL-RL VecEnv interface
     def get_observations(self):
         return self._observations()
@@ -472,6 +553,8 @@ class SlabBatch:
     def step(self, actions):
         offset, yaw = self._pose()
         before = self._error(offset, yaw)
+        seen_before = (self.seen_offset.clone(), self.seen_yaw.clone())
+        true_before = (offset.clone(), yaw.clone())
         hands_valid, x, y, height, heading, length, on_top, asked = self._plan(actions, offset, yaw)
         self._sweep(hands_valid, x, y, height, heading, length)
         valid = hands_valid.any(1)                                   # the sweep did something
@@ -483,6 +566,12 @@ class SlabBatch:
         offset, yaw = self._pose()
         reward = before - self._error(offset, yaw) - 0.02 - 0.1 * (~valid).float() + self.reward_of[outcome]
         self._observe(torch.arange(self.num_envs, device=self.device))   # what the robot sees after this sweep
+        if self.with_history:                                        # Derck's layout: what was done, what changed
+            change = lambda now, then: torch.cat([(now[0] - then[0]) / sp.POSE_SCALE,
+                                                  (wrap(now[1] - then[1]) / 0.5)[:, None]], 1).float()
+            self.last_action = actions[:, :4].clamp(-1, 1).float()
+            self.moved_true = change((offset, yaw), true_before)
+            self.moved_seen = change((self.seen_offset, self.seen_yaw), seen_before)
         stopped = torch.zeros_like(broken)
         aligned = torch.zeros_like(broken)
         if self.stop_rule:                                           # the robot stops sweeping on what it sees
@@ -553,7 +642,8 @@ def runner_cfg(args):
 def check(args):
     """Same start, physics and actions in slab_env.py (CPU) and here (world 0): compare after each sweep."""
     batch = SlabBatch(num_envs=args.envs, device=args.device, seed=args.seed, noise=False, pool_size=args.envs,
-                      solver=args.solver, hands=args.hands, slab=args.slab)
+                      solver=args.solver, hands=args.hands, slab=args.slab, bimanual=args.bimanual,
+                      filled_tray=args.filled_tray)
     cpu, rng = batch.cpu, np.random.default_rng(args.seed)
     import mujoco
     worst = 0.0
@@ -565,8 +655,7 @@ def check(args):
         cpu.data.qvel[:] = batch.sim.data.qvel[0].cpu().numpy()
         cpu.data.ctrl[:] = batch.sim.data.ctrl[0].cpu().numpy()
         model = cpu.model
-        model.geom_friction[cpu.tray_geoms, 0] = float(batch.sim.model.geom_friction[0, batch.tray_geoms[0], 0])
-        model.geom_friction[batch.hand_geoms.cpu().numpy(), 0] = float(batch.sim.model.geom_friction[0, batch.hand_geom, 0])
+        model.geom_friction[:] = batch.sim.model.geom_friction[0].cpu().numpy()   # trays, hands, installed batt
         model.actuator_forcerange[:] = batch.sim.model.actuator_forcerange[0].cpu().numpy()
         model.body_mass[cpu.slab_bodies] = batch.sim.model.body_mass[0, batch.slab_bodies].cpu().numpy()
         model.body_inertia[cpu.slab_bodies] = batch.sim.model.body_inertia[0, batch.slab_bodies].cpu().numpy()
@@ -577,6 +666,8 @@ def check(args):
             action = rng.uniform(-1, 1, batch.num_actions)
             if batch.hands == 1:
                 numpy_sweeps = [sp.sweep_from_action(action, *cpu.pose(), cpu.stance)]
+            elif batch.bimanual:
+                numpy_sweeps = sp.sweeps_from_switch(action, *cpu.pose())
             else:
                 numpy_sweeps = sp.sweeps_from_action(action, *cpu.pose())
             _, _, _, _, info = cpu.step(action)
@@ -613,7 +704,8 @@ def train(args):
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed, solver=args.solver,
                       arm_cut=not args.no_arm_cut, cases=args.cases,
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
-                      ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab)
+                      ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
+                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual)
     log_dir = Path(args.out) / time.strftime("%Y%m%d-%H%M%S")
     runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
@@ -627,7 +719,8 @@ def evaluate(args):
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed + 7, solver=args.solver,
                       arm_cut=not args.no_arm_cut, cases=args.cases,
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
-                      ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab)
+                      ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
+                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -682,7 +775,8 @@ def export(args):
     np.savez(out, **arrays)
     # The numpy version must give the torch version's actions.
     from rsl_rl.runners import OnPolicyRunner  # noqa: F401  (only to fail early if the format is unexpected)
-    probe = np.random.default_rng(0).uniform(-1, 1, (64, 5)).astype(np.float32)
+    width = int(actor[f"mlp.{linear[0]}.weight"].shape[1])             # the policy's number of inputs
+    probe = np.random.default_rng(0).uniform(-1, 1, (64, width)).astype(np.float32)
     h = torch.as_tensor(probe)
     for i, index in enumerate(linear):
         h = torch.nn.functional.linear(h, actor[f"mlp.{index}.weight"], actor[f"mlp.{index}.bias"])
@@ -737,11 +831,19 @@ def main():
     parser.add_argument("--episodes", type=int, default=256, help="cpu-evaluate: episodes")
     parser.add_argument("--workers", type=int, default=8, help="cpu-evaluate: processes")
     parser.add_argument("--hands", type=int, choices=(1, 2), default=1, help="Hand blocks (two: 8-number actions)")
-    parser.add_argument("--slab", choices=("rigid", "bends"), default="rigid",
-                        help="rigid: Derck's slab; bends: slab_model.py, which also bends across its width")
+    parser.add_argument("--bimanual", action="store_true",
+                        help="Derck's 5-number layout: one hand's sweep plus a switch for the mirrored other hand")
+    parser.add_argument("--filled-tray", action="store_true", help="Scenario 2: far tray filled, starts across the seam")
+    parser.add_argument("--with-history", action="store_true",
+                        help="Derck's history inputs: last action (4), seen change (2) and turn (1)")
+    parser.add_argument("--push-only", action="store_true", help="Same as --no-drags")
+    parser.add_argument("--no-away", action="store_true", help="Start kinds diagonal,toward,along")
+    parser.add_argument("--slab", default="bends",
+                        help="bends: slab_model.py (default); legacy (or rigid), coupled-strips, biaxial, biaxial-firm: "
+                             "Derck's models in sim/flexible_slab.py")
     parser.add_argument("--no-arm-cut", action="store_true", help="Do not cut sweeps to slab_policy.sweep_limit")
-    parser.add_argument("--cases", type=lambda s: tuple(s.split(",")), default=CASES,
-                        help="Start kinds, comma-separated (default all: diagonal,toward,away,along)")
+    parser.add_argument("--cases", type=lambda s: tuple(s.split(",")), default=None,
+                        help="Start kinds, comma-separated (default all of diagonal,toward,away,along; seam with --filled-tray)")
     parser.add_argument("--no-drags", action="store_true", help="Push-only: sweeps that start on the top do nothing")
     parser.add_argument("--noise-model", choices=("fixed", "confidence"), default="fixed",
                         help="confidence: per-episode camera quality, bias, and a 6th actor input")
@@ -753,6 +855,9 @@ def main():
                         help="End an episode when ready_to_press holds for the seen pose (rewarded by the truth)")
     parser.add_argument("--solver", default="", help='MujocoCfg overrides of slab_env\'s options, e.g. "cone=elliptic,impratio=10,iterations=20"')
     args = parser.parse_args()
+    args.no_drags = args.no_drags or args.push_only
+    if args.no_away:
+        args.cases = ("diagonal", "toward", "along")
     def option(key, value):
         if key in ("cone", "solver", "jacobian", "integrator"):
             return value

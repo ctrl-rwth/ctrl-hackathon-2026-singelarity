@@ -1,0 +1,169 @@
+"""Level B evaluator & Rerun visualizer: full Unitree G1 physically pushing the biaxial-firm slab.
+
+Combines press.py's PD-controlled G1 + Inspire hands with sim/flexible_slab.py's calibrated
+biaxial-firm deformable batt (mu = 1.38 on timber) in ONE MuJoCo scene — no hand block proxy.
+
+    .venv/bin/python -m sim.level_b_eval --policy runs/5090_live/s1_iter50.npz --out runs/rerun/level-b-g1.rrd
+    .venv/bin/rerun runs/rerun/level-b-g1.rrd
+"""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+import mujoco
+import numpy as np
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+
+from sim.flexible_slab import add_flexible_slab
+from sim.panel_scene import ASSETS, SLAB_TRAY_FRICTION, vec
+
+
+def add_level_b_scene(cfg, slab_model="biaxial-firm", friction=SLAB_TRAY_FRICTION):
+    """Add both measured trays + the calibrated biaxial-firm deformable batt to the G1 scene."""
+    dims = json.loads((ASSETS / "dimensions.json").read_text())
+
+    def scene(root):
+        asset = root.find("asset")
+        if asset is None:
+            asset = ET.SubElement(root, "asset")
+        if asset.find("material[@name='insulation']") is None:
+            ET.SubElement(asset, "texture", name="insulation", type="2d", file=str(ASSETS / "insulation.png"))
+            ET.SubElement(asset, "material", name="insulation", texture="insulation", texuniform="false", specular=".08")
+
+        world = root.find("worldbody")
+        yaw = np.radians(cfg.yaw_deg)
+        frame = ET.SubElement(world, "body", name="trays", pos=f"{cfg.standoff} {cfg.shift} 0",
+                              quat=f"{np.cos(yaw / 2)} 0 0 {np.sin(yaw / 2)}")
+        width, length, rim = dims["outer_width"], dims["outer_length"], dims["rim_width"]
+        depth, back = dims["cavity_depth"], dims["backing_thickness"]
+
+        def box(name, centre, size, rgba):
+            ET.SubElement(frame, "geom", name=name, type="box", pos=" ".join(f"{v:.4f}" for v in centre),
+                          size=" ".join(f"{v / 2:.4f}" for v in size), rgba=rgba,
+                          contype="1", conaffinity="3", priority="1",
+                          friction=f"{friction} .01 .001", solref=".01 1")
+
+        for index, offset in enumerate((0.0, width + cfg.tray_gap), start=1):
+            timber, osb, rail_z = "0.86 0.74 0.52 1", "0.80 0.70 0.45 1", cfg.rim_height - depth / 2
+            box(f"tray{index}_backing", (offset + width / 2, 0, cfg.rim_height - depth - back / 2), (width, length, back), osb)
+            box(f"tray{index}_near_rail", (offset + rim / 2, 0, rail_z), (rim, length, depth), timber)
+            box(f"tray{index}_far_rail", (offset + width - rim / 2, 0, rail_z), (rim, length, depth), timber)
+            for sign, end in ((-1, "right"), (1, "left")):
+                box(f"tray{index}_end_rail_{end}", (offset + width / 2, sign * (length - rim) / 2, rail_z),
+                    (dims["inner_width"], rim, depth), timber)
+
+        # Deformable biaxial-firm batt: local +X is its 121 cm length, rotated +90 deg around Z
+        # to align with the tray's Y axis in press.py's G1 world frame.
+        slab_z = cfg.rim_height + depth / 2 + 0.015
+        slab = ET.SubElement(world, "body", name="slab", pos=vec((cfg.standoff + width / 2, cfg.shift, slab_z)),
+                             quat=vec((np.sqrt(0.5), 0, 0, np.sqrt(0.5))))
+        ET.SubElement(slab, "freejoint", name="slab_free")
+        deformable = root.find("deformable") or ET.SubElement(root, "deformable")
+        tendons = root.find("tendon") or ET.SubElement(root, "tendon")
+        add_flexible_slab(slab, dims, deformable, tendons=tendons, slab_model=slab_model)
+        # Allow G1 hand/arm geoms (contype=1) to collide cleanly with slab geoms (contype=2, conaffinity=1).
+        for geom in slab.findall(".//geom[@type='box']"):
+            geom.set("rgba", "0.62 0.50 0.36 1")
+            geom.set("group", "0")
+
+    return scene
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--policy", type=Path, required=True, help="Trained .npz or .zip policy")
+    parser.add_argument("--model-dir", default=".build/palm-upload/inspire-hand-dfq")
+    parser.add_argument("--along-cm", type=float, default=12.0, help="Initial slab along offset (cm)")
+    parser.add_argument("--across-cm", type=float, default=-10.0, help="Initial slab across offset (cm)")
+    parser.add_argument("--yaw-deg", type=float, default=8.0, help="Initial slab yaw (deg)")
+    parser.add_argument("--sweeps", type=int, default=4, help="Max sweeps to execute")
+    parser.add_argument("--out", type=Path, default=REPO / "runs/rerun/level-b-g1.rrd")
+    parser.add_argument("--spawn", action="store_true")
+    args = parser.parse_args()
+
+    from viz import mjrr
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    mjrr.start(application="singelarity_level_b", out=None if args.spawn else args.out, spawn=args.spawn)
+    recorder = mjrr.Recorder(fps=30).install()
+
+    import g1_arms as g
+    import press
+    import slab_policy
+
+    cfg = press.parse(["sweep", "--model-dir", args.model_dir])
+    directory = g.model_directory(cfg.model_dir)
+    wrist = g.Body(directory, cfg.face)
+    hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)
+
+    # Plan using press.py's clean TrayScene collision checker, execute in the real deformable-slab world.
+    plan_checker = press.Checker(press.TrayScene(directory, cfg), cfg)
+    layout = press.plan(wrist, plan_checker, cfg)
+    if layout is None:
+        raise SystemExit("no clear transit layout")
+
+    # Build the single combined Level B MuJoCo world (G1 + measured trays + biaxial-firm batt).
+    robot = g.SimRobot(directory, add_level_b_scene(cfg), viewer=False, fingers=cfg.sim_fingers, face=cfg.face)
+    dims = json.loads((ASSETS / "dimensions.json").read_text())
+    tray1_center = np.array([cfg.standoff + dims["outer_width"] / 2, cfg.shift])
+    slab_id = robot.model.body("slab").id
+    slab_q = robot.model.joint("slab_free").qposadr[0]
+
+    # Set initial slab pose and let it settle on the timber rails.
+    yaw_world = np.pi / 2 + np.radians(args.yaw_deg)
+    slab_xy = tray1_center + np.array([args.across_cm / 100.0, -args.along_cm / 100.0])
+    robot.data.qpos[slab_q:slab_q + 7] = (*slab_xy, cfg.rim_height + dims["cavity_depth"] / 2 + 0.01,
+                                          np.cos(yaw_world / 2), 0, 0, np.sin(yaw_world / 2))
+    mujoco.mj_forward(robot.model, robot.data)
+    for _ in range(250):
+        mujoco.mj_step(robot.model, robot.data)
+
+    def read_pose():
+        pos = robot.data.xpos[slab_id][:2] - tray1_center
+        rot = robot.data.xmat[slab_id].reshape(3, 3)
+        world_yaw = float(np.arctan2(rot[1, 0], rot[0, 0]))
+        return float(-pos[1]), float(pos[0]), float(slab_policy.wrap(world_yaw - np.pi / 2))
+
+    policy = slab_policy.load_policy(str(args.policy))
+    player = g.Player(robot, wrist, speed=cfg.speed)
+    rng = np.random.default_rng(0)
+
+    print(f"Start Level B pose: along={read_pose()[0]*100:+.1f}cm across={read_pose()[1]*100:+.1f}cm yaw={np.degrees(read_pose()[2]):+.1f}deg", flush=True)
+    player.engage()
+    player.move(layout["transit"], label="transit")
+
+    prev_pose, last_act = None, np.zeros(4, dtype=np.float32)
+    for k in range(1, args.sweeps + 1):
+        pose = read_pose()
+        if slab_policy.ready_to_press(pose[:2], pose[2]):
+            print(f"sweep {k}: slab aligned -> ready_to_press!", flush=True)
+            break
+        hist = (np.zeros(4), np.zeros(2), 0.0) if prev_pose is None else (
+            last_act, np.array(pose[:2]) - np.array(prev_pose[:2]), pose[2] - prev_pose[2])
+        choice = slab_policy.decide(policy, *pose, sweeps_left=1 - (k - 1) / 10.0, history=hist)
+        sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
+        kind = ("two-hand " if choice["bimanual"] else "") + ("drag" if choice["on_top"] else "push")
+        print(f"sweep {k}: {kind} start=({sweep[0]:+.2f},{sweep[1]:+.2f}) len={sweep[4]*100:.1f}cm", flush=True)
+        try:
+            planner = press.plan_bimanual_sweep if choice["bimanual"] else press.plan_sweep
+            planned = planner(hand, plan_checker, cfg, layout, sweep, rng)
+            res = press.run_sweep(player, hand, cfg, planned)
+            after = read_pose()
+            print(f"  G1 {res['side']} covered={res['covered_cm']}cm stopped={res['stopped']} -> "
+                  f"pose=({after[0]*100:+.1f},{after[1]*100:+.1f})cm yaw={np.degrees(after[2]):+.1f}deg", flush=True)
+        except g.Abort as exc:
+            print(f"  planner abort: {exc}", flush=True)
+        prev_pose, last_act = pose, np.asarray(choice["action"][:4], dtype=np.float32)
+
+    player.release()
+    recorder.finish()
+    print(f"Recorded true single-scene Level B G1 demo -> {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

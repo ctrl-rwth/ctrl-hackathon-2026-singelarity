@@ -38,8 +38,10 @@ def values(array):
     return " ".join(map(str, np.ravel(array)))
 
 
-def add_flexible_slab(body, dims, deformable=None):
-    """Same interface as sim.flexible_slab.add_flexible_slab. The caller owns the free joint."""
+def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model=None):
+    """Same interface as sim.flexible_slab.add_flexible_slab. The caller owns the free joint.
+    tendons and slab_model are accepted for sim.panel_scene's call and ignored: this is one model,
+    with no tendons."""
     length = (dims["inner_length"] - .004) / SEGMENTS
     width = (dims["inner_width"] - .004) / PADS_ACROSS
     depth = dims["cavity_depth"]

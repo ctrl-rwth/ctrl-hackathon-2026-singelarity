@@ -279,6 +279,7 @@ class SlabSweepPolicy:
             player.move(self.layout["transit"], label="transit")
             self._note("arms are over the tray")
             last = time.time()
+            prev_pose, last_action = None, np.zeros(4, dtype=np.float32)
             for number in range(1, self.cfg["max_sweeps"] + 1 if self.ppo else 0):
                 pose = self._pose(player, last)
                 if pose is None:

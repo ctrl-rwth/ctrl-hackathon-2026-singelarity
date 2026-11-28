@@ -52,6 +52,7 @@ How this differs from the real thing:
 """
 
 import argparse
+from copy import deepcopy
 import json
 import sys
 import xml.etree.ElementTree as ET
@@ -89,6 +90,7 @@ RANGES = {"timber_friction": (0.6, 1.4),      # slab on the rims and walls. Firs
                                               # spanning the cavity slid at 54 degrees (tan 1.38), which includes
                                               # its sagging middle catching on the rail, so an upper bound
           "hand_friction": (0.6, 1.4),        # hand on slab                          (unmeasured)
+          "batt_friction": (0.6, 1.2),        # slab on installed batt (scenario 2)   (unmeasured)
           "mass": (0.95, 1.05),               # times 1.478 kg; the two weighed slabs differ by 5%
           "pad_stiffness": (0.7, 1.4),        # times the value from the bottle test
           "bending": (0.8, 1.25),             # times the value from the overhang tests
@@ -105,23 +107,67 @@ REWARD = {"seated": 4.0, "near edge up": 3.0, "in, one end up": 2.0, "far edge u
 SUCCESS = ("seated", "near edge up")
 
 
-def build_model(rim_height=0.798, slab="rigid", hands=1):
+def build_model(rim_height=0.798, slab="bends", hands=1, filled_tray=False):
     """The team's tray scene with fixed trays, a free slab and one or two force-limited hands
     ("hand", and with two: "hand" is the left one and "hand2" the right one).
 
-    slab: "rigid" is Derck's slab, which bends along its length only; "bends" is slab_model.py,
-    which also bends across its width, so that a slab spanning the cavity sags in the middle."""
-    if slab not in ("rigid", "bends"):
-        raise ValueError(f"slab {slab!r}: use rigid or bends")
+    slab: "bends" is slab_model.py, which bends along its length and across its width, so that a
+    slab spanning the cavity sags in the middle. The models of sim/flexible_slab.py can be chosen
+    by name for comparison: "legacy" (also "rigid": bends along its length only), "coupled-strips",
+    "biaxial", "biaxial-firm".
+    filled_tray: the second tray holds a seated slab, for the scenario where the slab to place
+    lies on top of it.
+    """
+    theirs = {"rigid": "legacy", "legacy": "legacy", "coupled-strips": "coupled-strips", "biaxial": "biaxial",
+              "biaxial-firm": "biaxial-firm"}
+    if slab != "bends" and slab not in theirs:
+        raise ValueError(f"slab {slab!r}: use bends, or one of {', '.join(theirs)}")
     installed = panel_scene.add_flexible_slab
     if slab == "bends":
         import slab_model
-    panel_scene.add_flexible_slab = rigid_slab if slab == "rigid" else slab_model.add_flexible_slab
+        panel_scene.add_flexible_slab = lambda body, dims, deformable=None, **_: slab_model.add_flexible_slab(body, dims, deformable)
+    else:
+        panel_scene.add_flexible_slab = rigid_slab
     try:
-        root = panel_scene.scene_xml(rim_height)
+        root = panel_scene.scene_xml(rim_height, slab_model=theirs.get(slab, "coupled-strips"))
     finally:
         panel_scene.add_flexible_slab = installed
+    # The scene pairs slab and tray geoms with a fixed friction. Without the pairs the tray geoms'
+    # own friction applies (they take priority), which is what gets drawn anew every episode.
+    contacts = root.find("contact")
+    if contacts is not None:
+        root.remove(contacts)
     world, equality = root.find("worldbody"), root.find("equality")
+    if filled_tray:
+        fill = deepcopy(world.find("body[@name='slab']"))
+        fill.remove(fill.find("freejoint"))
+        fill.set("pos", panel_scene.vec((0, 0, DIMS["outer_depth"] / 2 - DEPTH / 2)))
+        for section in fill.iter("body"):
+            for hinge in section.findall("joint[@type='hinge']"):
+                section.remove(hinge)
+        for node in fill.iter():
+            name = node.get("name")
+            if name:
+                node.set("name", "installed_" + name)
+            if node.tag == "geom":
+                if name and name.startswith("pad_surface_"):
+                    node.set("priority", "1")
+                    node.set("friction", "0.8 .01 .001")
+                    node.set("contype", "1")
+                    node.set("conaffinity", "2")
+                else:
+                    node.set("contype", "0")
+                    node.set("conaffinity", "0")
+        world.find("body[@name='panel_2']").append(fill)
+        # Keep the default slab pose over panel_1 so initial mj_forward has no overlap with panel_2's batt.
+        world.find("body[@name='slab']").set("pos", panel_scene.vec((0, TARGET[1], rim_height + DEPTH / 2 + 0.02)))
+        skins = root.find("deformable")
+        if skins is not None:
+            skin = deepcopy(skins.find("skin[@name='slab_surface']"))
+            skin.set("name", "installed_surface")
+            for bone in skin.findall("bone"):
+                bone.set("body", "installed_" + bone.get("body"))
+            skins.append(skin)
     for name in ("panel_1", "panel_2"):       # the trays do not move here: drop their joints and holders
         body = world.find(f"body[@name='{name}']")
         body.remove(body.find("freejoint"))
@@ -147,20 +193,26 @@ def build_model(rim_height=0.798, slab="rigid", hands=1):
 
 
 class SlabEnv:
-    """reset() puts the slab somewhere wrong; step(action) sweeps the hand once."""
+    """reset() puts the slab somewhere wrong; step(action) sweeps the hand(s) once."""
 
-    def __init__(self, stance="front", rim_height=0.798, horizon=10, noise=True, drags=True, camera="fixed", slab="rigid",
-                 hands=1):
+    def __init__(self, stance="front", rim_height=0.798, horizon=10, noise=True, drags=True, camera="fixed", slab="bends",
+                 hands=1, filled_tray=False, with_history=False, bimanual=False, slab_model=None):
         """drags=False: a sweep that starts on top of the slab does nothing (push-only).
         camera: "fixed" (NOISE on every pose) or "confidence" (CAMERA, and a sixth observation).
-        slab: "rigid" (across its width) or "bends" (see build_model).
-        hands: 1 (an action is 4 numbers, one hand sweeps) or 2 (8 numbers, both hands at once, front stance only)."""
+        slab: the slab model (see build_model); slab_model is another name for it.
+        hands: 1 (an action is 4 numbers, one hand sweeps) or 2 (both hands at once, front stance
+        only: 8 numbers, or 5 with a switch for the mirrored other hand); bimanual=True means 2.
+        filled_tray: the second tray holds a seated slab (start kind "seam").
+        with_history: the observation has 12 numbers, see slab_policy.observation()."""
+        hands, slab = (2 if bimanual else hands), (slab_model or slab)
         if hands == 2 and stance != "front":
             raise ValueError("two hands are only defined for the front stance")
-        self.model = build_model(rim_height, slab, hands)
+        self.model = build_model(rim_height, slab, hands, filled_tray)
         self.data = mujoco.MjData(self.model)
         self.rim, self.stance, self.horizon, self.noise = rim_height, stance, horizon, noise
         self.drags, self.camera, self.quality, self.bias, self.kind = drags, camera, 0.0, (np.zeros(2), 0.0), None
+        self.filled_tray, self.with_history, self.bimanual = filled_tray, with_history, hands == 2
+        self._last_action, self._prev_obs, self._delta_obs = np.zeros(4, np.float32), None, (np.zeros(2, np.float32), 0.0)
         model = self.model
         self.slab = model.body("slab").id
         self.ends = [model.body("section_0").id, model.body(f"section_{SEGMENTS - 1}").id]
@@ -184,15 +236,21 @@ class SlabEnv:
         names = [model.body(b).name for b in range(model.nbody)]
         self.slab_bodies = np.array([b for b, n in enumerate(names) if n.startswith(("slab", "section_", "pad_"))])
         self.tray_geoms = np.array([g for g in range(model.ngeom) if model.geom(g).name.startswith("panel_")])
+        self.installed_geoms = np.array([g for g in range(model.ngeom) if model.geom(g).name.startswith("installed_")], dtype=int)
         self.hand_geoms = np.array([model.geom(name).id for name in hand_names])
         self.hand_geom = self.hand_geoms[0]
         model.geom_priority[self.tray_geoms], model.geom_priority[self.hand_geoms] = 1, 2
+        if len(self.installed_geoms):
+            model.geom_priority[self.installed_geoms] = 1
         owner = [names[b] for b in model.jnt_bodyid]
         self.pad_joints = np.array([j for j, n in enumerate(owner) if n.startswith("pad_")])
         self.hinge_joints = np.array([j for j, n in enumerate(owner) if n.startswith("section_")])
         self.nominal = {"mass": model.body_mass[self.slab_bodies].copy(), "inertia": model.body_inertia[self.slab_bodies].copy(),
                         "pad": model.jnt_stiffness[self.pad_joints].copy(), "hinge": model.jnt_stiffness[self.hinge_joints].copy()}
         self.drawn = {}
+        self._last_action = np.zeros(4, dtype=np.float32)
+        self._prev_obs = None
+        self._delta_obs = (np.zeros(2, dtype=np.float32), 0.0)
 
     # ---- state
     def pose(self):
@@ -246,15 +304,22 @@ class SlabEnv:
 
     def observe(self):
         offset, yaw = self.pose()
+        confidence = None
         if self.camera == "confidence":
+            confidence = 1 - 0.9 * self.quality
             if self.noise:
                 (near, far), (small, large) = CAMERA["jitter"]
                 offset = offset + self.bias[0] + self.rng.normal(0, near + self.quality * (far - near), 2)
                 yaw = yaw + self.bias[1] + self.rng.normal(0, small + self.quality * (large - small))
-            return observation(offset, yaw, 1 - self.steps / self.horizon, 1 - 0.9 * self.quality)
-        if self.noise:
+        elif self.noise:
             offset, yaw = offset + self.rng.normal(0, NOISE[0], 2), yaw + self.rng.normal(0, NOISE[1])
-        return observation(offset, yaw, 1 - self.steps / self.horizon)
+        if not self.with_history:
+            return observation(offset, yaw, 1 - self.steps / self.horizon, confidence)
+        if self._prev_obs is not None:                            # how the seen pose changed since the last look
+            self._delta_obs = (offset - self._prev_obs[0], wrap(yaw - self._prev_obs[1]))
+        self._prev_obs = (offset.copy(), float(yaw))
+        return observation(offset, yaw, 1 - self.steps / self.horizon, confidence,
+                           history=(self._last_action, self._delta_obs[0], self._delta_obs[1]))
 
     def snapshot(self):
         state = np.empty(mujoco.mj_stateSize(self.model, mujoco.mjtState.mjSTATE_INTEGRATION))
@@ -283,6 +348,8 @@ class SlabEnv:
         self.drawn = {key: float(self.rng.uniform(*span)) for key, span in RANGES.items()}
         model = self.model
         model.geom_friction[self.tray_geoms, 0] = self.drawn["timber_friction"]
+        if len(self.installed_geoms):
+            model.geom_friction[self.installed_geoms, 0] = self.drawn["batt_friction"]
         model.geom_friction[self.hand_geoms, 0] = self.drawn["hand_friction"]
         model.body_mass[self.slab_bodies] = self.nominal["mass"] * self.drawn["mass"]
         model.body_inertia[self.slab_bodies] = self.nominal["inertia"] * self.drawn["mass"]
@@ -295,9 +362,10 @@ class SlabEnv:
         """Lay the slab down wrongly and let it settle.
 
         `case`: diagonal (turned 10 to 30 degrees), toward (up to 22 cm towards the robot, hanging
-        over the near side), away (up to 15 cm too far), along (up to 20 cm along the tray), any
-        of them ("any"), or several to draw from, joined by commas. Starts that already ended up
-        in the cavity or off the trays are redrawn.
+        over the near side), away (up to 15 cm too far), along (up to 20 cm along the tray), seam
+        (18 to 34 cm too far: lying across the seam onto the filled second tray), any of the first
+        four ("any"; with a filled tray that means seam), or several to draw from, joined by
+        commas. Starts that already ended up in the cavity or off the trays are redrawn.
         """
         if seed is not None:
             self.rng = np.random.default_rng(seed)
@@ -305,11 +373,13 @@ class SlabEnv:
         kinds = list(KINDS) if case == "any" else case.split(",")
         turn = None if case == "any" or seed is None else kinds[seed % len(kinds)]   # a list of kinds is gone through in turn
         while True:
-            kind = turn or self.rng.choice(kinds)
+            kind = "seam" if case == "any" and self.filled_tray else (turn or self.rng.choice(kinds))
             sign = self.rng.choice([-1, 1], size=2)
             offset = np.array([self.rng.uniform(-0.05, 0.05), self.rng.uniform(-0.06, 0.04)])
             yaw = sign[0] * np.radians(self.rng.uniform(0, 6))
-            if kind == "diagonal":
+            if kind == "seam":
+                offset[1] = self.rng.uniform(0.18, 0.34)
+            elif kind == "diagonal":
                 yaw = sign[0] * np.radians(self.rng.uniform(10, 30 * wide))
             elif kind == "toward":
                 offset[1] = -self.rng.uniform(0.06, 0.22)
@@ -329,6 +399,7 @@ class SlabEnv:
         if self.camera == "confidence":                           # this episode's camera
             self.quality = float(self.rng.uniform())
             self.bias = (self.rng.normal(0, CAMERA["bias"][0], 2), float(self.rng.normal(0, CAMERA["bias"][1])))
+        self._last_action, self._prev_obs, self._delta_obs = np.zeros(4, np.float32), None, (np.zeros(2, np.float32), 0.0)
         return self.observe()
 
     def sweep(self, x, y, height, heading, length):
@@ -410,8 +481,10 @@ class SlabEnv:
 
     def step(self, action):
         """One sweep. Returns the usual (observation, reward, terminated, truncated, info)."""
+        self._last_action = np.clip(np.asarray(action, np.float32), -1, 1)[:4]
         if self.hands == 2:
             return self._step_both(action)
+        action = np.asarray(action, float)[:4]                    # a fifth number (the mirror switch) needs two hands
         x, y, height, heading, length, on_top = sweep_from_action(action, *self.pose(), self.stance)
         before = self.error()
         valid = (self.drags or not on_top) and self.sweep(x, y, height, heading, length)
@@ -420,6 +493,7 @@ class SlabEnv:
         reward = before - self.error() - 0.02 - (0.0 if valid else 0.1) + REWARD.get(outcome, 0.0)
         offset, yaw = self.pose()
         info = {"valid": valid, "outcome": outcome, "success": outcome in SUCCESS, "on_top": on_top,
+                "bimanual": False,
                 "sweep": [round(v, 3) for v in (x, y, height, heading, length)],
                 "offset_cm": (100 * offset).round(1).tolist(), "yaw_deg": round(float(np.degrees(yaw)), 1)}
         return self.observe(), float(reward), outcome != "on top", self.steps >= self.horizon, info
@@ -428,7 +502,10 @@ class SlabEnv:
         """Two hands: 8 numbers (each hand its own four) or 5 (one hand's four and the mirror switch)."""
         sweeps = (sweeps_from_switch if len(action) == 5 else sweeps_from_action)(action, *self.pose())
         before = self.error()
-        done = self.sweep_both([sweep[:5] for sweep in sweeps], self.roles(sweeps))
+        roles = self.roles(sweeps)
+        if len(action) == 5 and action[4] > 0 and roles != ["move", "move"]:
+            roles = [None, None]                                  # the mirrored pair moves together or not at all
+        done = self.sweep_both([sweep[:5] for sweep in sweeps], roles)
         valid = "move" in done
         self.steps += 1
         outcome = self.outcome()
@@ -436,6 +513,7 @@ class SlabEnv:
         offset, yaw = self.pose()
         moved = [sweep for sweep, role in zip(sweeps, done) if role == "move"] or sweeps
         info = {"valid": valid, "outcome": outcome, "success": outcome in SUCCESS, "on_top": bool(moved[0][5]),
+                "bimanual": done.count("move") == 2,
                 "sweep": [round(v, 3) for v in moved[0][:5]],          # one moving hand's sweep, for tools that draw one
                 "sweeps": [[round(v, 3) for v in sweep[:5]] for sweep in sweeps], "roles": done,
                 "offset_cm": (100 * offset).round(1).tolist(), "yaw_deg": round(float(np.degrees(yaw)), 1)}
@@ -494,11 +572,12 @@ def episode(arguments):
     first time the pose it SEES satisfies ready_to_press: ("in line" or "out of line" by the true
     pose, sweeps made by then), or None if it never stopped. The episode itself runs on regardless.
     """
-    policy, seed, case, candidates, stance, sample, drags, slab, hands = arguments
+    policy, seed, case, candidates, stance, sample, drags, slab, hands, filled = arguments
     model = load_policy(policy) if policy not in ("random", "planner") else None
     camera = "confidence" if model is not None and policy_inputs(model) == 6 else "fixed"
     hands = hands if model is None else (1 if policy_outputs(model) == 4 else 2)
-    env, rng = SlabEnv(stance, drags=drags, camera=camera, slab=slab, hands=hands), np.random.default_rng(seed + 1000)
+    env = SlabEnv(stance, drags=drags, camera=camera, slab=slab, hands=hands, filled_tray=filled)
+    rng = np.random.default_rng(seed + 1000)
     obs = env.reset(seed=seed, case=case)
     info, used, seen, shown = {"outcome": "on top"}, 0, {"in line": False, "stop": None}, Seen(model)
 
@@ -601,8 +680,9 @@ def main():
     parser.add_argument("--case", default="any", help="Kind of start: diagonal, toward, away, along, any of the four "
                         "(any), or several joined by commas, e.g. toward,diagonal,along")
     parser.add_argument("--no-drags", action="store_true", help="Push-only: a sweep that starts on top of the slab does nothing")
-    parser.add_argument("--slab", choices=("rigid", "bends"), default="rigid", help="Slab model: rigid across its width "
-                        "(Derck's), or bending across it too (slab_model.py)")
+    parser.add_argument("--slab", choices=("bends", "legacy", "rigid", "coupled-strips", "biaxial", "biaxial-firm"), default="bends",
+                        help="Slab model: bends (slab_model.py), or one of sim/flexible_slab.py's (rigid = legacy)")
+    parser.add_argument("--filled-tray", action="store_true", help="The second tray holds a seated slab; use with --case seam")
     parser.add_argument("--hands", type=int, choices=(1, 2), default=1, help="Hands per sweep for the random and planner "
                         "baselines and for training; a policy brings its own (4 or 8 outputs)")
     parser.add_argument("--stop-tolerance", metavar="ALONG_CM,YAW_DEG,ACROSS_LOW_CM,ACROSS_HIGH_CM",
@@ -622,7 +702,7 @@ def main():
     parser.add_argument("--yaw-deg", type=float, help="act: slab angle, anticlockwise seen from above")
     parser.add_argument("--sweeps-left", type=float, default=1.0, help="act: share of the sweep budget left, 0 to 1")
     args = parser.parse_args()
-    unknown = [kind for kind in args.case.split(",") if kind not in (*KINDS, "any")]
+    unknown = [kind for kind in args.case.split(",") if kind not in (*KINDS, "any", "seam")]
     if unknown or ("any" in args.case and args.case != "any"):
         parser.error(f"--case {args.case}: use any, or kinds out of {', '.join(KINDS)} joined by commas")
     if args.stop_tolerance:                                       # before any worker starts, so that all of them see it
@@ -650,7 +730,7 @@ def main():
         model = load_policy(args.policy) if args.policy else None
         camera = "confidence" if model is not None and policy_inputs(model) == 6 else "fixed"
         hands = args.hands if model is None else (1 if policy_outputs(model) == 4 else 2)
-        env = SlabEnv(args.stance, drags=not args.no_drags, camera=camera, slab=args.slab, hands=hands)
+        env = SlabEnv(args.stance, drags=not args.no_drags, camera=camera, slab=args.slab, hands=hands, filled_tray=args.filled_tray)
         shown = Seen(model)
         rng = np.random.default_rng(args.seed + 1000)
         obs = env.reset(seed=args.seed, case=args.case)
@@ -682,7 +762,7 @@ def main():
 
     for policy in ([] if args.policy_only else ["random", "planner"]) + ([args.policy] if args.policy else []):
         jobs = [(policy, args.seed + i, args.case, args.candidates, args.stance, args.sample, not args.no_drags, args.slab,
-                 args.hands) for i in range(args.episodes)]
+                 args.hands, args.filled_tray) for i in range(args.episodes)]
         with Pool(args.workers) as pool:
             results = pool.map(episode, jobs)
         counts = Counter(result[0] for result in results)

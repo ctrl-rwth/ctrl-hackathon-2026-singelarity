@@ -286,6 +286,9 @@ def policy_inputs(policy):
     return int(policy.inputs) if hasattr(policy, "inputs") else int(policy.observation_space.shape[0])
 
 
+policy_obs_dim = policy_inputs            # the name viz/ and sim/level_b_eval.py use
+
+
 def sweeps_from_switch(action, offset, yaw, arms=True):
     """The two-hand layout of derck/generate-mesh: one hand's four numbers and a fifth that, above
     zero, brings the other hand down too, mirrored across the centre line at (-x, y), making the
@@ -337,9 +340,13 @@ def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=F
     if outputs == 8 or (outputs == 5 and action[4] > 0):
         pair = sweeps_from_action(action, offset, yaw) if outputs == 8 else sweeps_from_switch(action, offset, yaw)
         sweeps = [dict(zip(names, sweep), acts=sweep[4] >= SHORTEST) for sweep in pair]
-        return {"sweeps": sweeps, "press": ready_to_press(offset, yaw), "action": action.tolist()}
-    return {**dict(zip(names, sweep_from_action(action[:4], offset, yaw, stance))), "press": ready_to_press(offset, yaw),
-            "action": action.tolist()}
+        flat = {}
+        if outputs == 5:                      # for callers that plan a mirrored sweep from one hand's numbers
+            flat = {**dict(zip(names, sweep_from_action(action[:4], offset, yaw, stance, both=True))), "bimanual": True}
+            flat["length"] = sweeps[0]["length"]
+        return {**flat, "sweeps": sweeps, "press": ready_to_press(offset, yaw), "action": action.tolist()}
+    return {**dict(zip(names, sweep_from_action(action[:4], offset, yaw, stance))), "bimanual": False,
+            "press": ready_to_press(offset, yaw), "action": action.tolist()}
 
 
 if __name__ == "__main__":
