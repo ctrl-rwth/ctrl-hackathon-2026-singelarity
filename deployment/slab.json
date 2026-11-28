@@ -13,5 +13,5 @@
   "pose_timeout": 60,
   "finish_press": true,
   "finish_press_passes": 1,
-  "press": ["--standoff", "0.20", "--lean-deg", "12", "--face", "back", "--sweep-contact", "-0.02", "--force", "20.0"]
+  "press": ["--standoff", "0.20", "--lean-deg", "12", "--face", "back", "--sweep-contact", "-0.02", "--force", "35.0"]
 }

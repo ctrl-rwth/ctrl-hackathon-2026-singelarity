@@ -300,7 +300,7 @@ def run_curriculum_setting(
     layout,
     sweeps: int,
     press_passes: int = 2,
-    press_force: float = 20.0,
+    press_force: float = 35.0,
     default_friction: float = SLAB_TRAY_FRICTION,
     slab_model: str = "mix",
     router=None,
@@ -1034,7 +1034,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--with-primitives", action="store_true", help="Enable G1 motion primitives in the router")
     parser.add_argument("--face", choices=("back", "palm"), default="back", help="Hand contact face (default: back)")
     parser.add_argument("--sweep-contact", type=float, default=-0.02, help="Sweep contact offset along hand (m)")
-    parser.add_argument("--press-force", type=float, default=20.0, help="Finishing press force limit (N)")
+    parser.add_argument("--press-force", type=float, default=35.0, help="Finishing press force limit (N)")
     parser.add_argument("--tiers", type=str, default="all", help="Comma-separated curriculum groups/tiers (e.g. A,B,C or L1,L2) or 'all'")
     parser.add_argument("--settings", type=str, default=None, help="Comma-separated setting IDs or ranges (e.g. S01,S02,S04,S07,S11)")
     parser.add_argument("--sweeps", type=int, default=12, help="Max alignment sweeps per setting")

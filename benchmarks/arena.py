@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=2026, help="Deterministic seed for suite")
     parser.add_argument("--sweeps", type=int, default=12, help="Max sweeps per episode")
     parser.add_argument("--press-passes", type=int, default=2, help="Finishing press passes when aligned")
-    parser.add_argument("--press-force", type=float, default=20.0, help="Finishing press force limit (N)")
+    parser.add_argument("--press-force", type=float, default=35.0, help="Finishing press force limit (N)")
     parser.add_argument("--face", choices=("palm", "back"), default="back")
     parser.add_argument("--sweep-contact", type=float, default=-0.02)
     parser.add_argument("--max-length", type=float, default=None)
