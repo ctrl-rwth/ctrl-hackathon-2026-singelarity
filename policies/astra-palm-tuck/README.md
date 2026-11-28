@@ -62,3 +62,11 @@ The frozen motion passed the existing palm and hands-off seating criteria on 30 
 On the filmed run both palms loaded together for 7.30 s. Left and right peak palm loads were 43.0 and 42.1 N, thumb peaks were 2.9 and 5.1 N, and the other fingers peaked at 15.6 N per hand. Palms carried 86.5% and 82.7% of their respective hand impulses. These are simulated normal forces. Physical joint torques and allowable thumb loads still need validation.
 
 [Scores by offset](evaluation.json) · [Recorded loads](test-27/result.json) · [Encoder and command trace](test-27/steps.jsonl)
+
+## Friction practice gym
+
+Run `python -m sim.friction_gym --split practice --skill pulse` from the repository root. The output is one JSON record per case. Use `--skill idle` to see what gravity does from the same start, or `--skill sweep` for a continuous press. The exact-fit slab, horizontal tray, OSB backing and hand friction stay fixed. Only the timber contact coefficient and starting offset vary. A failed staging check is reported separately.
+
+For interactive practice, build the model with `tc.build(tc.model_directory(None), encoders=True, material="exact-fit")`, then call `start_case(model, mu, offset)` from `sim.friction_gym`. Use `op.look()` for the camera view, `SensorPolicy.read(op.sim)` from `sim.terra_practice` for encoders, and `op.go(x, z, roll, pitch, left_z=..., slots=...)` for a palm command in pelvis coordinates. The operator converts the pose to bounded arm joint targets. Use only camera and encoder readings to choose actions. Call `grade(op)` after withdrawing. The evaluator holds the last command until the 50-slot budget expires, then checks for one continuous second seated with hands clear.
+
+Freeze a skill before running `--split heldout`. Those four cases use different friction coefficients and offsets from practice. Once you tune to their outcomes, use fresh cases for the next generalization claim. The 54° tilt measurement anchors sliding onset on the timber rim. Sidewall pressure and drag inside the cavity are still uncalibrated.
