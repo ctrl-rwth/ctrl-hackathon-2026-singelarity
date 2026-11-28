@@ -1,0 +1,102 @@
+"""Primitive registry: what the planner may ask the body to do, with bounds and known effects.
+
+Each primitive has a JSON schema (shown to the model), hard bounds enforced here (not by the
+model), a plain-language description of when it helps, and an executor per backend. Primitives
+extracted from the human recordings get added here with the same shape.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+
+
+@dataclass
+class Primitive:
+    name: str
+    description: str
+    params: dict  # JSON schema "properties"
+    required: list[str]
+    check: Callable[[dict], str | None] = lambda a: None  # returns an error message or None
+    stats: dict = field(default_factory=dict)  # sim-measured success info, filled by the benchmark
+
+    def schema(self) -> dict:
+        return {"type": "object", "properties": self.params, "required": self.required, "additionalProperties": False}
+
+    def validate(self, args: dict) -> str | None:
+        for k, spec in self.params.items():
+            if k not in args:
+                if k in self.required:
+                    return f"missing parameter {k}"
+                continue
+            v = args[k]
+            if spec.get("type") == "number":
+                if not isinstance(v, (int, float)):
+                    return f"{k} must be a number"
+                lo, hi = spec.get("minimum"), spec.get("maximum")
+                if (lo is not None and v < lo) or (hi is not None and v > hi):
+                    return f"{k}={v} outside [{lo}, {hi}]"
+            if spec.get("type") == "boolean" and not isinstance(v, bool):
+                return f"{k} must be true/false"
+        return self.check(args)
+
+
+def _push_check(a: dict) -> str | None:
+    if abs(a["x"]) < 0.10:
+        return "x must satisfy |x| >= 0.10 m: the area right in front of the pelvis is out of reach"
+    return None
+
+
+REGISTRY: dict[str, Primitive] = {
+    "push": Primitive(
+        name="push",
+        description=(
+            "One wrist sweep. The hand comes down at (x, y) at `height` above the rim, then moves `length` m "
+            "along `heading_deg`. Beside the slab (height above the slab top) it shoves the slab's edge; "
+            "low or on top of it, it drags the slab by friction. Stops early on high force. "
+            "Frame (tray block): x along the tray, +x = robot's RIGHT (same sign as the slab's along_cm); y across, "
+            "the target tray's near (robot-side) outer rail is at y=-0.64 and y grows away from the robot; "
+            "heading 90 = straight away from the robot, 0 = towards the robot's right, 180 = towards its left. "
+            "x>0 uses the right hand, x<0 the left. Reachable: 0.10 <= |x| <= 0.35, -0.75 <= y <= -0.45."),
+        params={
+            "x": {"type": "number", "minimum": -0.35, "maximum": 0.35, "description": "start along the tray, m; |x| >= 0.10"},
+            "y": {"type": "number", "minimum": -0.75, "maximum": -0.45, "description": "start across, m (near outer rail -0.64)"},
+            "heading_deg": {"type": "number", "minimum": 0, "maximum": 180, "description": "direction of travel"},
+            "length": {"type": "number", "minimum": 0.02, "maximum": 0.20, "description": "travel, m"},
+            "height": {"type": "number", "minimum": -0.02, "maximum": 0.06, "description": "wrist underside above rim top, m"},
+        },
+        required=["x", "y", "heading_deg", "length"],
+        check=_push_check,
+    ),
+    "press": Primitive(
+        name="press",
+        description=(
+            "Finishing press pass along the near edge: both wrists press down at four points (±0.12, ±0.30 m "
+            "along) about 6 cm inside the near rail, each stopping at `force` N or at seated height. Use when the "
+            "slab is roughly aligned (|along|, |across| < ~2 cm, |yaw| < ~3 deg) but its near edge is proud."),
+        params={"force": {"type": "number", "minimum": 5, "maximum": 30, "description": "stop force per press, N"}},
+        required=[],
+    ),
+}
+
+
+class SimPrimitives:
+    """Executes registry primitives on the simulator (sim.tnijdam_primitives.TnijdamPrimitives)."""
+
+    backend = "sim"
+
+    def __init__(self, sim):
+        self.sim = sim
+
+    def run(self, name: str, args: dict) -> dict:
+        if name == "push":
+            r = self.sim.push(args["x"], args["y"], args["heading_deg"], args["length"], args.get("height", 0.03))
+        elif name == "press":
+            r = self.sim.press(args.get("force", 20.0))
+        else:
+            raise KeyError(name)
+        # report only what a robot would also know: its own motion and forces, not the slab's true pose
+        keep = ("side", "covered_cm", "stopped", "peak_push_n", "aborted")
+        out = {k: r[k] for k in keep if k in r}
+        if name == "press" and "points" in r:
+            out["points"] = r["points"]
+        return out

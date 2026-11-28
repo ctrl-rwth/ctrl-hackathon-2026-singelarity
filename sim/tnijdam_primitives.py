@@ -159,8 +159,9 @@ class TnijdamPrimitives:
         vis.offwidth, vis.offheight = max(vis.offwidth, width), max(vis.offheight, height)
         with mujoco.Renderer(self.robot.model, height, width) as r:
             r.update_scene(self.robot.data, cam)
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-            Image.fromarray(r.render()).save(path)
+            if isinstance(path, (str, Path)):
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(r.render()).save(path, format="PNG")  # path or file-like
         return path
 
     def close(self):
