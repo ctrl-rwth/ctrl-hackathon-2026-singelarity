@@ -233,24 +233,26 @@ class AMPWrapper:
             return
         if n >= self.buffer_size:
             obs, act, nxt, n = obs[-self.buffer_size:], act[-self.buffer_size:], nxt[-self.buffer_size:], self.buffer_size
-        idx = (torch.arange(n, device=self.device) + self._buf_ptr) % self.buffer_size
-        self._buf_obs[idx] = obs.detach()
-        self._buf_act[idx] = act.detach()
-        self._buf_nxt[idx] = nxt.detach()
-        self._buf_ptr = (self._buf_ptr + n) % self.buffer_size
-        self._buf_len = min(self.buffer_size, self._buf_len + n)
+        with torch.inference_mode(False):
+            idx = (torch.arange(n, device=self.device) + self._buf_ptr) % self.buffer_size
+            self._buf_obs[idx] = obs.detach().clone()
+            self._buf_act[idx] = act.detach().clone()
+            self._buf_nxt[idx] = nxt.detach().clone()
+            self._buf_ptr = (self._buf_ptr + n) % self.buffer_size
+            self._buf_len = min(self.buffer_size, self._buf_len + n)
 
     def _update_discriminator(self):
-        bs = min(self.batch_size, self._buf_len)
-        e_idx = torch.randint(len(self.demo_obs), (bs,), device=self.device)
-        p_idx = torch.randint(self._buf_len, (bs,), device=self.device)
-        exp = (self.demo_obs[e_idx], self.demo_act[e_idx], self.demo_nxt[e_idx])
-        pol = (self._buf_obs[p_idx], self._buf_act[p_idx], self._buf_nxt[p_idx])
-        loss, metrics = self.disc.loss(exp, pol, gp_weight=self.gp_weight)
-        self.disc_opt.zero_grad()
-        loss.backward()
-        self.disc_opt.step()
-        self._last_metrics = {"disc_loss": float(loss.item()), "d_exp": metrics["d_exp"], "d_pol": metrics["d_pol"]}
+        with torch.inference_mode(False), torch.enable_grad():
+            bs = min(self.batch_size, self._buf_len)
+            e_idx = torch.randint(len(self.demo_obs), (bs,), device=self.device)
+            p_idx = torch.randint(self._buf_len, (bs,), device=self.device)
+            exp = (self.demo_obs[e_idx].clone(), self.demo_act[e_idx].clone(), self.demo_nxt[e_idx].clone())
+            pol = (self._buf_obs[p_idx].clone(), self._buf_act[p_idx].clone(), self._buf_nxt[p_idx].clone())
+            loss, metrics = self.disc.loss(exp, pol, gp_weight=self.gp_weight)
+            self.disc_opt.zero_grad()
+            loss.backward()
+            self.disc_opt.step()
+            self._last_metrics = {"disc_loss": float(loss.item()), "d_exp": metrics["d_exp"], "d_pol": metrics["d_pol"]}
 
     def get_observations(self):
         obs = self.env.get_observations()
