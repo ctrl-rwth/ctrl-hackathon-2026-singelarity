@@ -1,6 +1,9 @@
 """Everything observed and commanded goes through here into rerun."""
+import functools
 import json
 import math
+import queue
+import threading
 import time
 from pathlib import Path
 
@@ -35,6 +38,20 @@ def rpy_to_quat_xyzw(r, p, y):
 BOX_TOP_Z = 0.80                    # rim top above the floor (world z = 0 on the floor)
 
 
+def _deferred(fn):
+    """Run this logging method on the logger thread: the control loop only enqueues (fn, args, wall time).
+    The wall time of the call is kept, so timelines stay right even if the logger lags behind."""
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        if getattr(self, "_q", None) is None:
+            return fn(self, *args, **kwargs)
+        try:
+            self._q.put_nowait((fn, args, kwargs, time.time()))
+        except queue.Full:
+            self.n_dropped += 1                   # viewer / disk too slow: drop instead of stalling the robot
+    return wrapper
+
+
 class RerunLogger:
     def __init__(self, app_id: str = "g1", save: str | None = None, spawn: bool = False, connect: str | None = None):
         rr.init(app_id)
@@ -53,6 +70,43 @@ class RerunLogger:
             rr.set_sinks(*sinks)                              # tee: viewer AND file at the same time
         rr.send_blueprint(default_blueprint())
         self._static()
+        # all per-tick logging runs on this thread (rerun serialisation, JPEG encoding, gRPC back-pressure from a slow
+        # viewer used to stall the 50 Hz loop down to ~7 Hz)
+        self._tl = threading.local()
+        self.n_dropped = 0
+        self._q = queue.Queue(maxsize=600)
+        self._worker = threading.Thread(target=self._run, name="rerun-logger", daemon=True)
+        self._worker.start()
+
+    def _now(self):
+        return getattr(self._tl, "wall", None) or time.time()
+
+    def _run(self):
+        last_drop_report = 0
+        while True:
+            item = self._q.get()
+            if item is None:
+                break
+            fn, args, kwargs, wall = item
+            self._tl.wall = wall
+            try:
+                rr.set_time("wall", timestamp=wall)
+                fn(self, *args, **kwargs)
+            except Exception as e:                # never kill the logger thread
+                print(f"[logger] {fn.__name__}: {type(e).__name__}: {e}")
+            if self.n_dropped - last_drop_report >= 100:
+                last_drop_report = self.n_dropped
+                rr.log("log", rr.TextLog(f"logger dropped {self.n_dropped} items (viewer/disk too slow)", level="WARN"))
+
+    def close(self, timeout: float = 10.0):
+        """Drain the queue (so the file is complete), then stop the logger thread."""
+        if getattr(self, "_q", None) is None:
+            return
+        self._q.put(None)
+        self._worker.join(timeout)
+        self._q = None
+        if self.n_dropped:
+            print(f"[logger] dropped {self.n_dropped} items during the run (viewer/disk too slow)")
 
     def _static(self):
         rr.log("obs", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
@@ -89,9 +143,10 @@ class RerunLogger:
         """One-off run metadata (policy name, backend, send flag...)."""
         rr.log("meta", rr.TextDocument(json.dumps(kv, indent=2, default=str)), static=True)
 
+    @_deferred
     def obs(self, o: Obs):
         rr.set_time("t", duration=o.t)
-        rr.set_time("wall", timestamp=time.time())
+        rr.set_time("wall", timestamp=self._now())
         for group, idxs in GROUPS.items():
             idxs = list(idxs)
             rr.log(f"obs/joints/q/{group}", rr.Scalars(o.q[idxs]))
@@ -106,11 +161,12 @@ class RerunLogger:
             rr.log("obs/hand/left", rr.Scalars(o.hand_q[6:]))
         rr.log("obs/motor_temp_max", rr.Scalars([float(o.motor_temp.max())]))
 
+    @_deferred
     def cam(self, o: Obs, intr=None, jpeg_quality: int = 80):
         if o.rgb is None:
             return
         rr.set_time("t", duration=o.t)
-        rr.set_time("wall", timestamp=time.time())
+        rr.set_time("wall", timestamp=self._now())
         h, w = o.rgb.shape[:2]
         if intr is not None and not getattr(self, "_pinhole_done", False):
             fx, fy, cx, cy = intr
@@ -130,6 +186,7 @@ class RerunLogger:
         rr.log("world/goal", rr.Transform3D(translation=[x, y, 0], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, yaw)[:3, :3]))), static=True)
         rr.log("world/goal/marker", rr.Points3D([[0, 0, 0]], radii=0.08, colors=[[0, 255, 0]], labels=["goal"]), static=True)
 
+    @_deferred
     def pose(self, o: Obs, localizer=None):
         rr.set_time("t", duration=o.t)
         if localizer is not None and localizer.have_fix:
@@ -149,6 +206,7 @@ class RerunLogger:
                 self._trail = self._trail[-2000:]
                 rr.log("world/trail", rr.LineStrips3D([self._trail], colors=[[80, 160, 255]]))
 
+    @_deferred
     def box(self, o: Obs, fit, box_world):
         rr.set_time("t", duration=o.t)
         from .boxfit import BOX_H, BOX_L, BOX_W
@@ -162,6 +220,7 @@ class RerunLogger:
             rr.log("world/box/outline", rr.Boxes3D(centers=[[BOX_L / 2, BOX_W / 2, -BOX_H / 2]], half_sizes=[[BOX_L / 2, BOX_W / 2, BOX_H / 2]], colors=[[255, 180, 60]], labels=["mock-up"]))
             rr.log("world/box/axes", rr.TransformAxes3D(0.2), static=True)
 
+    @_deferred
     def slab(self, o: Obs, est, box_world):
         """Height map as an image, slab rectangle + cavity points in the world (box pose known)."""
         from .slab import CAV_D, CELL, RIM
@@ -189,6 +248,7 @@ class RerunLogger:
             else:
                 rr.log("world/box/slab/outline", rr.Clear(recursive=True))
 
+    @_deferred
     def aruco(self, o: Obs, sightings, fix, accepted=None, localizer=None):
         rr.set_time("t", duration=o.t)
         if sightings:
@@ -208,17 +268,19 @@ class RerunLogger:
             rr.log("world/fix_innovation", rr.Scalars([localizer.last_innovation[0], localizer.last_innovation[1]]))
             rr.log("world/fix_rejected_total", rr.Scalars([float(localizer.n_rejected)]))
 
+    @_deferred
     def lidar(self, o: Obs, max_points: int = 20000):
         if o.lidar is None:
             return
         rr.set_time("t", duration=o.t)
-        rr.set_time("wall", timestamp=time.time())
+        rr.set_time("wall", timestamp=self._now())
         pts = o.lidar if len(o.lidar) <= max_points else o.lidar[:: len(o.lidar) // max_points + 1]
         rr.log("obs/lidar", rr.Points3D(pts[:, :3], radii=0.01, colors=_intensity_colors(pts[:, 3])))
 
+    @_deferred
     def act(self, a: Action, o: Obs, sent: bool, weight_applied: float):
         rr.set_time("t", duration=o.t)
-        rr.set_time("wall", timestamp=time.time())
+        rr.set_time("wall", timestamp=self._now())
         if a.arm_q is not None:
             rr.log("act/arm_q", rr.Scalars(a.arm_q))
             rr.log("act/arm_err", rr.Scalars(a.arm_q - o.arm_q))
@@ -232,5 +294,6 @@ class RerunLogger:
         if a.info:
             rr.log("act/info", rr.TextLog(json.dumps(a.info, default=str)))
 
+    @_deferred
     def text(self, msg: str, level: str = "INFO"):
         rr.log("log", rr.TextLog(msg, level=level))

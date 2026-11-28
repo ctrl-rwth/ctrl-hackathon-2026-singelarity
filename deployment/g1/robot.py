@@ -192,5 +192,6 @@ class G1Robot:
             self.world.stop(); self.world.join(timeout=2.0)
             if self.world.ext is not None:
                 self.world.ext.stop(); self.world.ext.join(timeout=2.0)
+        self.log.close()                            # drain the logger thread so the file is complete
         if self.log.save_path:
             print(f"saved {self.log.save_path}  ->  uv run rerun {self.log.save_path}")
