@@ -57,10 +57,29 @@ import numpy as np
 from g1.joints import ARM_SDK_JOINTS
 from g1.types import Action, Obs
 
+from .router import build_router
+
 REPO = Path(__file__).resolve().parents[2]
-DEFAULTS = {"policy": None, "sample": False, "pose_file": "deployment/logs/slab_pose.json", "max_sweeps": 14,
-            "pose_timeout": 60.0, "model_dir": None, "press": [], "hand_q": None,
-            "finish_press": False, "finish_press_passes": 1}
+DEFAULT_SKILL_FILES = {
+    "align_front": "runs/5090_live/v2_single_ready_iter75.npz",
+    "pull_back": "runs/5090_live/v3_single_tight_pull_iter125.npz",
+    "seam_bridge": "runs/5090_live/v2_s2_seam_iter50.npz",
+}
+DEFAULTS = {
+    "policy": None,
+    "skills": None,
+    "router": "heuristic",
+    "adjacent_tray_filled": False,
+    "sample": False,
+    "pose_file": "deployment/logs/slab_pose.json",
+    "max_sweeps": 14,
+    "pose_timeout": 60.0,
+    "model_dir": None,
+    "press": [],
+    "hand_q": None,
+    "finish_press": False,
+    "finish_press_passes": 1,
+}
 
 
 class StopRequested(Exception):
@@ -121,6 +140,35 @@ class LoopRobot:
 class SlabSweepPolicy:
     name = "slab"
 
+    def _load_skills_and_router(self, slab_policy):
+        """Load configured (or default) skill policies and build the skill router."""
+        loaded_by_path = {}
+
+        def _load_cached(rel_or_abs_path):
+            resolved = (REPO / rel_or_abs_path).resolve()
+            if resolved not in loaded_by_path:
+                loaded_by_path[resolved] = slab_policy.load_policy(str(resolved))
+            return loaded_by_path[resolved]
+
+        self.ppo = _load_cached(self.cfg["policy"]) if self.cfg.get("policy") else None
+        self.skills = {}
+        skills_cfg = self.cfg.get("skills")
+        if isinstance(skills_cfg, dict):
+            for skill_name, skill_path in skills_cfg.items():
+                if skill_path:
+                    self.skills[skill_name] = _load_cached(skill_path)
+        else:
+            for skill_name, rel_path in DEFAULT_SKILL_FILES.items():
+                if (REPO / rel_path).is_file():
+                    self.skills[skill_name] = _load_cached(rel_path)
+
+        if not self.skills and self.ppo is not None:
+            self.skills["align_front"] = self.ppo
+        if self.ppo is None and self.skills:
+            self.ppo = self.skills.get("align_front") or next(iter(self.skills.values()))
+
+        self.router = build_router(self.cfg, list(self.skills.keys()))
+
     def reset(self, obs: Obs):
         sys.path.insert(0, str(REPO))
         import g1_arms as g
@@ -142,7 +190,7 @@ class SlabSweepPolicy:
         self.layout = press.plan(self.wrist, self.checker, self.press_cfg)
         if self.layout is None:
             raise RuntimeError("no clear way to bring the arms over the tray: check standoff and lean in deployment/slab.json")
-        self.ppo = slab_policy.load_policy(str(REPO / self.cfg["policy"])) if self.cfg["policy"] else None
+        self._load_skills_and_router(slab_policy)
         self.hand_q = None if self.cfg["hand_q"] is None else np.asarray(self.cfg["hand_q"], np.float32)
         self.notes, self.finished = [], False
         self.robot = LoopRobot(dt=0.02)
@@ -209,49 +257,117 @@ class SlabSweepPolicy:
             self._note("arms are over the tray")
             last = time.time()
             prev_pose, last_action = None, np.zeros(4, dtype=np.float32)
-            for number in range(1, self.cfg["max_sweeps"] + 1 if self.ppo else 0):
+            consecutive_aborts = 0
+            recent_sweeps = []
+            has_policy = bool(self.ppo or self.skills)
+            for number in range(1, self.cfg["max_sweeps"] + 1 if has_policy else 0):
                 pose = self._pose(player, last)
                 if pose is None:
                     self._note("no new slab pose arrived: going back")
                     break
-                if slab_policy.ready_to_press(pose[:2], pose[2]):
-                    self._note("the slab is lined up: ready for pressing")
-                    if self.cfg.get("finish_press"):
-                        press_layout = {**self.layout, "transit": [self.layout["transit"][-1]]}
-                        for p_idx in range(int(self.cfg.get("finish_press_passes", 1))):
-                            self._note(f"finishing press pass {p_idx + 1}")
-                            press.run_pass(player, self.wrist, cfg, press_layout, pause=lambda _: None,
-                                           limit=cfg.force, hold=cfg.hold)
-                    break
+                if prev_pose is not None and recent_sweeps:
+                    recent_sweeps[-1]["delta_cm"] = round(
+                        float(np.hypot(pose[0] - prev_pose[0], pose[1] - prev_pose[1]) * 100.0), 3
+                    )
+                    recent_sweeps[-1]["delta_yaw_deg"] = round(
+                        float(np.degrees(slab_policy.wrap(pose[2] - prev_pose[2]))), 2
+                    )
+
+                is_ready = slab_policy.ready_to_press(pose[:2], pose[2])
+                if self.router is not None:
+                    state = {
+                        "along_cm": float(pose[0] * 100.0),
+                        "across_cm": float(pose[1] * 100.0),
+                        "yaw_deg": float(np.degrees(slab_policy.wrap(pose[2]))),
+                        "ready_to_press": is_ready,
+                        "sweeps_used": number - 1,
+                        "max_sweeps": int(self.cfg["max_sweeps"]),
+                        "consecutive_aborts": consecutive_aborts,
+                        "adjacent_tray_filled": bool(self.cfg.get("adjacent_tray_filled", False)),
+                        "recent_sweeps": recent_sweeps[-3:],
+                    }
+                    decision = self.router.route_async(
+                        state, lambda dt: player.hold(dt, label="routing skill")
+                    )
+                    self._note(
+                        f"route {number}: skill={decision.skill} source={decision.source} "
+                        f"conf={decision.confidence:.2f} quality={decision.alignment_quality} "
+                        f"sample={decision.use_stochastic_sample} ({decision.reason})"
+                    )
+                    if decision.skill == "abort":
+                        self._note(f"router requested abort: {decision.reason}")
+                        break
+                    if decision.skill == "recover_hover":
+                        self._note("router requested recover_hover")
+                        player.target = player.robot.state()[0].copy()
+                        player.move([self.layout["transit"][-1]], label="recover")
+                        last = time.time()
+                        continue
+                    if decision.skill == "finish_press":
+                        self._note("the slab is lined up: ready for pressing")
+                        if self.cfg.get("finish_press"):
+                            press_layout = {**self.layout, "transit": [self.layout["transit"][-1]]}
+                            for p_idx in range(int(self.cfg.get("finish_press_passes", 1))):
+                                self._note(f"finishing press pass {p_idx + 1}")
+                                press.run_pass(player, self.wrist, cfg, press_layout, pause=lambda _: None,
+                                               limit=cfg.force, hold=cfg.hold)
+                        break
+                    active_skill = decision.skill
+                    active_policy = self.skills.get(active_skill, self.ppo)
+                    use_sample = bool(self.cfg["sample"]) or bool(decision.use_stochastic_sample)
+                else:
+                    if is_ready:
+                        self._note("the slab is lined up: ready for pressing")
+                        if self.cfg.get("finish_press"):
+                            press_layout = {**self.layout, "transit": [self.layout["transit"][-1]]}
+                            for p_idx in range(int(self.cfg.get("finish_press_passes", 1))):
+                                self._note(f"finishing press pass {p_idx + 1}")
+                                press.run_pass(player, self.wrist, cfg, press_layout, pause=lambda _: None,
+                                               limit=cfg.force, hold=cfg.hold)
+                        break
+                    active_skill = "policy"
+                    active_policy = self.ppo
+                    use_sample = bool(self.cfg["sample"])
+
                 if prev_pose is None:
                     history = (np.zeros(4, dtype=np.float32), np.zeros(2, dtype=np.float32), 0.0)
                 else:
                     history = (last_action, np.array(pose[:2]) - np.array(prev_pose[:2]), pose[2] - prev_pose[2])
-                choice = slab_policy.decide(self.ppo, *pose, sweeps_left=1 - (number - 1) / self.cfg["max_sweeps"],
-                                            sample=bool(self.cfg["sample"]), history=history)
+                choice = slab_policy.decide(active_policy, *pose, sweeps_left=1 - (number - 1) / self.cfg["max_sweeps"],
+                                            sample=use_sample, history=history)
                 prev_pose = pose
                 last_action = np.asarray(choice["action"][:4], dtype=np.float32)
                 sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
                 kind = ("two-hand " if choice.get("bimanual") else "") + ("drag on top" if choice["on_top"] else "side push")
-                self._note(f"sweep {number}: {kind} from ({sweep[0]:+.2f}, {sweep[1]:+.2f}) m, {100 * sweep[4]:.0f} cm "
-                           f"towards {np.degrees(sweep[3]):+.0f} deg")
+                self._note(f"sweep {number} [{active_skill}]: {kind} from ({sweep[0]:+.2f}, {sweep[1]:+.2f}) m, "
+                           f"{100 * sweep[4]:.0f} cm towards {np.degrees(sweep[3]):+.0f} deg")
                 try:
                     planner = press.plan_bimanual_sweep if choice.get("bimanual") else press.plan_sweep
                     planned = planner(self.hand, self.checker, cfg, self.layout, sweep, rng)
                 except g.Abort as problem:
+                    consecutive_aborts += 1
+                    recent_sweeps.append({"sweep": number, "skill": active_skill, "covered_cm": 0.0,
+                                          "stopped": str(problem), "aborted": True, "delta_cm": 0.0})
                     self._note(f"sweep {number} cannot be done by the arms ({problem}): going back")
                     break
                 try:
                     result = press.run_sweep(player, self.hand, cfg, planned)
+                    consecutive_aborts = 0
+                    recent_sweeps.append({"sweep": number, "skill": active_skill,
+                                          "covered_cm": float(result["covered_cm"]),
+                                          "stopped": result["stopped"], "aborted": False, "delta_cm": 0.0})
                     self._note(f"sweep {number}: covered {result['covered_cm']:.0f} cm"
                                + (f", stopped: {result['stopped']}" if result["stopped"] else ""))
                 except g.Abort as problem:
+                    consecutive_aborts += 1
+                    recent_sweeps.append({"sweep": number, "skill": active_skill, "covered_cm": 0.0,
+                                          "stopped": str(problem), "aborted": True, "delta_cm": 0.0})
                     self._note(f"sweep {number} guard triggered ({problem}): recovering to hover")
                     player.target = player.robot.state()[0].copy()
                     player.move([self.layout["transit"][-1]], label="recover")
                 last = time.time()
             else:
-                self._note("out of sweeps" if self.ppo else "no policy file set: waiting pose only")
+                self._note("out of sweeps" if has_policy else "no policy file set: waiting pose only")
                 player.hold(2.0)
         except Exception as problem:                               # an Abort, a stop request, or the loop went away
             self._note(f"stopped: {problem} (during: {self.robot.label or 'start'})")
