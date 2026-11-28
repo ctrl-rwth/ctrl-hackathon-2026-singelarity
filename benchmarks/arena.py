@@ -36,7 +36,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from benchmarks.runner import run_curriculum_setting
-from benchmarks.suite import build_primitive_suite, filter_groups
+from benchmarks.suite import build_primitive_suite
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -72,7 +72,13 @@ def main(argv: list[str] | None = None) -> int:
     from viz import mjrr
 
     groups = build_primitive_suite(per_category=args.per_category, seed=args.seed)
-    selected_pairs = filter_groups(groups, tier_ids=args.primitives)
+    want = {p.upper() for p in args.primitives} if args.primitives else None
+    selected_pairs = [
+        (grp, setting)
+        for grp in groups
+        if want is None or grp.group_id.upper() in want or grp.name.upper() in want
+        for setting in grp.settings
+    ]
     total = len(selected_pairs)
     if total == 0:
         raise SystemExit("No benchmark settings matched.")
