@@ -47,22 +47,35 @@ def _slab_xy_to_tray(x, y):
     return along, inward
 
 
-def _set_hand_fingers(player, side, value):
-    """Set Inspire hand finger targets in simulation (no-op on hardware without finger actuators)."""
+def _set_hand_fingers(player, side, value, thumb_pitch=None, thumb_yaw=None, hold_s=0.0, gain=None):
+    """Set all 6 Inspire hand finger targets in simulation and optionally hold so physics actuates them."""
     robot = getattr(player, "robot", None)
     model = getattr(robot, "model", None)
     data = getattr(robot, "data", None)
     if model is None or data is None:
         return
+    finger_val = float(np.clip(value, 0.0, 1.7))
+    t_pitch = float(np.clip(finger_val * 0.40 if thumb_pitch is None else thumb_pitch, -0.1, 0.6))
+    t_yaw = float(np.clip(finger_val * 0.70 if thumb_yaw is None else thumb_yaw, -0.1, 1.3))
+    targets = {
+        "thumb_proximal_yaw": t_yaw,
+        "thumb_proximal_pitch": t_pitch,
+        "index_proximal": finger_val,
+        "middle_proximal": finger_val,
+        "ring_proximal": finger_val,
+        "pinky_proximal": finger_val,
+    }
     sides = ("left", "right") if side == "both" else (side,)
     for s in sides:
         prefix = "L" if s == "left" else "R"
-        for motor in g.FINGER_MOTORS[2:]:
+        for motor in g.FINGER_MOTORS:
             try:
                 act_id = model.actuator(f"{prefix}_{motor}").id
-                data.ctrl[act_id] = float(value)
+                data.ctrl[act_id] = targets[motor]
             except KeyError:
                 pass
+    if hold_s and hold_s > 0.0:
+        player.hold(float(hold_s), label="grip", gain=gain)
 
 
 def _combine_bimanual_paths(q_left_list, q_right_list, ready, checker):
@@ -132,9 +145,9 @@ def _recover_to_ready(player, ready, gain=None):
 # ---------------------------------------------------------------------------
 # Primitive 1: Counter-moving bimanual yaw couple
 # ---------------------------------------------------------------------------
-def couple_turn(player, hand, checker, cfg, layout, direction="cw", length=0.14, rng=None,
-                x_abs=0.22, y_center=-0.46, height=0.090):
-    """Counter-moving bimanual yaw couple on top of the deformable batt.
+def couple_turn(player, hand, checker, cfg, layout, direction="cw", length=0.16, rng=None,
+                x_abs=0.22, y_center=-0.46, height=0.062):
+    """Counter-moving bimanual yaw couple on top of the deformable batt with active finger grip.
 
     For `direction="cw"`, the left hand sweeps forward (+y) while the right hand sweeps
     backward (-y), rotating a +yaw diagonal batt clockwise in place. For `"ccw"`, the
@@ -174,7 +187,7 @@ def couple_turn(player, hand, checker, cfg, layout, direction="cw", length=0.14,
     soft[g.SIDES["left"]] = cfg.press_gain
     soft[g.SIDES["right"]] = cfg.press_gain
 
-    touch_limit = max(cfg.force, 30.0)
+    touch_limit = max(cfg.force, 38.0)
     touches = [press.Touch(hand, cfg, s, touch_limit) for s in ("left", "right")]
 
     def touch_guard(q, q_des, kp):
@@ -182,9 +195,6 @@ def couple_turn(player, hand, checker, cfg, layout, direction="cw", length=0.14,
         return max(r[0] for r in res), any(r[1] for r in res)
 
     waiting = player.target.copy()
-    down_outcome = player.move(enter, label=f"couple_{direction}_down", speed=cfg.press_speed, gain=soft,
-                               guard=touch_guard, settle=0.25)
-
     result = {
         "primitive": "couple_turn",
         "direction": direction,
@@ -193,43 +203,57 @@ def couple_turn(player, hand, checker, cfg, layout, direction="cw", length=0.14,
         "stopped": None,
         "peak_push_n": 0.0,
     }
-    if down_outcome == "guard":
-        # Light firm contact on top of the batt; continue with the horizontal couple from current height if close.
-        result["contact_on_descent"] = True
 
-    if along_path:
-        zero_l, zero_r, peak = [], [], [0.0]
-        per_hand_limit = max(cfg.push_force, 28.0)
+    # Open fingers wide before descending into firm batt contact
+    _set_hand_fingers(player, "both", 0.05, thumb_pitch=0.0, thumb_yaw=0.10, hold_s=0.10, gain=soft)
+    try:
+        down_outcome = player.move(enter, label=f"couple_{direction}_down", speed=cfg.press_speed, gain=soft,
+                                   guard=touch_guard, settle=0.20)
+        if down_outcome == "guard":
+            # Firm contact on top of the batt; close fingers and execute couple from here.
+            result["contact_on_descent"] = True
 
-        def couple_push_guard(q, q_des, kp):
-            fl = -hand.push_force("left", q, (kp * (q_des - q))[g.SIDES["left"]], left["direction"])
-            fr = -hand.push_force("right", q, (kp * (q_des - q))[g.SIDES["right"]], right["direction"])
-            if len(zero_l) < 10:
-                zero_l.append(fl)
-                zero_r.append(fr)
-                return 0.0, False
-            net_l = fl - float(np.median(zero_l))
-            net_r = fr - float(np.median(zero_r))
-            net = max(net_l, net_r)
-            peak[0] = max(peak[0], net)
-            return net, net > per_hand_limit
+        # Actively close all 6 Inspire motors to dig/grip into the soft batt
+        _set_hand_fingers(player, "both", 1.20, thumb_pitch=0.45, hold_s=0.25, gain=soft)
 
-        start_l = hand.contact("left", player.robot.state()[0])[0]
-        start_r = hand.contact("right", player.robot.state()[0])[0]
-        outcome = player.move(along_path, label=f"couple_{direction}_turn", speed=cfg.press_speed, gain=soft,
-                              guard=couple_push_guard, settle=0.25)
-        if outcome == "guard":
-            result["stopped"] = "push force limit"
-        q_now = player.robot.state()[0]
-        dist_l = float(np.linalg.norm((hand.contact("left", q_now)[0] - start_l)[:2]))
-        dist_r = float(np.linalg.norm((hand.contact("right", q_now)[0] - start_r)[:2]))
-        result["covered_cm"] = round(100.0 * 0.5 * (dist_l + dist_r), 1)
-        result["peak_push_n"] = round(peak[0], 1)
+        if along_path:
+            zero_l, zero_r, peak = [], [], [0.0]
+            per_hand_limit = max(cfg.push_force, 36.0)
 
-    if result["stopped"] or down_outcome == "guard":
-        _recover_to_ready(player, waiting, gain=soft)
-    else:
-        player.move(leave, label=f"couple_{direction}_back", gain=soft)
+            def couple_push_guard(q, q_des, kp):
+                fl = -hand.push_force("left", q, (kp * (q_des - q))[g.SIDES["left"]], left["direction"])
+                fr = -hand.push_force("right", q, (kp * (q_des - q))[g.SIDES["right"]], right["direction"])
+                if len(zero_l) < 10:
+                    zero_l.append(fl)
+                    zero_r.append(fr)
+                    return 0.0, False
+                net_l = fl - float(np.median(zero_l))
+                net_r = fr - float(np.median(zero_r))
+                net = max(net_l, net_r)
+                peak[0] = max(peak[0], net)
+                return net, net > per_hand_limit
+
+            start_l = hand.contact("left", player.robot.state()[0])[0]
+            start_r = hand.contact("right", player.robot.state()[0])[0]
+            outcome = player.move(along_path, label=f"couple_{direction}_turn", speed=cfg.press_speed, gain=soft,
+                                  guard=couple_push_guard, settle=0.25)
+            if outcome == "guard":
+                result["stopped"] = "push force limit"
+            q_now = player.robot.state()[0]
+            dist_l = float(np.linalg.norm((hand.contact("left", q_now)[0] - start_l)[:2]))
+            dist_r = float(np.linalg.norm((hand.contact("right", q_now)[0] - start_r)[:2]))
+            result["covered_cm"] = round(100.0 * 0.5 * (dist_l + dist_r), 1)
+            result["peak_push_n"] = round(peak[0], 1)
+
+        # Open fingers to cleanly release the batt before lifting
+        _set_hand_fingers(player, "both", 0.10, thumb_pitch=0.05, thumb_yaw=0.15, hold_s=0.15, gain=soft)
+
+        if result["stopped"] or down_outcome == "guard":
+            _recover_to_ready(player, waiting, gain=soft)
+        else:
+            player.move(leave, label=f"couple_{direction}_back", gain=soft)
+    finally:
+        _set_hand_fingers(player, "both", cfg.sim_fingers)
     return result
 
 
@@ -237,10 +261,10 @@ def couple_turn(player, hand, checker, cfg, layout, direction="cw", length=0.14,
 # Primitive 2: Under-edge cup/scoop + lift-and-slide
 # ---------------------------------------------------------------------------
 def scoop_lift_slide(player, hand, checker, cfg, layout, side="right", x=0.18, y=-0.60,
-                     dx=-0.10, dy=0.06, lift=0.025, rng=None):
-    """Approach low beside/under an overhanging batt edge with slightly opened fingers,
-    lift `lift` m to unweight the batt off the mu=1.38 timber rail, slide `(dx, dy)`,
-    and set down gently.
+                     dx=-0.10, dy=0.07, lift=0.025, rng=None):
+    """Approach low onto/beside an overhanging batt edge with wide-open fingers,
+    actively pinch/grip the edge, lift `lift` m to unweight the batt off the mu=1.38 timber rail,
+    slide `(dx, dy)` while gripping, set down gently, and open fingers to release.
     """
     if side not in ("left", "right"):
         raise ValueError(f"side must be 'left' or 'right', got {side!r}")
@@ -252,9 +276,9 @@ def scoop_lift_slide(player, hand, checker, cfg, layout, side="right", x=0.18, y
     band = np.radians(cfg.fingers_up_deg)
     twist = np.radians(cfg.sweep_twist_deg)
 
-    # Try nominal low height (0.01 m above rim), with tiny clearance fallback if checker margin touches the rail.
+    # Low height beside/onto the overhanging edge (1.5-3.0 cm above rim).
     planned = None
-    for h_low in (0.010, 0.015, 0.020, 0.025):
+    for h_low in (0.015, 0.020, 0.025, 0.030):
         h_high = h_low + float(lift)
         start_pt = press.tray_point(cfg, along, inward, h_low)
         cands = press.candidates(hand, checker, cfg, side, start_pt, ready, ready, rng, starts=32, twist=twist)
@@ -334,15 +358,18 @@ def scoop_lift_slide(player, hand, checker, cfg, layout, side="right", x=0.18, y
         "stopped": None,
     }
 
-    _set_hand_fingers(player, side, OPEN_SCOOP_FINGERS)
+    # Open fingers wide before descending onto/beside the overhanging batt edge
+    _set_hand_fingers(player, side, 0.05, thumb_pitch=0.0, thumb_yaw=0.10, hold_s=0.10, gain=soft)
     try:
-        touch = press.Touch(hand, cfg, side, max(cfg.force, 28.0))
+        touch = press.Touch(hand, cfg, side, max(cfg.force, 36.0))
         outcome = player.move(planned["enter"], label="scoop_enter", speed=cfg.press_speed, gain=soft,
-                              guard=touch, settle=0.25)
+                              guard=touch, settle=0.20)
         if outcome == "guard":
-            result["stopped"] = "met resistance on scoop approach"
-            _recover_to_ready(player, waiting, gain=soft)
-            return result
+            # Contacted the overhanging batt edge during descent — grip right here and proceed.
+            result["contact_on_descent"] = True
+
+        # Actively close fingers to pinch/grip the batt edge
+        _set_hand_fingers(player, side, 1.25, thumb_pitch=0.50, hold_s=0.25, gain=soft)
 
         player.move(planned["lift"], label="scoop_lift", speed=cfg.press_speed, gain=soft)
 
@@ -358,7 +385,7 @@ def scoop_lift_slide(player, hand, checker, cfg, layout, side="right", x=0.18, y
                 0.0,
             ])
             zero, peak = [], [0.0]
-            push_limit = max(cfg.push_force, 28.0)
+            push_limit = max(cfg.push_force, 36.0)
 
             def slide_guard(q, q_des, kp):
                 f = -hand.push_force(side, q, (kp * (q_des - q))[g.SIDES[side]], direction_3d)
@@ -379,12 +406,14 @@ def scoop_lift_slide(player, hand, checker, cfg, layout, side="right", x=0.18, y
                 result["stopped"] = "slide force limit"
 
         if not result["stopped"] and planned["set_down"]:
-            down_touch = press.Touch(hand, cfg, side, max(cfg.force, 25.0))
+            down_touch = press.Touch(hand, cfg, side, max(cfg.force, 28.0))
             player.move(planned["set_down"], label="scoop_setdown", speed=cfg.press_speed, gain=soft,
                         guard=down_touch, settle=0.15)
-            player.hold(0.15, label="scoop_release_hold", gain=soft)
 
-        if result["stopped"]:
+        # Open fingers to release the batt before retreating
+        _set_hand_fingers(player, side, 0.10, thumb_pitch=0.05, thumb_yaw=0.15, hold_s=0.15, gain=soft)
+
+        if result["stopped"] or outcome == "guard":
             _recover_to_ready(player, waiting, gain=soft)
         else:
             player.move(planned["leave"], label="scoop_leave", gain=soft)
@@ -474,7 +503,8 @@ def flatten_press(player, wrist, cfg, layout, force=35.0):
 # ---------------------------------------------------------------------------
 # Primitive 5: Two-hand squaring push against the far wall (breaks diagonal wedging)
 # ---------------------------------------------------------------------------
-def square_push(player, hand, checker, cfg, layout, across_m=-0.03, length=0.10, x_abs=0.25, rng=None):
+def square_push(player, hand, checker, cfg, layout, across_m=-0.03, length=0.12, x_abs=0.25,
+                height=0.035, rng=None):
     """Two-hand symmetric push of the batt's near face against the far wall to square and seat it."""
     rng = np.random.default_rng(0) if rng is None else rng
     near_y = sp.TARGET[1] + float(np.clip(across_m, -0.08, 0.02)) - sp.SLAB[1] - 0.04
@@ -486,10 +516,10 @@ def square_push(player, hand, checker, cfg, layout, across_m=-0.03, length=0.10,
     cfg.sweep_twist_deg = 0.0
     try:
         left = press.plan_sweep(
-            hand, checker, cfg, layout, (-abs(x_abs), y0, sp.SIDE_HEIGHT, heading, push_len), rng, twist=0.0, on_top=False
+            hand, checker, cfg, layout, (-abs(x_abs), y0, height, heading, push_len), rng, twist=0.0, on_top=False
         )
         right = press.plan_sweep(
-            hand, checker, cfg, layout, (abs(x_abs), y0, sp.SIDE_HEIGHT, heading, push_len), rng, twist=0.0, on_top=False
+            hand, checker, cfg, layout, (abs(x_abs), y0, height, heading, push_len), rng, twist=0.0, on_top=False
         )
     finally:
         cfg.sweep_twist_deg = saved_twist
@@ -506,21 +536,27 @@ def square_push(player, hand, checker, cfg, layout, across_m=-0.03, length=0.10,
     waiting = player.target.copy()
     result = {"primitive": "square_push", "side": "both", "covered_cm": 0.0, "stopped": None}
 
-    down_out = player.move(enter, label="square_push_down", speed=cfg.press_speed, gain=soft, settle=0.2)
-    if down_out != "guard" and along_path:
-        start_l = hand.contact("left", player.robot.state()[0])[0]
-        start_r = hand.contact("right", player.robot.state()[0])[0]
-        out = player.move(along_path, label="square_push_in", speed=cfg.press_speed, gain=soft, settle=0.25)
-        if out == "guard":
-            result["stopped"] = "push force limit"
-        q_now = player.robot.state()[0]
-        dl = float(np.linalg.norm((hand.contact("left", q_now)[0] - start_l)[:2]))
-        dr = float(np.linalg.norm((hand.contact("right", q_now)[0] - start_r)[:2]))
-        result["covered_cm"] = round(100.0 * 0.5 * (dl + dr), 1)
-    if result["stopped"] or down_out == "guard":
-        _recover_to_ready(player, waiting, gain=soft)
-    else:
-        player.move(leave, label="square_push_back", gain=soft)
+    try:
+        # Curl fingers into a sturdy pushing posture right behind the near vertical face
+        _set_hand_fingers(player, "both", 0.85, thumb_pitch=0.35, hold_s=0.15, gain=soft)
+        down_out = player.move(enter, label="square_push_down", speed=cfg.press_speed, gain=soft, settle=0.2)
+        if down_out != "guard" and along_path:
+            start_l = hand.contact("left", player.robot.state()[0])[0]
+            start_r = hand.contact("right", player.robot.state()[0])[0]
+            out = player.move(along_path, label="square_push_in", speed=cfg.press_speed, gain=soft, settle=0.25)
+            if out == "guard":
+                result["stopped"] = "push force limit"
+            q_now = player.robot.state()[0]
+            dl = float(np.linalg.norm((hand.contact("left", q_now)[0] - start_l)[:2]))
+            dr = float(np.linalg.norm((hand.contact("right", q_now)[0] - start_r)[:2]))
+            result["covered_cm"] = round(100.0 * 0.5 * (dl + dr), 1)
+        _set_hand_fingers(player, "both", 0.15, thumb_pitch=0.05, hold_s=0.10, gain=soft)
+        if result["stopped"] or down_out == "guard":
+            _recover_to_ready(player, waiting, gain=soft)
+        else:
+            player.move(leave, label="square_push_back", gain=soft)
+    finally:
+        _set_hand_fingers(player, "both", cfg.sim_fingers)
     return result
 
 
@@ -528,11 +564,11 @@ def execute_primitive(name, player, hand, checker, cfg, layout, pose, rng=None):
     """Dispatch a router-selected physical motion primitive by name."""
     along, across, yaw = float(pose[0]), float(pose[1]), float(pose[2])
     if name == "couple_turn_cw":
-        return couple_turn(player, hand, checker, cfg, layout, direction="cw", length=0.14, rng=rng)
+        return couple_turn(player, hand, checker, cfg, layout, direction="cw", length=0.16, rng=rng)
     if name == "couple_turn_ccw":
-        return couple_turn(player, hand, checker, cfg, layout, direction="ccw", length=0.14, rng=rng)
+        return couple_turn(player, hand, checker, cfg, layout, direction="ccw", length=0.16, rng=rng)
     if name == "square_push":
-        return square_push(player, hand, checker, cfg, layout, across_m=across, length=0.10, rng=rng)
+        return square_push(player, hand, checker, cfg, layout, across_m=across, length=0.12, rng=rng)
     if name == "scoop_lift_slide":
         # Pick the overhanging side from the slab's current along offset and slide toward cavity centre.
         side = "right" if along >= 0.0 else "left"
@@ -540,9 +576,9 @@ def execute_primitive(name, player, hand, checker, cfg, layout, pose, rng=None):
         dx = float(np.clip(-along, -0.10, 0.10))
         if abs(dx) < 0.04:
             dx = -0.08 if side == "right" else 0.08
-        dy = float(np.clip(-across, -0.06, 0.06))
+        dy = float(np.clip(-across, -0.07, 0.07))
         if abs(dy) < 0.03:
-            dy = 0.05
+            dy = 0.07
         return scoop_lift_slide(player, hand, checker, cfg, layout, side=side,
                                 x=x, y=-0.60, dx=dx, dy=dy, lift=0.025, rng=rng)
     if name == "top_taps":
@@ -735,8 +771,12 @@ def generate_synthetic_demos(out_path, num_episodes=48, seed=42):
 def run_demo(model_dir=".build/palm-upload/inspire-hand-dfq",
              along_cm=4.0, across_cm=-6.0, yaw_deg=14.0,
              friction=SLAB_TRAY_FRICTION, record_out=None, spawn=False):
-    """Run a full-G1 Level B showcase: couple_turn -> scoop_lift_slide -> top_taps -> flatten_press."""
-    cfg = press.parse(["sweep", "--model-dir", str(model_dir), "--overpress", "0.02", "--inward", "0.06"])
+    """Run a full-G1 Level B showcase: couple_turn -> scoop_lift_slide -> square_push -> top_taps -> flatten_press."""
+    cfg = press.parse([
+        "sweep", "--model-dir", str(model_dir),
+        "--face", "palm", "--fingers-up-deg", "-15", "5", "--sim-fingers", "0.35",
+        "--overpress", "0.02", "--inward", "0.06",
+    ])
     directory = g.model_directory(cfg.model_dir)
     wrist = g.Body(directory, cfg.face)
     hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)
@@ -799,25 +839,30 @@ def run_demo(model_dir=".build/palm-upload/inspire-hand-dfq",
     try:
         player.move(layout["transit"], label="transit")
 
-        # 1. Counter-moving bimanual yaw couple
+        # 1. Counter-moving bimanual yaw couple (active palm-down grip)
         turn_dir = "cw" if read_pose()[2] >= 0 else "ccw"
-        res_turn = couple_turn(player, hand, plan_checker, cfg, layout, direction=turn_dir, length=0.14, rng=rng)
+        res_turn = couple_turn(player, hand, plan_checker, cfg, layout, direction=turn_dir, length=0.16, rng=rng)
         print(f"  -> couple_turn({turn_dir}): covered={res_turn['covered_cm']}cm peak={res_turn['peak_push_n']}N stopped={res_turn['stopped']}", flush=True)
         progression.append(log_pose("after_couple_turn"))
 
-        # 2. Under-edge cup/scoop + lift-and-slide
+        # 2. Under-edge cup/scoop + lift-and-slide (active pinch grip)
         res_scoop = scoop_lift_slide(player, hand, plan_checker, cfg, layout,
-                                     side="right", x=0.18, y=-0.60, dx=-0.10, dy=0.06, lift=0.025, rng=rng)
+                                     side="right", x=0.18, y=-0.60, dx=-0.10, dy=0.07, lift=0.025, rng=rng)
         print(f"  -> scoop_lift_slide: h_low={res_scoop['h_low_cm']}cm covered={res_scoop['covered_cm']}cm stopped={res_scoop['stopped']}", flush=True)
         progression.append(log_pose("after_scoop"))
 
-        # 3. Quick vertical palm taps on top
+        # 3. Two-hand squaring push against the far wall
+        res_sq = square_push(player, hand, plan_checker, cfg, layout, across_m=read_pose()[1], length=0.12, rng=rng)
+        print(f"  -> square_push: covered={res_sq['covered_cm']}cm stopped={res_sq['stopped']}", flush=True)
+        progression.append(log_pose("after_square_push"))
+
+        # 4. Quick vertical palm taps on top
         res_taps = top_taps(player, hand, plan_checker, cfg, layout, points=(0.15, -0.15), taps=2, tap_depth=0.04, rng=rng)
         tap_summary = ", ".join(f"{p['along']:+.2f}:{p['taps_done']}x" for p in res_taps["points"])
         print(f"  -> top_taps: {tap_summary}", flush=True)
         progression.append(log_pose("after_top_taps"))
 
-        # 4. Broad-palm/forearm flattening press pass
+        # 5. Broad-palm/forearm flattening press pass
         res_press = flatten_press(player, wrist, cfg, layout, force=35.0)
         print(f"  -> flatten_press: {len(res_press['segments'])} segments pressed (limit=35N)", flush=True)
         progression.append(log_pose("after_flatten"))
