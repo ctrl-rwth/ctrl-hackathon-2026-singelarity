@@ -35,6 +35,7 @@ def main():
     ap.add_argument("--lidar-hz", type=float, default=5.0)
     ap.add_argument("--tags", metavar="LAYOUT.json", help="ArUco layout -> localization in the frame's coordinates")
     ap.add_argument("--goal", nargs=3, type=float, metavar=("X", "Y", "YAW_DEG"), help="goal pose in the tag frame (walk_to)")
+    ap.add_argument("--via", nargs=2, type=float, action="append", default=[], metavar=("X", "Y"), help="pass-through waypoint before the goal (walk_to), repeatable, in order")
     ap.add_argument("--walk", action="store_true", help="REAL ROBOT: allow velocity commands via LocoClient (needs --send)")
     ap.add_argument("--max-vel", nargs=3, type=float, default=(0.3, 0.2, 0.5), metavar=("VX", "VY", "VYAW"))
     ap.add_argument("--box", action="store_true", help="fit the mock-up rectangle in lidar scans (needs --lidar); becomes a localization source")
@@ -68,7 +69,7 @@ def main():
                     assume_world_is_odom=args.assume_world_is_odom, box_fit=args.box,
                     box_world=(args.box_world[0], args.box_world[1], math.radians(args.box_world[2])) if args.box_world else None,
                     save=save, spawn=args.spawn, connect=args.connect)
-    policy = REGISTRY[args.policy](goal=goal) if args.policy == "walk_to" else REGISTRY[args.policy]()
+    policy = REGISTRY[args.policy](goal=goal, waypoints=args.via) if args.policy == "walk_to" else REGISTRY[args.policy]()
     obs = robot.wait_ready(args.ready_timeout)
     policy.reset(obs)
     robot.log.meta(backend=backend, iface=args.iface, send=robot.send, hz=args.hz, policy=policy.name,

@@ -11,13 +11,17 @@
     "3": [0.025, 0.5925, 0.0, 0],
     "4": [0.655, 0.5925, 0.0, 0],
     "5": [1.285, 0.5925, 0.0, 0],
-    "_side": "100 mm black square, 120 mm cut-out, upright on the near outer side face (128 mm tall), centred vertically, at 1/4 and 3/4 of the length",
-    "6": [0.3275, 0.0, -0.064, 0, 0.10, 90],
-    "7": [0.9825, 0.0, -0.064, 0, 0.10, 90],
-    "_floor": "160 mm approach tags taped flat on the floor in front of the near side, left and right of the walking lane.",
-    "10": [0.20, -0.70, -0.80, 0, 0.16],
-    "11": [1.10, -0.70, -0.80, 0, 0.16],
-    "12": [0.20, -1.40, -0.80, 0, 0.16],
-    "13": [1.10, -1.40, -0.80, 0, 0.16]
-  }
+    "_side": "100 mm black square, 120 mm cut-out, upright on the short RIGHT end face (x = 1.31, 128 mm tall), facing away from the box (+x), centred vertically, at 1/4 and 3/4 of the 617.5 mm width. Printed +x arrow points along +y (robot's right when it faces the end).",
+    "6": [1.31, 0.154, -0.064, 90, 0.1, 90],
+    "7": [1.31, 0.463, -0.064, 90, 0.1, 90],
+    "_near": "100 mm upright on the near long side face (y = 0), facing the robot at its working spot, at 1/4 and 3/4 of the length. Printed +x arrow along +x.",
+    "8": [0.3275, 0.0, -0.064, 0, 0.1, 90],
+    "9": [0.9825, 0.0, -0.064, 0, 0.1, 90],
+    "_floor": "160 mm tags flat on the floor beside the route, never on it. 10/11 seen while walking along the near side, 12/13 while walking away from the start around the corner.",
+    "10": [0.2, -1.0, -0.8, 0, 0.16],
+    "11": [0.9, -1.0, -0.8, 0, 0.16],
+    "12": [1.5, -1.4, -0.8, 0, 0.16],
+    "13": [2.4, -1.4, -0.8, 0, 0.16]
+  },
+  "_route": "Start: robot ~0.6 m from the right end, facing it (x 1.95, y 0.31, yaw 180). Goal: middle of the near long side, facing the box. run_policy.py --policy walk_to --tags config/tags_box.json --via 1.95 -0.55 --via 0.9 -0.55 --goal 0.655 -0.35 90"
 }

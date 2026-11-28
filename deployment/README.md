@@ -137,6 +137,8 @@ PC2 facts: Jetson Orin NX, JetPack 5.1.1, Python 3.8 system, conda envs `tv` (py
 ```bash
 uv run run_policy.py --policy noop --iface <nic> --camera remote --tags config/tags_box.json --spawn      # localize only, watch world view
 uv run run_policy.py --policy walk_to --iface <nic> --camera remote --tags config/tags_box.json --goal X Y YAW_DEG --walk --send
+# start ~0.6 m in front of the box's right end, facing it; walk around the near-right corner to the middle of the near long side:
+uv run run_policy.py --policy walk_to --iface <nic> --camera remote --tags config/tags_box.json --via 1.95 -0.55 --via 0.9 -0.55 --goal 0.655 -0.35 90 --walk --send
 uv run scripts/replay_localize.py logs/run.rrd --tags config/tags_box.json      # offline: tags + fixes over a recording's frames
 ```
 
@@ -145,7 +147,7 @@ uv run scripts/replay_localize.py logs/run.rrd --tags config/tags_box.json      
 - `g1/boxfit.py`: mock-up rectangle (1.31 x 0.6175 x 0.128 m) in a lidar scan: every dense horizontal surface, 2D clusters, min-area rectangle, size match. 6 ms/scan, 1 mm / 0.3 deg on a synthetic scene. `--box` in run_policy: fit each lidar scan; with `--box-world X Y YAW_DEG` (or after the first sighting with a tag fix) a box sighting becomes a localization measurement, so tags are only needed to seed the frame. Not yet matched against a real recording: the mock-up is not identifiable in footage 02-04.
 - Fix is paired with the odom pose from `cam_latency` (0.12 s) before arrival, see `DdsBackend.odom_at`.
 - Velocity: `Action.vel = (vx, vy, vyaw)` body frame, clamped by `--max-vel` (0.3, 0.2, 0.5). Sent by a background thread via `LocoClient.Move` at 10 Hz with duration 1 s (built-in deadman), never blocks the loop. `StopMove` on close. Needs `--walk --send`.
-- `policies/walk_to.py`: turn to face goal if far, walk with heading correction, final xy + yaw alignment, tolerance 10 cm / 8 deg.
+- `policies/walk_to.py`: optional pass-through waypoints (`--via X Y`, repeatable, reached within 15 cm), then turn to face goal if far, walk with heading correction, final xy + yaw alignment, tolerance 10 cm / 8 deg.
 - `--assume-world-is-odom`: debug, treats odom as the fix so walk_to runs without camera/tags (sim or fake robot).
 - Loopback test of the whole chain incl. RPC: `uv run scripts/fake_robot.py lo`, then `run_policy.py --policy walk_to --iface lo --send --walk --assume-world-is-odom --goal 1 0.5 90`.
 
