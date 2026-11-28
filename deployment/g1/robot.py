@@ -12,17 +12,21 @@ from .types import Action, Obs
 class G1Robot:
     def __init__(self, backend: str = "sim", iface: str | None = None, send: bool = False,
                  hz: float = 50.0, weight_ramp_s: float = 2.0, camera: str = "none", cam_hz: float = 15.0,
+                 lidar: bool = False, lidar_hz: float = 5.0,
                  save: str | None = None, spawn: bool = False, connect: str | None = None, app_id: str = "g1"):
         self.hz = hz
         self.dt = 1.0 / hz
         self.weight_ramp_s = weight_ramp_s
         self.send = send if backend == "dds" else True
         self.log = RerunLogger(app_id=app_id, save=save, spawn=spawn, connect=connect)
-        self.backend: Backend = SimBackend(hz=hz) if backend == "sim" else DdsBackend(iface, send)
+        self.backend: Backend = SimBackend(hz=hz) if backend == "sim" else DdsBackend(iface, send, lidar=lidar)
+        self.lidar = lidar and backend == "dds"
+        self.lidar_period = 1.0 / lidar_hz
+        self._t_last_lidar = -1e9
         self.camera = make_camera(camera)
         self.cam_period = 1.0 / cam_hz
         self._t_last_cam = -1e9
-        self.log.meta(backend=backend, iface=iface, send=self.send, hz=hz, camera=camera, started=time.strftime("%Y-%m-%d %H:%M:%S"))
+        self.log.meta(backend=backend, iface=iface, send=self.send, hz=hz, camera=camera, lidar=lidar, started=time.strftime("%Y-%m-%d %H:%M:%S"))
         self._t_first_act = None
         self._last_obs: Obs | None = None
         self.step = 0
@@ -50,6 +54,12 @@ class G1Robot:
                 o.rgb, o.depth = rgb, depth
                 self.log.cam(o, intr)
                 self._t_last_cam = o.t
+        if self.lidar and o.t - self._t_last_lidar >= self.lidar_period:
+            scan = self.backend.take_lidar()
+            if scan is not None:
+                o.lidar = scan
+                self.log.lidar(o)
+                self._t_last_lidar = o.t
         return o
 
     def act(self, a: Action | None) -> float:

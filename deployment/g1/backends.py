@@ -64,7 +64,7 @@ class DdsBackend(Backend):
     arm + waist targets. Never touches rt/lowcmd.
     """
 
-    def __init__(self, iface: str | None, send: bool):
+    def __init__(self, iface: str | None, send: bool, lidar: bool = False):
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher, ChannelSubscriber
         from unitree_sdk2py.idl.default import unitree_go_msg_dds__MotorCmd_, unitree_hg_msg_dds__LowCmd_
         from unitree_sdk2py.idl.unitree_go.msg.dds_ import MotorCmds_, MotorStates_
@@ -84,6 +84,14 @@ class DdsBackend(Backend):
         self.low_sub.Init(self._on_low, 10)
         self.hand_sub = ChannelSubscriber("rt/inspire/state", MotorStates_)
         self.hand_sub.Init(self._on_hand, 10)
+
+        self.lidar_seq = 0
+        self._lidar_taken = 0
+        self._lidar = None
+        if lidar:
+            from unitree_sdk2py.idl.sensor_msgs.msg.dds_ import PointCloud2_
+            self.lidar_sub = ChannelSubscriber("rt/utlidar/cloud_livox_mid360", PointCloud2_)
+            self.lidar_sub.Init(self._on_lidar, 2)
 
         self.arm_pub = ChannelPublisher("rt/arm_sdk", LowCmd_)
         self.arm_pub.Init()
@@ -122,6 +130,26 @@ class DdsBackend(Backend):
         with self.lock:
             self.obs.hand_q[:] = qs[:12]
             self.n_hand += 1
+
+    def _on_lidar(self, msg):
+        # Livox Mid-360 via unitree: point_step 22 = x,y,z,intensity float32 + ring u16 + time float32
+        raw = np.frombuffer(bytes(msg.data), dtype=np.uint8)
+        n = msg.width * msg.height
+        if msg.point_step != 22 or raw.size < n * 22:
+            return
+        pts = raw[: n * 22].reshape(n, 22)
+        xyzi = pts[:, :16].copy().view(np.float32).reshape(n, 4)
+        with self.lock:
+            self._lidar = xyzi
+            self.lidar_seq += 1
+
+    def take_lidar(self):
+        """Latest scan if new since last call, else None."""
+        with self.lock:
+            if self.lidar_seq == self._lidar_taken:
+                return None
+            self._lidar_taken = self.lidar_seq
+            return self._lidar
 
     def read(self) -> Obs | None:
         with self.lock:

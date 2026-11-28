@@ -11,6 +11,13 @@ from .joints import ARM_SDK_NAMES, GROUPS, HAND_NAMES, JOINT_NAMES
 from .types import Action, Obs
 
 
+def _intensity_colors(i: np.ndarray) -> np.ndarray:
+    v = np.clip(i / max(float(np.percentile(i, 95)), 1e-3), 0, 1)
+    c = np.empty((len(v), 3), dtype=np.uint8)
+    c[:, 0] = (255 * v).astype(np.uint8); c[:, 1] = (255 * (1 - abs(v - 0.5) * 2)).astype(np.uint8); c[:, 2] = (255 * (1 - v)).astype(np.uint8)
+    return c
+
+
 class RerunLogger:
     def __init__(self, app_id: str = "g1", save: str | None = None, spawn: bool = False, connect: str | None = None):
         rr.init(app_id)
@@ -80,6 +87,14 @@ class RerunLogger:
         rr.log("obs/cam/rgb", rr.Image(o.rgb).compress(jpeg_quality=jpeg_quality))
         if o.depth is not None:
             rr.log("obs/cam/depth", rr.DepthImage(o.depth, meter=1000.0, depth_range=(0.2, 3.0)))
+
+    def lidar(self, o: Obs, max_points: int = 20000):
+        if o.lidar is None:
+            return
+        rr.set_time("t", duration=o.t)
+        rr.set_time("wall", timestamp=time.time())
+        pts = o.lidar if len(o.lidar) <= max_points else o.lidar[:: len(o.lidar) // max_points + 1]
+        rr.log("obs/lidar", rr.Points3D(pts[:, :3], radii=0.01, colors=_intensity_colors(pts[:, 3])))
 
     def act(self, a: Action, o: Obs, sent: bool, weight_applied: float):
         rr.set_time("t", duration=o.t)

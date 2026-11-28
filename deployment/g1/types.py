@@ -21,6 +21,7 @@ class Obs:
     tick: int = 0
     rgb: np.ndarray | None = None      # (H,W,3) uint8, if a camera is attached
     depth: np.ndarray | None = None    # (H,W) uint16 mm, RealSense only
+    lidar: np.ndarray | None = None    # (N,4) float32 x,y,z,intensity in livox_frame (head), if --lidar
 
     @property
     def arm_q(self) -> np.ndarray:
