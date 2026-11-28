@@ -309,6 +309,7 @@ def run_curriculum_setting(
     max_length: float | None = 0.18,
     record_out: Path | None = None,
     policy_label: str = "",
+    level0_mode: str = "none",
 ) -> dict:
     import g1_arms as g
     import press
@@ -522,10 +523,16 @@ def run_curriculum_setting(
             active_pol = skills.get(dec.skill, policy)
             use_sample = dec.use_stochastic_sample
             skill_label = f"[{dec.skill}] "
-        elif is_ready:
+        elif is_ready and level0_mode == "none":
             print(f"sweep {k}: slab aligned -> ready_to_press!", flush=True)
             aligned = True
             break
+        elif level0_mode != "none":
+            c_max, c_min = edge_metrics()
+            if -5.0 <= c_max <= SEATED_MAX_EDGE_CM and c_min > -10.0:
+                print(f"sweep {k}: Level-0 RL seated slab flush (max_edge={c_max:+.1f}cm)!", flush=True)
+                aligned = True
+                break
 
         hist = (
             (np.zeros(4), np.zeros(2), 0.0)
@@ -542,12 +549,23 @@ def run_curriculum_setting(
             history=hist,
             max_length=max_length,
             corner_heights=corners_m,
+            level0_mode=(level0_mode if level0_mode != "none" else None),
         )
         if "x" in choice:
-            sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
+            if "z_end" in choice:
+                sweep = (
+                    choice["x"],
+                    choice["y"],
+                    choice["height_above_rim"],
+                    choice["heading"],
+                    choice["length"],
+                    float(np.clip(choice["z_end"], -0.02, 0.14)),
+                )
+            else:
+                sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
             use_bimanual = bool(choice.get("bimanual", False))
             on_top = bool(choice.get("on_top", False))
-            sweep_grip = None
+            sweep_grip = choice.get("grip", None)
         else:
             best = max(
                 choice["sweeps"],
@@ -1053,6 +1071,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--friction", type=float, default=SLAB_TRAY_FRICTION, help="Default tray timber friction mu")
     parser.add_argument("--sim-fingers", type=float, default=None, help="Simulated finger curl (default: 1.4 for back, 0.35 for palm)")
     parser.add_argument("--slab-model", type=str, default="mix", help="Deformable slab model ('biaxial-firm' default, or 'mix')")
+    parser.add_argument("--level0-mode", choices=("none", "press", "wipe"), default="none",
+                        help="Run pure Level-0 RL policy directly until seated ('press' or 'wipe')")
     args = parser.parse_args(argv)
 
     if args.rig_card:
@@ -1183,6 +1203,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_length=args.max_length,
                 record_out=rec_path,
                 policy_label=label if multi_policy else "",
+                level0_mode=args.level0_mode,
             )
             results.append(res)
 
