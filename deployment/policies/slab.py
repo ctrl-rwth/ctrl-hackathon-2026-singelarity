@@ -33,6 +33,9 @@ Settings come from deployment/slab.json if it exists (all optional):
                                                true: draw each sweep from the policy's distribution
      "drags": true,                            false: push-only. A hand that would press on top of the slab and drag
                                                it stays up instead (one hand: another sweep is drawn)
+     "stop": "ready",                          when to stop sweeping: "ready" = the pose is lined up for pressing;
+                                               "seated" = the pose file says "seated": true (vision sees the slab
+                                               flush with the rim), for policies that seat the slab themselves
      "confidence": 0.5,                        pose quality to assume when the pose file gives none
      "pose_file": "deployment/logs/slab_pose.json",
      "max_sweeps": 10, "pose_timeout": 60,     10 sweeps is what the policy was trained with
@@ -68,7 +71,7 @@ from g1.joints import ARM_SDK_JOINTS
 from g1.types import Action, Obs
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULTS = {"policy": None, "sample": False, "drags": True, "confidence": 0.5, "pose_file": "deployment/logs/slab_pose.json", "max_sweeps": 10,
+DEFAULTS = {"policy": None, "sample": False, "drags": True, "stop": "ready", "confidence": 0.5, "pose_file": "deployment/logs/slab_pose.json", "max_sweeps": 10,
             "pose_timeout": 60.0, "model_dir": None, "press": [], "hand_q": None}
 
 
@@ -202,7 +205,7 @@ class SlabSweepPolicy:
                 pose = json.loads(self.pose_file.read_text())
                 if pose["t"] > after:
                     return (pose["along_cm"] / 100, pose["across_cm"] / 100, np.radians(pose["yaw_deg"]),
-                            float(pose.get("confidence", self.cfg["confidence"])))
+                            float(pose.get("confidence", self.cfg["confidence"])), bool(pose.get("seated", False)))
             except (OSError, ValueError, KeyError):
                 pass                                              # no file yet, or caught half-written
             player.hold(0.2, label="waiting for a slab pose")
@@ -285,7 +288,11 @@ class SlabSweepPolicy:
                 if pose is None:
                     self._note("no new slab pose arrived: going back")
                     break
-                if slab_policy.ready_to_press(pose[:2], pose[2]):
+                if self.cfg["stop"] == "seated":
+                    if pose[4]:
+                        self._note("vision reports the slab seated")
+                        break
+                elif slab_policy.ready_to_press(pose[:2], pose[2]):
                     self._note("the slab is lined up: ready for pressing")
                     break
                 choice, planned = self._plan(pose, number, rng)

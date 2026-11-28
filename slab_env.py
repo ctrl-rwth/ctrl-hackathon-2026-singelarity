@@ -220,14 +220,17 @@ class SlabEnv:
     """reset() puts the slab somewhere wrong; step(action) sweeps the hand(s) once."""
 
     def __init__(self, stance="front", rim_height=0.798, horizon=10, noise=True, drags=True, camera="fixed", slab="bends",
-                 hands=1, filled_tray=False, with_history=False, bimanual=False, slab_model=None):
+                 hands=1, filled_tray=False, with_history=False, bimanual=False, slab_model=None, ends=None):
         """drags=False: a sweep that starts on top of the slab does nothing (push-only).
         camera: "fixed" (NOISE on every pose) or "confidence" (CAMERA, and a sixth observation).
         slab: the slab model (see build_model); slab_model is another name for it.
         hands: 1 (an action is 4 numbers, one hand sweeps) or 2 (both hands at once, front stance
         only: 8 numbers, or 5 with a switch for the mirrored other hand); bimanual=True means 2.
         filled_tray: the second tray holds a seated slab (start kind "seam").
-        with_history: the observation has 12 numbers, see slab_policy.observation()."""
+        with_history: the observation has 12 numbers, see slab_policy.observation().
+        ends: the outcomes that end an episode. By default every outcome but "on top" does. With
+        ("seated", "off") the episode goes on after the far edge has dropped in, so that a push can
+        square the slab and seat it; an outcome's reward is paid once, when the slab gets there."""
         hands, slab = (2 if bimanual else hands), (slab_model or slab)
         if hands == 2 and stance != "front":
             raise ValueError("two hands are only defined for the front stance")
@@ -236,6 +239,7 @@ class SlabEnv:
         self.rim, self.stance, self.horizon, self.noise = rim_height, stance, horizon, noise
         self.drags, self.camera, self.quality, self.bias, self.kind = drags, camera, 0.0, (np.zeros(2), 0.0), None
         self.filled_tray, self.with_history, self.bimanual = filled_tray, with_history, hands == 2
+        self.ending, self.was = (None if ends is None else tuple(ends)), "on top"
         self._last_action, self._prev_obs, self._delta_obs = np.zeros(4, np.float32), None, (np.zeros(2, np.float32), 0.0)
         model = self.model
         self.slab = model.body("slab").id
@@ -352,12 +356,12 @@ class SlabEnv:
     def snapshot(self):
         state = np.empty(mujoco.mj_stateSize(self.model, mujoco.mjtState.mjSTATE_INTEGRATION))
         mujoco.mj_getState(self.model, self.data, state, mujoco.mjtState.mjSTATE_INTEGRATION)
-        return state, self.steps
+        return state, self.steps, self.was, self._last_action.copy(), self._prev_obs, self._delta_obs
 
     def restore(self, saved):
         mujoco.mj_setState(self.model, self.data, saved[0], mujoco.mjtState.mjSTATE_INTEGRATION)
         mujoco.mj_forward(self.model, self.data)
-        self.steps = saved[1]
+        self.steps, self.was, self._last_action, self._prev_obs, self._delta_obs = saved[1], saved[2], saved[3].copy(), saved[4], saved[5]
 
     def reachable(self, x, y):
         return reachable(self.stance, x, y)
@@ -426,7 +430,7 @@ class SlabEnv:
             mujoco.mj_step(self.model, self.data, nstep=500)
             if self.outcome() == "on top":
                 break
-        self.steps, self.kind = 0, str(kind)
+        self.steps, self.kind, self.was = 0, str(kind), "on top"
         if self.camera == "confidence":                           # this episode's camera
             self.quality = float(self.rng.uniform())
             self.bias = (self.rng.normal(0, CAMERA["bias"][0], 2), float(self.rng.normal(0, CAMERA["bias"][1])))
@@ -497,6 +501,10 @@ class SlabEnv:
         mujoco.mj_step(self.model, self.data, nstep=250)
         return [plan[4] if plan else None for plan in plans]
 
+    def over(self, outcome):
+        """Whether this outcome ends the episode (see `ends`)."""
+        return outcome != "on top" if self.ending is None else outcome in self.ending
+
     def roles(self, sweeps):
         """What each hand does with its sweep (x, y, height, heading, length, on_top): "move" for a
         push beside the slab or, if drags are allowed, a drag on top; "hold" for a hand that comes
@@ -521,13 +529,14 @@ class SlabEnv:
         valid = (self.drags or not on_top) and self.sweep(x, y, height, heading, length)
         self.steps += 1
         outcome = self.outcome()
-        reward = before - self.error() - 0.02 - (0.0 if valid else 0.1) + REWARD.get(outcome, 0.0)
+        reward = before - self.error() - 0.02 - (0.0 if valid else 0.1) + (REWARD.get(outcome, 0.0) if outcome != self.was else 0.0)
+        self.was = outcome
         offset, yaw = self.pose()
         info = {"valid": valid, "outcome": outcome, "success": outcome in SUCCESS, "on_top": on_top,
                 "bimanual": False,
                 "sweep": [round(v, 3) for v in (x, y, height, heading, length)],
                 "offset_cm": (100 * offset).round(1).tolist(), "yaw_deg": round(float(np.degrees(yaw)), 1)}
-        return self.observe(), float(reward), outcome != "on top", self.steps >= self.horizon, info
+        return self.observe(), float(reward), self.over(outcome), self.steps >= self.horizon, info
 
     def _step_both(self, action):
         """Two hands: 8 numbers (each hand its own four) or 5 (one hand's four and the mirror switch)."""
@@ -540,7 +549,8 @@ class SlabEnv:
         valid = "move" in done
         self.steps += 1
         outcome = self.outcome()
-        reward = before - self.error() - 0.02 - (0.0 if valid else 0.1) + REWARD.get(outcome, 0.0)
+        reward = before - self.error() - 0.02 - (0.0 if valid else 0.1) + (REWARD.get(outcome, 0.0) if outcome != self.was else 0.0)
+        self.was = outcome
         offset, yaw = self.pose()
         moved = [sweep for sweep, role in zip(sweeps, done) if role == "move"] or sweeps
         info = {"valid": valid, "outcome": outcome, "success": outcome in SUCCESS, "on_top": bool(moved[0][5]),
@@ -548,7 +558,7 @@ class SlabEnv:
                 "sweep": [round(v, 3) for v in moved[0][:5]],          # one moving hand's sweep, for tools that draw one
                 "sweeps": [[round(v, 3) for v in sweep[:5]] for sweep in sweeps], "roles": done,
                 "offset_cm": (100 * offset).round(1).tolist(), "yaw_deg": round(float(np.degrees(yaw)), 1)}
-        return self.observe(), float(reward), outcome != "on top", self.steps >= self.horizon, info
+        return self.observe(), float(reward), self.over(outcome), self.steps >= self.horizon, info
 
 
 def look_ahead(env, rng, candidates=16):
@@ -603,11 +613,11 @@ def episode(arguments):
     first time the pose it SEES satisfies ready_to_press: ("in line" or "out of line" by the true
     pose, sweeps made by then), or None if it never stopped. The episode itself runs on regardless.
     """
-    policy, seed, case, candidates, stance, sample, drags, slab, hands, filled = arguments
+    policy, seed, case, candidates, stance, sample, drags, slab, hands, filled, ends = arguments
     model = load_policy(policy) if policy not in ("random", "planner") else None
     camera = "confidence" if model is not None and policy_inputs(model) == 6 else "fixed"
     hands = hands if model is None else (1 if policy_outputs(model) == 4 else 2)
-    env = SlabEnv(stance, drags=drags, camera=camera, slab=slab, hands=hands, filled_tray=filled)
+    env = SlabEnv(stance, drags=drags, camera=camera, slab=slab, hands=hands, filled_tray=filled, ends=ends)
     rng = np.random.default_rng(seed + 1000)
     obs = env.reset(seed=seed, case=case)
     info, used, seen, shown = {"outcome": "on top"}, 0, {"in line": False, "stop": None}, Seen(model)
@@ -714,6 +724,8 @@ def main():
     parser.add_argument("--slab", choices=("bends", "mix", "legacy", "rigid", "coupled-strips", "biaxial", "biaxial-firm"), default="bends",
                         help="Slab model: bends or mix (slab_model.py), or one of sim/flexible_slab.py's (rigid = legacy)")
     parser.add_argument("--filled-tray", action="store_true", help="The second tray holds a seated slab; use with --case seam")
+    parser.add_argument("--ends", metavar="OUTCOMES", help="Outcomes that end an episode, joined by commas, e.g. seated,off: the "
+                        "episode then goes on after the far edge has dropped in (default: every outcome but 'on top')")
     parser.add_argument("--hands", type=int, choices=(1, 2), default=1, help="Hands per sweep for the random and planner "
                         "baselines and for training; a policy brings its own (4 or 8 outputs)")
     parser.add_argument("--stop-tolerance", metavar="ALONG_CM,YAW_DEG,ACROSS_LOW_CM,ACROSS_HIGH_CM",
@@ -761,7 +773,8 @@ def main():
         model = load_policy(args.policy) if args.policy else None
         camera = "confidence" if model is not None and policy_inputs(model) == 6 else "fixed"
         hands = args.hands if model is None else (1 if policy_outputs(model) == 4 else 2)
-        env = SlabEnv(args.stance, drags=not args.no_drags, camera=camera, slab=args.slab, hands=hands, filled_tray=args.filled_tray)
+        env = SlabEnv(args.stance, drags=not args.no_drags, camera=camera, slab=args.slab, hands=hands, filled_tray=args.filled_tray,
+                      ends=args.ends.split(",") if args.ends else None)
         shown = Seen(model)
         rng = np.random.default_rng(args.seed + 1000)
         obs = env.reset(seed=args.seed, case=args.case)
@@ -793,7 +806,7 @@ def main():
 
     for policy in ([] if args.policy_only else ["random", "planner"]) + ([args.policy] if args.policy else []):
         jobs = [(policy, args.seed + i, args.case, args.candidates, args.stance, args.sample, not args.no_drags, args.slab,
-                 args.hands, args.filled_tray) for i in range(args.episodes)]
+                 args.hands, args.filled_tray, args.ends.split(",") if args.ends else None) for i in range(args.episodes)]
         with Pool(args.workers) as pool:
             results = pool.map(episode, jobs)
         counts = Counter(result[0] for result in results)
