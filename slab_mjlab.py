@@ -603,6 +603,10 @@ def train(args):
                       push_only=args.push_only, no_away=args.no_away,
                       filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
                       ready_reward=args.ready_reward)
+    if args.amp_demos:
+        from tools.reference_motion import AMPWrapper
+        batch = AMPWrapper(batch, args.amp_demos, style_weight=args.amp_weight,
+                           with_history=args.with_history, bimanual=args.bimanual)
     log_dir = Path(args.out) / time.strftime("%Y%m%d-%H%M%S")
     runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
@@ -737,6 +741,8 @@ def main():
     parser.add_argument("--filled-tray", action="store_true", help="Scenario 2: fill far tray with installed batt and start across the seam")
     parser.add_argument("--with-history", action="store_true", help="12-dim observation with last sweep and observed displacement")
     parser.add_argument("--bimanual", action="store_true", help="5-dim action allowing mirrored two-hand sweeps (2x force)")
+    parser.add_argument("--amp-demos", help="Path to JSON/JSONL reference demos to enable AMP style reward during PPO training")
+    parser.add_argument("--amp-weight", type=float, default=0.3, help="Weight on AMP style reward when --amp-demos is set")
     parser.add_argument("--solver", default="", help='MujocoCfg overrides, e.g. "iterations=20,ls_iterations=10,tolerance=1e-5"')
     args = parser.parse_args()
     args.solver = {k: (int(v) if k.endswith("iterations") else float(v))
