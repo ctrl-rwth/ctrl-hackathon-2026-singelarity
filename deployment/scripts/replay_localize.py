@@ -25,6 +25,7 @@ import rerun as rr
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from g1.aruco import ArucoLocalizer  # noqa: E402
+from g1.blueprint import default_blueprint  # noqa: E402
 from g1.boxfit import BOX_H, BOX_L, BOX_W, fit_box  # noqa: E402
 from g1.geometry import MID360_RPY, MID360_XYZ, T_rpy  # noqa: E402
 from g1.geometry import quat_xyzw  # noqa: E402
@@ -73,6 +74,7 @@ def main():
 
         rr.init("g1_insulate", recording_id=rec_id, spawn=a.spawn)
         rr.save(str(out))
+        rr.send_blueprint(default_blueprint())      # older recordings carry a layout that hides obs/box, world/*
         rr.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
         if a.box:
             T_l = T_rpy(MID360_XYZ, MID360_RPY)
