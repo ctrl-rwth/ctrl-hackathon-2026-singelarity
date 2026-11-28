@@ -1,5 +1,9 @@
 """Does the slab catch on the rail? Derck's slab (rigid across) next to the bending one, in rerun.
 
+Both use the same friction (timber 1.0, elliptic cones): what differs is the slab model. The
+recording opens as a grid of six 3D views, one row per test, Derck's slab on the left and the
+bending slab (slab_model.py) on the right, each titled.
+
     python -m viz.slab_catch                       recording in runs/rerun/slab-catch-<time>.rrd
     python -m viz.slab_catch --spawn --friction 1.0
 
@@ -9,9 +13,9 @@ Three tests, each with both slab models side by side (rigid left, bending right 
              the robot through its centre of mass ramps from 0 to 25 N (the hand's push limit) over
              6 s, then holds. On the rig a slab that sags into the cavity cannot be slid out.
     tilt-across, tilt-along
-             the same pose, the whole tray tilted at 3 degrees per second (gravity turned, so the
-             tray stays level on screen; the arrow shows "down"), until the slab has slid 5 cm. The
-             rig's slab slid off at 54 degrees.
+             the same pose, the whole tray tilted at 3 degrees per second, across the rails (the
+             near side goes down) or along the tray (the left end goes down). The rig's slab slid
+             off at 54 degrees.
 
 Plots: how far each slab has moved and the lowest point of its underside below the rim; the
 events panel gives the angle or force at which each one started to slide.
@@ -45,13 +49,13 @@ def main():
     if not (out or args.spawn):
         out = REPO / "runs" / "rerun" / f"slab-catch-{datetime.now().strftime('%Y%m%d-%H%M%S')}.rrd"
         out.parent.mkdir(parents=True, exist_ok=True)
-    mjrr.start(application="singelarity_slab_catch", out=out, spawn=args.spawn)
-    recorder = mjrr.Recorder(fps=30, scenes=6, spacing=2.2).install()
+    tests = [(test, slab) for test in ("pull", "tilt-across", "tilt-along") for slab in ("rigid", "bends")]
+    mjrr.start(application="singelarity_slab_catch", out=out, spawn=args.spawn, blueprint=blueprint(tests))
+    recorder = mjrr.Recorder(fps=30, scenes=6).install()
 
     import mujoco
     import slab_env as se
 
-    tests = [(test, slab) for test in ("pull", "tilt-across", "tilt-along") for slab in ("rigid", "bends")]
     scenes = []
     for test, slab in tests:
         env = se.SlabEnv("front", noise=False, slab=slab)
@@ -61,8 +65,10 @@ def main():
         mujoco.mj_resetData(m, d)
         d.qpos[env.slab_q:env.slab_q + 7] = (*se.TARGET, env.on_rails + 0.01, np.cos(yaw / 2), 0, 0, np.sin(yaw / 2))
         mujoco.mj_forward(m, d)
+        key = f"{test}_{slab}".replace("-", "_")
         scenes.append({"test": test, "slab": slab, "env": env, "m": m, "d": d, "start": None, "moved_at": None,
-                       "stream": recorder.stream(m, d), "mass": m.body_mass[env.slab_bodies].copy()})
+                       "key": key, "stream": recorder.stream(m, d, root=f"scenes/{key}/tilt/sim"),
+                       "mass": m.body_mass[env.slab_bodies].copy()})
 
     settle, dt = 2.0, scenes[0]["m"].opt.timestep
     steps = int((settle + args.seconds) / dt)
@@ -86,6 +92,10 @@ def main():
                 m.opt.gravity[:] = (0, -g * np.sin(angle), -g * np.cos(angle)) if s["test"] == "tilt-across" else \
                     (-g * np.sin(angle), 0, -g * np.cos(angle))
                 s["value"] = np.degrees(angle)
+                if k % 15 == 0:                                       # show the tray tilting, gravity straight down
+                    axis, sign = ([1, 0, 0], 1.0) if s["test"] == "tilt-across" else ([0, 1, 0], -1.0)
+                    s["stream"].event(f"scenes/{s['key']}/tilt", rr.Transform3D(
+                        rotation=rr.RotationAxisAngle(axis=axis, radians=sign * angle)), kind="archetype")
             mujoco.mj_step(m, d)
             if s["start"] is not None and k % 15 == 0:
                 moved = float(np.linalg.norm(d.xpos[env.slab, :2] - s["start"][:2]))
@@ -107,13 +117,27 @@ def main():
             moved = 100 * float(np.linalg.norm(s["d"].xpos[s["env"].slab, :2] - s["start"][:2]))
             s["stream"].event("events", f"{name}: held (moved {moved:.1f} cm)", kind="text")
             print(f"{name:20s} held, moved {moved:.1f} cm")
-    for index, s in enumerate(scenes):                                  # labels over each scene
-        offset = recorder.spacing * index
-        rr.log(f"marks/labels/{index}", rr.Points3D([[0, offset - 0.9, s["env"].rim + 0.35]], radii=[0.001],
-                                                    labels=[f"{s['test']}: {s['slab']}"]), static=True)
     recorder.finish()
     print(f"recording: {out}" if out else "sent to the viewer")
     return 0
+
+
+TITLES = {"pull": "Pull towards the robot, 0 to 25 N", "tilt-across": "Tray tilted across the rails",
+          "tilt-along": "Tray tilted along its length"}
+SLABS = {"rigid": "Derck's slab (rigid across its width)", "bends": "new slab (bends across its width)"}
+
+
+def blueprint(tests):
+    import rerun.blueprint as rrb
+    views = [rrb.Spatial3DView(name=f"{TITLES[test]}: {SLABS[slab]}", origin="/",
+                               contents=[f"/scenes/{test}_{slab}/**".replace("-", "_")]) for test, slab in tests]
+    return rrb.Blueprint(rrb.Vertical(
+        rrb.Grid(*views, grid_columns=2),
+        rrb.Horizontal(rrb.TimeSeriesView(name="How far each slab has moved (cm)", origin="/plots/moved_cm"),
+                       rrb.TimeSeriesView(name="Middle of the slab below the rim (cm)", origin="/plots/belly_below_rim_cm"),
+                       rrb.TimeSeriesView(name="Pull (N) and tilt (deg)", contents=["/plots/pull_N", "/plots/tilt_deg"]),
+                       rrb.TextLogView(name="Events", origin="/events")),
+        row_shares=[3, 1]), collapse_panels=True)
 
 
 def lowest(m, d):
