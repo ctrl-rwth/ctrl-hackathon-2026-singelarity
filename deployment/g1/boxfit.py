@@ -17,13 +17,20 @@ BOX_L, BOX_W, BOX_H = 1.31, 0.6175, 0.128     # outer, metres (measured 27 Nov)
 
 @dataclass
 class BoxFit:
-    x: float
+    x: float              # box CENTRE in the torso frame
     y: float
     yaw: float            # long axis direction, torso frame, (-pi/2, pi/2] or near prior_yaw
     z_rim: float          # rim top height in torso frame
     size: tuple           # (length, width) found
     n: int                # points used
     quality: float        # 0..1, 1 = size matches, dense
+
+    @property
+    def origin(self):
+        """(x, y, yaw) of the box frame origin = near-left outer corner (config/tags_box.json convention):
+        centre minus (L/2, W/2) along the box axes. Only right if yaw is on the correct 180 deg branch."""
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        return (self.x - c * BOX_L / 2 + s * BOX_W / 2, self.y - s * BOX_L / 2 - c * BOX_W / 2, self.yaw)
 
 
 def surface_candidates(pts: np.ndarray, z_min: float = -0.7, z_max: float = 0.35, bin_m: float = 0.02, max_r: float = 4.0):

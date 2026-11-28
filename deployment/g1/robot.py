@@ -115,14 +115,14 @@ class G1Robot:
                 self.n_box += 1
                 if self.box_world is not None:
                     # box seen from the torso + box known in the world -> where the torso is in the world
-                    T_torso_box = T_2d(fit.x, fit.y, fit.yaw)
+                    T_torso_box = T_2d(*fit.origin)
                     z = pose2d(T_2d(*self.box_world) @ inv(T_torso_box))
                     s_ = 0.02 + 0.02 * math.hypot(fit.x, fit.y)
                     R = np.diag([s_ * s_, s_ * s_, math.radians(1.5) ** 2]) / max(fit.quality, 0.3)
                     self.localizer.update_fix(z, R=R)
                 elif self.localizer.have_fix:
                     # box not known yet: place it in the world from the current pose estimate
-                    self.box_world = pose2d(T_2d(*self.localizer.pose()) @ T_2d(fit.x, fit.y, fit.yaw))
+                    self.box_world = pose2d(T_2d(*self.localizer.pose()) @ T_2d(*fit.origin))
                     self.log.text(f"box placed in world at {tuple(round(v, 3) for v in self.box_world)}")
             self.log.box(o, fit, self.box_world)
         if self.localizer.have_fix:

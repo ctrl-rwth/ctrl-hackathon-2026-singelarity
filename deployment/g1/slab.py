@@ -9,6 +9,7 @@ Pipeline per depth frame:
   the localizer + IMU roll/pitch) -> z offset from the rim points (the torso height above the rim is
   not known well enough) -> 1 cm height map over the cavity -> slab mask and fill numbers.
 """
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -17,6 +18,7 @@ from .boxfit import BOX_L, BOX_W, min_area_rect
 from .geometry import T, T_2d, T_TORSO_OPT, inv, rpy_to_R
 
 RIM = 0.05
+RIM_TOL = 0.06      # lateral slack when looking for rim points (box pose error)
 CAV_L, CAV_W, CAV_D = BOX_L - 2 * RIM, BOX_W - 2 * RIM, 0.116
 CELL = 0.01
 
@@ -67,20 +69,47 @@ def estimate(depth_mm, intr, robot_xyyaw, box_world_xyyaw, rpy=(0.0, 0.0, 0.0), 
     if inside.sum() < 100:
         return None
     px, py, pz = x[inside], y[inside], z[inside]
-    # rim ring footprint, 1 cm in from both edges of the 5 cm rim
-    on_rim = ((px > 0.01) & (px < BOX_L - 0.01) & (py > 0.01) & (py < BOX_W - 0.01)
-              & ~((px > RIM - 0.01) & (px < BOX_L - RIM + 0.01) & (py > RIM - 0.01) & (py < BOX_W - RIM + 0.01)))
-    n_rim = int(on_rim.sum())
+    # Rim top: the box pose can be 5-10 cm off (lidar fit, tag noise), so a thin ring footprint is not
+    # reliable. Use the geometry instead: rim top and cavity base are two horizontal plateaus exactly
+    # CAV_D apart; the upper of the best-matching pair is the rim. Fallbacks: previous frame's offset,
+    # then the highest plateau with points mostly on the (widened) ring.
     interior = (px > RIM) & (px < BOX_L - RIM) & (py > RIM) & (py < BOX_W - RIM)
-    if n_rim >= 30:
-        z_off = float(np.median(pz[on_rim]))
-    elif z_off_prior is not None:
-        z_off = z_off_prior
-    else:
-        # fall back on the cavity base: lowest 20 % of interior points should sit at -CAV_D
-        if interior.sum() < 50:
-            return None
-        z_off = float(np.percentile(pz[interior], 20)) + CAV_D
+    ring = ~((px > RIM + RIM_TOL) & (px < BOX_L - RIM - RIM_TOL) & (py > RIM + RIM_TOL) & (py < BOX_W - RIM - RIM_TOL))
+    z_off, n_rim = None, 0
+    if len(pz) >= 100:
+        edges = np.arange(pz.min(), pz.max() + 0.01, 0.01)
+        hist, _ = np.histogram(pz, bins=edges)
+        centres = edges[:-1] + 0.005
+        peaks = [k for k in range(len(hist)) if hist[k] >= max(15, 0.03 * hist.max())
+                 and (k == 0 or hist[k] >= hist[k - 1]) and (k == len(hist) - 1 or hist[k] >= hist[k + 1])]
+        best = None
+        for i in peaks:                       # lower (base)
+            for j in peaks:                   # upper (rim)
+                dz = centres[j] - centres[i]
+                if abs(dz - CAV_D) > 0.02:
+                    continue
+                sel_j = (pz >= edges[j] - 0.01) & (pz < edges[j + 1] + 0.01)
+                frac = float(ring[sel_j].mean()) if sel_j.any() else 0.0
+                score = math.sqrt(hist[i] * hist[j]) * (0.5 + frac)
+                if best is None or score > best[0]:
+                    best = (score, j, sel_j)
+        if best is not None:
+            _, j, sel_j = best
+            z_off, n_rim = float(np.median(pz[sel_j & ring])) if (sel_j & ring).sum() >= 20 else float(np.median(pz[sel_j])), int(sel_j.sum())
+        elif z_off_prior is None and peaks:
+            cand = [(float(ring[(pz >= edges[k]) & (pz < edges[k + 1])].mean()), k) for k in peaks]
+            cand = [c for c in cand if c[0] > 0.6]
+            if cand:
+                k = max(cand, key=lambda c: centres[c[1]])[1]
+                sel = (pz >= edges[k] - 0.01) & (pz < edges[k + 1] + 0.01) & ring
+                z_off, n_rim = float(np.median(pz[sel])), int(sel.sum())
+    if z_off is None:
+        if z_off_prior is not None:
+            z_off = z_off_prior
+        else:
+            if interior.sum() < 50:
+                return None
+            z_off = float(np.percentile(pz[interior], 20)) + CAV_D     # cavity base fallback
     pz = pz - z_off
     # 1 cm height map over the cavity: median per cell
     cx_ = px[interior] - RIM

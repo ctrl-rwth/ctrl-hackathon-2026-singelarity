@@ -32,7 +32,7 @@ def rpy_to_quat_xyzw(r, p, y):
     return [sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy, cr * cp * cy + sr * sp * sy]
 
 
-BOX_L_HALF, BOX_W_HALF = BOX_L / 2, BOX_W / 2
+BOX_TOP_Z = 0.80                    # rim top above the floor (world z = 0 on the floor)
 
 
 class RerunLogger:
@@ -157,9 +157,10 @@ class RerunLogger:
             rr.log("obs/box/outline", rr.Boxes3D(half_sizes=[[BOX_L / 2, BOX_W / 2, BOX_H / 2]], colors=[[255, 180, 60]], labels=[f"box q{fit.quality:.2f} {fit.size[0]:.2f}x{fit.size[1]:.2f}"]))
             rr.log("obs/box/fit", rr.Scalars([fit.x, fit.y, fit.yaw, fit.quality]))
         if box_world is not None:
-            x, y, yaw = box_world
-            rr.log("world/box", rr.Transform3D(translation=[x, y, 0.75], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, yaw)[:3, :3]))))
-            rr.log("world/box/outline", rr.Boxes3D(half_sizes=[[BOX_L / 2, BOX_W / 2, BOX_H / 2]], colors=[[255, 180, 60]], labels=["mock-up"]))
+            x, y, yaw = box_world          # box frame: origin = near-left outer corner, z = 0 at the rim top (0.80 m above the floor)
+            rr.log("world/box", rr.Transform3D(translation=[x, y, BOX_TOP_Z], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, yaw)[:3, :3]))))
+            rr.log("world/box/outline", rr.Boxes3D(centers=[[BOX_L / 2, BOX_W / 2, -BOX_H / 2]], half_sizes=[[BOX_L / 2, BOX_W / 2, BOX_H / 2]], colors=[[255, 180, 60]], labels=["mock-up"]))
+            rr.log("world/box/axes", rr.TransformAxes3D(0.2), static=True)
 
     def slab(self, o: Obs, est, box_world):
         """Height map as an image, slab rectangle + cavity points in the world (box pose known)."""
@@ -174,21 +175,19 @@ class RerunLogger:
         rr.log("slab/heightmap", rr.Image(img[::-1]))                        # y up in the box frame
         rr.log("slab/fill", rr.Scalars([est.fill_frac, est.proud_frac, est.seen_frac]))
         rr.log("slab/z", rr.Scalars([est.z_mean, est.z_max, est.z_off]))
-        if box_world is not None:
-            x, y, yaw = box_world
-            rr.log("world/box/top", rr.Transform3D(translation=[0, 0, 0.75 + 0.064]))   # rim top sits 0.064 above the box centre
+        if box_world is not None:          # everything below is already in the box frame (origin corner, z = 0 rim top)
             if est.points is not None:
                 pts = est.points
                 vv = np.clip((pts[:, 2] + CAV_D) / (CAV_D + 0.08), 0, 1)
                 cols = np.stack([255 * vv, 255 * (1 - np.abs(vv - 0.5) * 2), 255 * (1 - vv)], 1).astype(np.uint8)
-                rr.log("world/box/top/cavity", rr.Points3D(pts - [BOX_L_HALF, BOX_W_HALF, 0], radii=0.004, colors=cols))
+                rr.log("world/box/cavity", rr.Points3D(pts, radii=0.004, colors=cols))
             if est.rect is not None:
                 cx, cy, ryaw, L, W = est.rect
                 zc = est.z_mean if est.z_mean == est.z_mean else 0.0
-                rr.log("world/box/top/slab", rr.Transform3D(translation=[cx - BOX_L_HALF, cy - BOX_W_HALF, zc], rotation=rr.RotationAxisAngle(axis=[0, 0, 1], radians=ryaw)))
-                rr.log("world/box/top/slab/outline", rr.Boxes3D(half_sizes=[[L / 2, W / 2, 0.01]], colors=[[255, 230, 80]], labels=[f"slab fill {est.fill_frac:.0%} proud {est.proud_frac:.0%}"]))
+                rr.log("world/box/slab", rr.Transform3D(translation=[cx, cy, zc], rotation=rr.RotationAxisAngle(axis=[0, 0, 1], radians=ryaw)))
+                rr.log("world/box/slab/outline", rr.Boxes3D(half_sizes=[[L / 2, W / 2, 0.01]], colors=[[255, 230, 80]], labels=[f"slab fill {est.fill_frac:.0%} proud {est.proud_frac:.0%}"]))
             else:
-                rr.log("world/box/top/slab/outline", rr.Clear(recursive=True))
+                rr.log("world/box/slab/outline", rr.Clear(recursive=True))
 
     def aruco(self, o: Obs, sightings, fix, accepted=None, localizer=None):
         rr.set_time("t", duration=o.t)
