@@ -48,11 +48,13 @@ ORGANIZER_MODEL = REPO.parent / "ctrl-hackathon-2026/insulate-the-wall/inspire-h
 
 class TnijdamPrimitives:
     def __init__(self, along_cm=0.0, across_cm=-8.0, yaw_deg=0.0, *, slab_model="mix", friction=DEFAULT_FRICTION,
-                 face="back", sim_fingers=0.35, model_dir=None, viewer=False, seed=0):
+                 face="back", sim_fingers=0.35, model_dir=None, viewer=False, seed=0,
+                 extra_args=()):
         model_dir = model_dir or (str(ORGANIZER_MODEL) if ORGANIZER_MODEL.is_dir() else None)
         argv = ["sweep", "--face", face, "--fingers-up-deg", "-15", "5", "--sim-fingers", str(sim_fingers)]
         if model_dir:
             argv += ["--model-dir", model_dir]
+        argv += list(extra_args)  # e.g. ["--lean-deg", "20", "--standoff", "0.15"]
         self.cfg = cfg = press.parse(argv)
         directory = g.model_directory(cfg.model_dir)
         self.wrist = g.Body(directory, cfg.face)
