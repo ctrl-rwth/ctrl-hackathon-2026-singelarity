@@ -179,6 +179,10 @@ def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=F
     action = np.asarray(policy.predict(observation(offset, yaw, sweeps_left, history=hist), deterministic=not sample)[0], float)
     bimanual = bool(len(action) >= 5 and action[4] > 0.0)
     x, y, height, heading, length, on_top = sweep_from_action(action[:4], offset, yaw, stance)
+    if bimanual:
+        dy = length * np.sin(heading)
+        heading = float(np.arctan2(dy, 0.0))
+        length = float(abs(dy))
     return {"x": x, "y": y, "height_above_rim": height, "heading": heading, "length": length, "on_top": on_top,
             "bimanual": bimanual, "press": ready_to_press(offset, yaw), "action": action.tolist()}
 

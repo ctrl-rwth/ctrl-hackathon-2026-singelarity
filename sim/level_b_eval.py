@@ -81,7 +81,8 @@ def main():
     parser.add_argument("--along-cm", type=float, default=12.0, help="Initial slab along offset (cm)")
     parser.add_argument("--across-cm", type=float, default=-10.0, help="Initial slab across offset (cm)")
     parser.add_argument("--yaw-deg", type=float, default=8.0, help="Initial slab yaw (deg)")
-    parser.add_argument("--sweeps", type=int, default=4, help="Max sweeps to execute")
+    parser.add_argument("--sweeps", type=int, default=6, help="Max sweeps to execute")
+    parser.add_argument("--no-finish-press", action="store_true", help="Skip the finishing press pass when aligned")
     parser.add_argument("--out", type=Path, default=REPO / "runs/rerun/level-b-g1.rrd")
     parser.add_argument("--spawn", action="store_true")
     args = parser.parse_args()
@@ -137,14 +138,16 @@ def main():
     player.move(layout["transit"], label="transit")
 
     prev_pose, last_act = None, np.zeros(4, dtype=np.float32)
+    aligned = False
     for k in range(1, args.sweeps + 1):
         pose = read_pose()
         if slab_policy.ready_to_press(pose[:2], pose[2]):
             print(f"sweep {k}: slab aligned -> ready_to_press!", flush=True)
+            aligned = True
             break
         hist = (np.zeros(4), np.zeros(2), 0.0) if prev_pose is None else (
             last_act, np.array(pose[:2]) - np.array(prev_pose[:2]), pose[2] - prev_pose[2])
-        choice = slab_policy.decide(policy, *pose, sweeps_left=1 - (k - 1) / 10.0, history=hist)
+        choice = slab_policy.decide(policy, *pose, sweeps_left=1 - (k - 1) / 14.0, history=hist)
         sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
         kind = ("two-hand " if choice["bimanual"] else "") + ("drag" if choice["on_top"] else "push")
         print(f"sweep {k}: {kind} start=({sweep[0]:+.2f},{sweep[1]:+.2f}) len={sweep[4]*100:.1f}cm", flush=True)
@@ -157,7 +160,28 @@ def main():
                   f"pose=({after[0]*100:+.1f},{after[1]*100:+.1f})cm yaw={np.degrees(after[2]):+.1f}deg", flush=True)
         except g.Abort as exc:
             print(f"  planner abort: {exc}", flush=True)
+            try:
+                player.move(layout["transit"], label="recover")
+            except g.Abort:
+                pass
         prev_pose, last_act = pose, np.asarray(choice["action"][:4], dtype=np.float32)
+
+    if not aligned:
+        pose = read_pose()
+        aligned = slab_policy.ready_to_press(pose[:2], pose[2])
+    if aligned and not args.no_finish_press:
+        print("Running G1 finishing press pass to seat the aligned batt...", flush=True)
+        try:
+            press_layout = {**layout, "transit": [layout["transit"][-1]]}
+            press_results = press.run_pass(player, wrist, cfg, press_layout, pause=lambda _: None,
+                                           limit=cfg.force, hold=cfg.hold)
+            after = read_pose()
+            z_cm = (float(robot.data.xpos[slab_id][2]) - (cfg.rim_height - dims["cavity_depth"] / 2)) * 100.0
+            print(f"  finishing press done ({len(press_results)} points) -> "
+                  f"pose=({after[0]*100:+.1f},{after[1]*100:+.1f})cm yaw={np.degrees(after[2]):+.1f}deg "
+                  f"height_above_seated={z_cm:+.1f}cm", flush=True)
+        except g.Abort as exc:
+            print(f"  finishing press abort: {exc}", flush=True)
 
     player.release()
     recorder.finish()

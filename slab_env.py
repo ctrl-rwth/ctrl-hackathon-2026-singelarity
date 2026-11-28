@@ -377,6 +377,10 @@ class SlabEnv:
         self._last_action = act[:4].reshape(4)
         two_hands = bool(self.bimanual and len(act) >= 5 and act[4] > 0.0)
         x, y, height, heading, length, on_top = sweep_from_action(act[:4], *self.pose(), self.stance)
+        if two_hands:
+            dy = length * np.sin(heading)
+            heading = float(np.arctan2(dy, 0.0))
+            length = float(abs(dy))
         before = self.error()
         valid = self.sweep(x, y, height, heading, length, two_hands=two_hands)
         self.steps += 1
