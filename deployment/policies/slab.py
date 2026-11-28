@@ -255,14 +255,20 @@ class SlabSweepPolicy:
 
     def _pose(self, player, after):
         """Wait, holding still, for a slab pose newer than `after`. Returns (along, across, yaw,
-        confidence) in metres and radians, or None when none arrives in time."""
+        confidence, seated, corner_heights_m) in metres and radians, or None when none arrives in time."""
         deadline = time.time() + self.cfg["pose_timeout"]
         while time.time() < deadline:
             try:
                 pose = json.loads(self.pose_file.read_text())
                 if pose["t"] > after:
+                    corners_m = None
+                    if "corner_heights_m" in pose and pose["corner_heights_m"] is not None:
+                        corners_m = tuple(float(v) for v in pose["corner_heights_m"])
+                    elif "corners_cm" in pose and pose["corners_cm"] is not None:
+                        corners_m = tuple(float(v) / 100.0 for v in pose["corners_cm"])
                     return (pose["along_cm"] / 100, pose["across_cm"] / 100, np.radians(pose["yaw_deg"]),
-                            float(pose.get("confidence", self.cfg["confidence"])), bool(pose.get("seated", False)))
+                            float(pose.get("confidence", self.cfg["confidence"])), bool(pose.get("seated", False)),
+                            corners_m)
             except (OSError, ValueError, KeyError):
                 pass                                              # no file yet, or caught half-written
             player.hold(0.2, label="waiting for a slab pose")
@@ -278,10 +284,15 @@ class SlabSweepPolicy:
         """
         left = 1 - (number - 1) / self.cfg["max_sweeps"]
         sample, failed, shortest = bool(self.cfg["sample"]), 0, self.slab_policy.SHORTEST
-        as_sweep = lambda c: (c["x"], c["y"], c["height_above_rim"], c["heading"], c["length"])
+        corners_m = pose[5] if len(pose) > 5 else None
+        as_sweep = lambda c: (
+            (c["x"], c["y"], c["height_above_rim"], c["heading"], c["length"], float(np.clip(c["z_end"], -0.02, 0.14)))
+            if "z_end" in c else
+            (c["x"], c["y"], c["height_above_rim"], c["heading"], c["length"])
+        )
         for _ in range(20):
             choice = self.slab_policy.decide(self.ppo, *pose[:3], sweeps_left=left, sample=sample, confidence=pose[3],
-                                             history=self._history(pose))
+                                             history=self._history(pose), corner_heights=corners_m)
             sample = True                                         # every further try is drawn at random
             if "sweeps" in choice:                                # both hands: the rule of slab_env.SlabEnv.roles
                 choice["roles"] = [("move" if self.cfg["drags"] or not c["on_top"] else None) if c["length"] >= shortest
@@ -368,6 +379,7 @@ class SlabSweepPolicy:
                 pose3 = pose[:3]
                 conf = float(pose[3]) if len(pose) > 3 else float(self.cfg.get("confidence", 0.5))
                 vision_seated = bool(pose[4]) if len(pose) > 4 else False
+                corners_m = pose[5] if len(pose) > 5 else None
                 if self.cfg.get("stop") == "seated" and vision_seated:
                     self._note("vision reports the slab seated")
                     break
@@ -451,7 +463,7 @@ class SlabSweepPolicy:
                     history = (last_action, np.array(pose3[:2]) - np.array(prev_pose[:2]), pose3[2] - prev_pose[2])
                 choice = slab_policy.decide(active_policy, *pose3, sweeps_left=1 - (number - 1) / self.cfg["max_sweeps"],
                                             sample=use_sample, confidence=conf, history=history,
-                                            max_length=self.cfg.get("max_length"))
+                                            max_length=self.cfg.get("max_length"), corner_heights=corners_m)
                 prev_pose = pose3
                 last_action = np.asarray(choice["action"][:4], dtype=np.float32)
                 self.acted = (pose, last_action)
