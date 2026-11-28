@@ -15,7 +15,8 @@ Pipeline (own process, so the robot's 50 Hz loop never waits on it):
                    sightings stop fitting (camera moved).
   slab             depth -> box frame -> rim levelling -> 1 cm height map (short memory) -> known-size block fit.
   output           TCP, latest message only, to any number of clients (g1/extcam.py):
-                     b"EXT1" u32 len, JSON header | u32 len, zlib float16 height grid | u32 len, float16 Nx3 cloud
+                     b"EXT1" u32 len, JSON header | u32 len, zlib float16 height grid (+ variance layer if grid.layers == 2)
+                     | u32 len, float16 Nx3 cloud
                      | u32 len, RGB JPEG | u32 len, 16-bit PNG depth preview in mm, half res (both empty when throttled)
 Needs the gmcam code (tysdk.py, calib.py, export.py, rectify_check.py): ~/Documents/hackathon/gm461/gmcam or GMCAM_DIR.
 """
@@ -48,7 +49,8 @@ import calib as gmcalib  # noqa: E402  (gmcam)
 from rectify_check import device_maps  # noqa: E402  (gmcam)
 from g1.aruco import ArucoLocalizer  # noqa: E402
 from g1.geometry import T, inv  # noqa: E402
-from g1.slabtrack import HeightMap, fit_slab, frame_map, slab_to_dict  # noqa: E402
+from g1.slabtrack import HeightMap, fit_slab, rim_level, slab_to_dict  # noqa: E402
+from g1.worldmodel import stereo_depth_var  # noqa: E402
 
 MAGIC = b"EXT1"
 SERIAL = "207000165684"
@@ -352,7 +354,8 @@ def main():
     src.start()
 
     maps, sgbm = {}, None
-    hm = HeightMap(keep_s=1.5, alpha=0.6)
+    hm = HeightMap(keep_s=1.5, q_per_s=0.02 ** 2)               # Kalman mode: per-cell height + variance
+    fx_full = float(gmcalib._m(S["Left"], "Intrinsic2", (3, 3))[0, 0]) * 1280.0 / S["Left"]["IntrinsicWidth"]   # disparity noise is in full-res px
     prior, seq, last_jpeg, n_out, t_rate, t_stat = None, 0, 0.0, 0, 0.0, time.time()
     proc_ms = []
     t_dbg = t_snap = 0.0
@@ -424,8 +427,12 @@ def main():
         else:
             continue
         pts = (T_box_rect[:3, :3] @ P.T).T + T_box_rect[:3, 3]
-        fm, levelled = frame_map(pts)
-        hm.merge(np.where(fm.live(0.0), fm.z, np.nan), t_obs)
+        lev = rim_level(pts)
+        levelled = lev is not None
+        if levelled:
+            pts[:, 2] -= lev(pts[:, 0], pts[:, 1])
+        keep = pts[:, 2] < 0.25                                  # arms / torso above the tray are not the slab
+        hm.add(pts[keep], t_obs, var=stereo_depth_var(P[keep, 2], fx_full, B))
         fit = fit_slab(hm, t_obs, prior)
         if fit and "cx" in fit:
             prior = fit
@@ -439,8 +446,8 @@ def main():
         dt_ms = (time.time() - t0) * 1000; proc_ms.append(dt_ms)
         header = {"t": t_obs, "seq": fr.seq, "T_box_cam": inv(pose.T_cam_box).tolist(), "T_box_rect": T_box_rect.tolist(),
                   "K_rgb": K_rgb.tolist(), "rgb_wh": [1280, 960], "levelled": levelled, "slab": slab_to_dict(fit),
-                  "grid": {"shape": list(hm.z.shape)}, "proc_ms": round(dt_ms, 1), "pose_info": pose.info}
-        pub.box.put(pack(header, hm.snapshot(t_obs), cloud, jpeg, depth_png))
+                  "grid": {"shape": list(hm.z.shape), "layers": 2}, "proc_ms": round(dt_ms, 1), "pose_info": pose.info}
+        pub.box.put(pack(header, np.stack([hm.snapshot(t_obs), hm.snapshot_var(t_obs)]), cloud, jpeg, depth_png))
         n_out += 1
         if rr is not None:
             rr.set_time("wall", timestamp=t_obs)

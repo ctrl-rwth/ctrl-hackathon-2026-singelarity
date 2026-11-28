@@ -32,6 +32,7 @@ class ExtCamMsg:
     proc_ms: float
     pose_info: str
     t_rx: float                     # host time received
+    grid_var: np.ndarray | None = None   # (ny, nx) per-cell height variance (m^2) from the server's stereo noise model
 
 
 def _recv_exact(s, n):
@@ -73,10 +74,16 @@ class ExtCamClient(threading.Thread):
                             raise ConnectionError("bad magic")
                         h = json.loads(_recv_block(s))
                         g, cl, j, dp = _recv_block(s), _recv_block(s), _recv_block(s), _recv_block(s)
-                        grid = np.frombuffer(zlib.decompress(g), np.float16).astype(np.float32).reshape(h["grid"]["shape"]) if g else None
+                        grid = grid_var = None
+                        if g:
+                            arr = np.frombuffer(zlib.decompress(g), np.float16).astype(np.float32)
+                            if h["grid"].get("layers", 1) == 2:
+                                arr = arr.reshape([2] + list(h["grid"]["shape"])); grid, grid_var = arr[0], arr[1]
+                            else:
+                                grid = arr.reshape(h["grid"]["shape"])
                         cloud = np.frombuffer(cl, np.float16).astype(np.float32).reshape(-1, 3) if cl else None
                         m = ExtCamMsg(h["t"], h["seq"], (np.array(h["T_box_cam"]) if h.get("T_box_cam") is not None else None), np.array(h["K_rgb"]), tuple(h["rgb_wh"]), h.get("slab"),
-                                      grid, cloud, j or None, dp or None, bool(h.get("levelled")), float(h.get("proc_ms", 0)), h.get("pose_info", ""), time.time())
+                                      grid, cloud, j or None, dp or None, bool(h.get("levelled")), float(h.get("proc_ms", 0)), h.get("pose_info", ""), time.time(), grid_var)
                         with self._lock:
                             self._msg = m; self.n_rx += 1
             except (OSError, ConnectionError, ValueError) as e:

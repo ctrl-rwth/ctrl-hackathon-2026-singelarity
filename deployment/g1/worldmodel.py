@@ -67,7 +67,8 @@ def rim_mode(pts, tol_xy=0.015, bin_m=0.01, min_pts=150):
 
 
 class WorldModel(threading.Thread):
-    def __init__(self, ext=None, log: bool = True, period: float = 0.3, keep_s: float = 4.0, z_torso0: float = -0.05):
+    def __init__(self, ext=None, log: bool = True, period: float = 0.3, keep_s: float = 4.0, z_torso0: float = -0.05,
+                 ext_tilt: bool = True):
         super().__init__(daemon=True)
         self.ext, self.do_log, self.period = ext, log, period
         self.hm = st.HeightMap(keep_s=keep_s, q_per_s=0.02 ** 2)
@@ -84,6 +85,8 @@ class WorldModel(threading.Thread):
         self.head_stats = {"frames": 0, "no_rim": 0, "settling": 0, "mapped": 0}
         self.ext_stats = {"msgs": 0, "no_pose": 0, "mapped": 0}
         self.ext_bias, self.ext_bias_n = 0.0, 0     # external camera height offset vs the head-camera map (m), learned online
+        self.ext_corr = np.zeros(3)                 # correction plane: offset (m), slope along x, slope along y (m/m)
+        self.ext_tilt = ext_tilt
         self.ext_bias_src = ""
         self._halt = threading.Event()
 
@@ -147,18 +150,46 @@ class WorldModel(threading.Thread):
             self._log_fused(raw, now)
         return raw
 
-    def _ext_offset(self, grid, t, max_age=2.0, min_cells=80):
-        """Height offset of an external grid vs cells the head camera saw in the last max_age s (the head map is
-        anchored to the rim and agrees with the tags to mm). Rim cells preferred, else any overlap. Smoothed."""
+    def _ext_offset(self, grid, t, max_age=2.0, min_cells=80, min_span=0.30):
+        """Correction plane a + b*x + c*y (m) of an external grid vs cells the head camera saw in the last max_age s
+        (the head map is anchored to the rim and agrees with the tags to mm), plus rim cells only this camera sees
+        (target z = 0) to anchor the far end; robust refit drops rim cells covered by the batt.
+        Tilt only when the overlap spans >= min_span in that direction; parameters smoothed over messages.
+        Returns the correction as a grid (subtract it)."""
         head = self.hm.seen_by(SRC_HEAD, t, max_age) & ~np.isnan(grid)
-        for name, m in (("rim", head & self.hm.rim), ("overlap", head)):
-            if m.sum() >= min_cells:
-                d = float(np.median(grid[m] - self.hm.z[m]))
-                a = 0.5 if self.ext_bias_n < 5 else 0.2
-                self.ext_bias = d if self.ext_bias_n == 0 else self.ext_bias + a * (d - self.ext_bias)
-                self.ext_bias_n += 1; self.ext_bias_src = name
-                break
-        return self.ext_bias
+        rim_ext = self.hm.rim & ~np.isnan(grid) & ~head            # rim cells only this camera sees: known to be at z = 0
+        # rim cells alone are NOT used as an anchor: from the external camera's side the rim is often hidden under an
+        # overhanging batt, so "rim" cells read the batt surface and would drag the whole map down (seen on the booth
+        # clips: -5 cm). Without head overlap the camera's own per-frame rim levelling (server side) stands.
+        for name, m in (("head+rim", head | rim_ext),):
+            if (m & head).sum() < min_cells:
+                continue
+            ref = np.where(head, self.hm.z, 0.0)[m]
+            X, Y, d = self.hm.X[m], self.hm.Y[m], grid[m] - ref
+            cols = [np.ones_like(d)]
+            fit_x, fit_y = self.ext_tilt and np.ptp(X) >= min_span, self.ext_tilt and np.ptp(Y) >= min_span
+            if fit_x:
+                cols.append(X - st.BOX_L / 2)
+            if fit_y:
+                cols.append(Y - st.BOX_W / 2)
+            A = np.stack(cols, 1)
+            keep = np.ones(len(d), bool)
+            for _ in range(2):                                     # robust: refit without > 2 cm residuals
+                coef, *_ = np.linalg.lstsq(A[keep], d[keep], rcond=None)
+                keep = np.abs(d - A @ coef) < 0.02
+                if keep.sum() < min_cells // 2:
+                    break
+            p = np.zeros(3); p[0] = coef[0]; k = 1
+            if fit_x:
+                p[1] = coef[k]; k += 1
+            if fit_y:
+                p[2] = coef[k]
+            a = 0.5 if self.ext_bias_n < 5 else 0.2
+            self.ext_corr = p if self.ext_bias_n == 0 else self.ext_corr + a * (p - self.ext_corr)
+            self.ext_bias_n += 1; self.ext_bias_src = name
+            break
+        self.ext_bias = float(self.ext_corr[0])
+        return self.ext_corr[0] + self.ext_corr[1] * (self.hm.X - st.BOX_L / 2) + self.ext_corr[2] * (self.hm.Y - st.BOX_W / 2)
 
     def _add_head(self, depth, intr, T_box_opt, t):
         self.head_stats["frames"] += 1
@@ -227,7 +258,8 @@ class WorldModel(threading.Thread):
         sd = np.sqrt(np.where(live, self.hm.var, np.nan))
         if np.isfinite(sd).any():
             rr.log("slab/fused_sigma", rr.DepthImage(np.nan_to_num(sd[::-1] * 1000, nan=0).astype(np.uint16), meter=1000.0, colormap="viridis"))
-        rr.log("stats/ext/bias_cm", rr.Scalars([self.ext_bias * 100]))
+        rr.log("stats/ext/bias_cm", rr.Scalars([self.ext_corr[0] * 100]))
+        rr.log("stats/ext/tilt_deg", rr.Scalars([math.degrees(math.atan(self.ext_corr[1])), math.degrees(math.atan(self.ext_corr[2]))]))
         hs = self.head_stats
         rr.log("stats/slab/head_frames", rr.Scalars([hs["frames"], hs["no_rim"], hs["settling"], hs["mapped"]]))
         rr.log("stats/slab/head_z_torso", rr.Scalars([self.z_torso]))

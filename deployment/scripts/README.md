@@ -100,6 +100,29 @@ uv run python run_policy.py --policy hold --sim --tags config/tags_box.json --sl
     the server's own fit;
   - walk03 head frames through `submit_head`: +4.4 to +5.0 cm, matching the offline replay.
 - **Not yet tested:** the live GM461 (on-camera depth, frame rate on the 100 Mbit link) and the full robot run.
+- **Fusion details (`g1/slabtrack.py`, `g1/worldmodel.py`):**
+  - **Per-cell Kalman filter:** each height-map cell keeps a height and a variance. Each measurement carries
+    its source's depth noise (head D435: about 3 mm + 0.4 % Z², plus 1 cm pose error; GM461 stereo: Z²·0.25 px /
+    (f·B), plus 5 mm; the server sends the variance grid). The prior variance grows over time, so a pushed batt
+    is tracked.
+  - **Top layer per cell:** each cell takes the points within 2 cm of its highest point, so vertical faces seen
+    at grazing angles don't pull edge cells down.
+  - **Slab filter (`SlabFilter`):** a Kalman filter on position, yaw, top height and tilt, with a chi-square
+    gate. `obs.slab` = filter state + `sigma` + `raw` fit + `sources`.
+  - **Head torso height:** taken from the dominant rim-ring height when unknown, so it doesn't depend on the
+    table height. The table in walk04 is about 20 cm higher than in walk03.
+  - **External camera correction:** a height offset + tilt plane, learned against the head camera's recent
+    cells plus rim cells only the external camera sees. Without head-camera overlap, the external camera's own
+    rim levelling is used.
+- **Logging:** `g1/logger.py` runs every rerun call on a background thread (bounded queue; drops instead of
+  blocking). The 50 Hz loop used to fall to about 7 Hz with a viewer connected.
+- **Replay to tune the world model:** `uv run python scripts/replay_world.py logs/tags_walk_04.rrd`
+  (`--no-head` / `--no-ext` / `--ext-offset-only` / `--dump SEC`).
+- **tags_walk_04 replay:**
+  - rim within ±0.5 cm on all four sides;
+  - cavity coverage 92 % (head camera 74 %, external 37 %);
+  - slab top +1.3 ± 0.8 cm in the first minutes;
+  - 903 head + 214 external frames mapped.
 
 ## How it works
 

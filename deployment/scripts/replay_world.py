@@ -74,6 +74,7 @@ def main():
     ap.add_argument("--calib", help="GM461 calib.json (default: newest gmcam recording)")
     ap.add_argument("--head-every", type=int, default=1)
     ap.add_argument("--no-head", action="store_true"); ap.add_argument("--no-ext", action="store_true")
+    ap.add_argument("--ext-offset-only", action="store_true", help="correct the external camera by a height offset only (no tilt)")
     ap.add_argument("--tags", default=str(HERE.parent / "config/tags_box.json"))
     ap.add_argument("--dump", nargs="*", type=float, default=[], metavar="SEC", help="save the height map (npz) at these seconds into the recording")
     ap.add_argument("--dump-dir", default=str(HERE.parent / "logs/.replay_walk03"))
@@ -167,7 +168,7 @@ def main():
             rr.log(f"world/box/tags/{i}", rr.Transform3D(translation=Tw[:3, 3], rotation=rr.Quaternion(xyzw=quat_xyzw(Tw[:3, :3]))), static=True)
             rr.log(f"world/box/tags/{i}/sq", rr.Boxes3D(half_sizes=[[loc.sizes.get(i, loc.size) / 2] * 2 + [0.001]], labels=[str(i)], colors=[[20, 20, 20]]), static=True)
 
-        wm = WorldModel(ext=None, log=True)
+        wm = WorldModel(ext=None, log=True, ext_tilt=not a.ext_offset_only)
         dumps = sorted(a.dump); t_first = ev[0][0] if ev else 0.0
         last_jpeg = None
         n = 0

@@ -69,7 +69,7 @@ class HeightMap:
             V[flat_ok] = np.where(stale, rm, (1.0 - k) * vp)
         Tt[flat_ok] = t
 
-    def add(self, pts, t, var=None, n_cap=8, src=None):
+    def add(self, pts, t, var=None, n_cap=8, src=None, top_band=0.02):
         """Points (N,3) in the box frame; var = per-point height variance (N,) to use the Kalman mode."""
         m = (pts[:, 0] > GX0) & (pts[:, 0] < GX1) & (pts[:, 1] > GY0) & (pts[:, 1] < GY1) & (pts[:, 2] > -0.4) & (pts[:, 2] < 0.4)
         p = pts[m]
@@ -77,6 +77,13 @@ class HeightMap:
             return
         ix = ((p[:, 0] - GX0) / CELL).astype(int); iy = ((p[:, 1] - GY0) / CELL).astype(int)
         flat = iy * self.nx + ix
+        if var is not None:
+            # top layer only: a cell on an edge also catches the vertical face below it (end face, side of the
+            # tray, batt edge) at grazing angles; keep points within top_band of the cell's highest point
+            zmax = np.full(self.nx * self.ny, -np.inf); np.maximum.at(zmax, flat, p[:, 2])
+            top = p[:, 2] >= zmax[flat] - top_band
+            p, flat, var = p[top], flat[top], np.asarray(var)[m][top]
+            m = np.ones(len(p), bool)
         cnt = np.bincount(flat, minlength=self.nx * self.ny)
         s = np.bincount(flat, weights=p[:, 2], minlength=self.nx * self.ny)
         ok = np.flatnonzero(cnt >= 2)
