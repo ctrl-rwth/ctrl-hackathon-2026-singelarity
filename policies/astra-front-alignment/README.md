@@ -138,3 +138,11 @@ python -m sim.motion_trials --seed 94 --families along --stance left-end --end-d
 In the first replay the slab finished 19.5 mm closer along its length than the parked control and 14.9 mm farther off-centre across its width. On seed 94 three straight strokes reduced lengthwise error by 47.8 mm relative to passive settling but increased transverse error by 42.8 mm. Both hands withdrew. The contact audit on seed 94 attributed the loads to fingers and recorded zero palm impulse. The slab remained on top. Steering on seed 94 reduced the final transverse offset from 48.2 to 32.3 mm, while the absolute lengthwise offset increased from 55.0 to 64.0 mm. On two fresh straight-stroke starts at 1.07 m, seed 98 withdrew and seed 99 tripped the ankle-roll command guard. Neither entered the cavity.
 
 [Short-end replay and equal-time parked comparison](../../assets/previews/astra-short-end-comparison.mp4) · [Standing trials, including rejected paths and protection stops](end-approach.jsonl)
+
+### Caught-end inward stroke
+
+Run `python -m sim.motion_trials --seed 51 --seeds 2 --families caught-end --motions push-and-tuck --decisions 2 --matched-idle`. For the mirrored trial use seed 53, one seed, `--stance right-end --end-distance .92`.
+
+Both palms press near the raised short end. The controller requests inward travel from the camera-estimated offset and measures each palm's displacement from joint kinematics. After retracting, it skips a repeat if either palm covered less than half a request over 5 mm. The evaluation records the higher of the two corner samples at each of three cross sections, in order along the slab. Positive heights are above the rim.
+
+All three trials withdrew with zero simulated thumb impulse. The palms moved 1.2–5.1 mm under requests of 23.5–28.3 mm. Five seconds after withdrawal the raised end was within 0.1 mm of the matched passive control in every trial. All three slabs still had one end up. [Trial records](caught-end-tuck.jsonl)

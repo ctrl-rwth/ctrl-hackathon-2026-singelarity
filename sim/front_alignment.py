@@ -283,6 +283,7 @@ class FrontGym(G1Scene):
         ready = abs(along)<=.02 and -.04<=across<=.005 and abs(yaw)<=3
         return dict(along_mm=round(along*1000,1), across_mm=round(across*1000,1),
                     yaw_deg=round(yaw,1), aligned=bool(ready), outcome=outcome,
+                    section_peak_above_rim_mm=(1000*h.max(axis=1)).round(1).tolist(),
                     strict_seat=bool(self.check_seating("panel_1")[0]))
 
 

@@ -3,7 +3,7 @@
 import numpy as np
 
 
-def push_or_pat(gym, renderer, budget, *, allow_pat=True, trace=None):
+def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, trace=None):
     sign = -1 if gym.stance == "left-end" else 1
     log = [] if trace is None else trace
     gym.peak_hand = np.zeros(2)
@@ -11,12 +11,12 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, trace=None):
     rotations = gym.orientation.copy()
     waypoints = []
 
-    def go(targets, max_segments=8):
+    def go(targets, max_segments=8, increment=.20):
         # Interpolate from the encoder pose; a waypoint is complete only when
         # both palms reach it. The common joint guard grades every physics tick.
         for _ in range(max_segments):
             waypoints.append(gym.data.ctrl.copy())
-            gym.move(targets, ticks=400, orientation=rotations, increment=.20)
+            gym.move(targets, ticks=400, orientation=rotations, increment=increment)
             if max(np.linalg.norm(gym.data.site_xpos[gym.palms]-targets, axis=1)) < .025:
                 return True
         return False
@@ -57,6 +57,9 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, trace=None):
         log.append(row)
         x = sign*.575 if pat else center[0]-gym.target[0]+sign*.595
         spacing = .185 if pat else .105
+        if pat and tuck:
+            x, spacing = sign*.555, .225
+            row["action"] = "press and tuck"
         xy = gym.target + np.array([[x,-sign*spacing],[x,sign*spacing]])
         hover = np.column_stack((xy, np.full(2, high+.09)))
         waypoints.clear()
@@ -67,16 +70,32 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, trace=None):
             row["result"] = "hover unreachable"
             break
         touch = hover.copy()
-        touch[:,2] = high+.010 if pat else high-.022
+        touch[:,2] = high-.022
+        descent_segments = 8
+        if pat:
+            touch[:,2] = high + (-.010 if tuck else .010)
+            descent_segments = 3 if tuck else 1
         row["phase"] = "descent"
         gym.peak_hand[:] = 0
         initial_impulse = gym.joint_guard.contact_impulse.copy()
         try:
-            reached = go(touch, max_segments=1 if pat else 8)
+            reached = go(touch, max_segments=descent_segments)
         finally:
             impulse = gym.joint_guard.contact_impulse - initial_impulse
             row["descent_impulse_Ns"] = dict(zip(("hand_total", "palm_link", "thumb_links"), impulse.round(4).tolist()))
             row["descent_peak_normal_N"] = gym.peak_hand.round(2).tolist()
+        if pat and tuck:
+            # Translate the loaded palms toward the opening by the observed
+            # overhang. Preserve the far edge that is already down.
+            row["phase"] = "inward stroke"
+            before = gym.data.site_xpos[gym.palms].copy()
+            inward = np.clip(sign*(center[0]-gym.target[0]), 0., .040)
+            row["requested_inward_mm"] = round(1000*inward, 1)
+            stroke = before.copy()
+            stroke[:,0] -= sign*inward
+            reached = go(stroke, max_segments=1, increment=.035)
+            delta = gym.data.site_xpos[gym.palms] - before
+            row["achieved_inward_mm"] = (-1000*sign*delta[:,0]).round(1).tolist()
         if not pat and reached:
             touch[:,0] -= sign*.035
             go(touch)
@@ -95,6 +114,9 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, trace=None):
                 row["result"] = "edge obscured after withdrawal"
                 break
             row["after_edge_mm"] = round(1000*(np.median(after_z[patch])-gym.rim), 1)
+            if tuck and inward > .005 and np.min(-sign*delta[:,0]) < .5*inward:
+                row["result"] = "inward stroke stalled"
+                break
             last_pat_height = high
         else:
             last_push_offset = offset

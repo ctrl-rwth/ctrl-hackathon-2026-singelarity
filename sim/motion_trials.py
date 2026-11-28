@@ -56,7 +56,7 @@ def attempt(gym, renderer, motion, decisions):
 
 
 def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False, matched_idle=False, front_distance=.60625, end_distance=.98):
-    end = kind == "caught-end" or motion in ("push-only", "push-or-pat", *END_GLIDES)
+    end = kind == "caught-end" or motion in ("push-only", "push-or-pat", "push-and-tuck", *END_GLIDES)
     stance = stance or ("left-end" if end else "front")
     gym = FrontGym(1.4, camera_background=True, gentle=stance!="front" and motion not in END_GLIDES, stance=stance, end_distance=end_distance, standing=standing, front_distance=front_distance)
     set_rim_test_solver(gym.model)
@@ -81,9 +81,11 @@ def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False,
                     front_edge_push(gym, renderer, decisions, row["actions"],
                                     incremental_approach=motion in ("front-edge-glide", *END_GLIDES),
                                     steer_laterally=motion=="end-edge-steer")
-            elif motion in ("push-only", "push-or-pat"):
+            elif motion in ("push-only", "push-or-pat", "push-and-tuck"):
                 row["actions"] = []
-                push_or_pat(gym, renderer, decisions, allow_pat=motion=="push-or-pat", trace=row["actions"])
+                tuck = motion == "push-and-tuck"
+                push_or_pat(gym, renderer, decisions, allow_pat=motion!="push-only",
+                            tuck=tuck, trace=row["actions"])
             else:
                 attempt(gym, renderer, motion, decisions)
         # Return gradually to the parked posture, then observe five seconds hands off.
@@ -131,7 +133,7 @@ def main():
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--seeds", type=int, default=1)
     parser.add_argument("--decisions", type=int, default=12)
-    parser.add_argument("--motions", choices=(*MOTIONS, "palm-sweep", "surface-drag", "palm-first", "front-edge-push", "front-edge-glide", *END_GLIDES, "push-only", "push-or-pat"), nargs="+", default=MOTIONS)
+    parser.add_argument("--motions", choices=(*MOTIONS, "palm-sweep", "surface-drag", "palm-first", "front-edge-push", "front-edge-glide", *END_GLIDES, "push-only", "push-or-pat", "push-and-tuck"), nargs="+", default=MOTIONS)
     parser.add_argument("--families", choices=(*KINDS, "caught-end"), nargs="+", default=KINDS)
     parser.add_argument("--stance", choices=("front", "left-end", "right-end"))
     parser.add_argument("--matched-idle", action="store_true", help="Replay each start with hands parked for the same number of accepted physics ticks")
