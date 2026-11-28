@@ -96,7 +96,7 @@ def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=
     return np.max(np.linalg.norm(stroke-gym.data.site_xpos[gym.palms], axis=1)) < .004
 
 
-def lower_palms(gym, grid, row):
+def lower_palms(gym, grid, active, row):
     descent_path = []
     row["descent_steps"] = []
     down = np.array([[0.,0.,-1.]]*2)
@@ -110,7 +110,7 @@ def lower_palms(gym, grid, row):
         gaps = np.array([grid.gaps(gym.data, hand)[:2] for hand in range(2)])
         protected = np.array([grid.gaps(gym.data, hand, protected_only=True)[1] for hand in range(2)])
         drop = np.minimum.reduce([gaps[:,0]+.008, gaps[:,1]+.004, protected-wrist_reserve])
-        drop = np.where(np.isfinite(gaps[:,0]), np.clip(drop, 0., max_drop), 0.)
+        drop = np.where(active & np.isfinite(gaps[:,0]), np.clip(drop, 0., max_drop), 0.)
         if drop.max() < .004:
             break
         before_z = gym.data.site_xpos[gym.palms,2].copy()
@@ -131,10 +131,10 @@ def lower_palms(gym, grid, row):
     return descent_path, gaps
 
 
-def correct_with_palms(gym, grid, correction, gaps, descent_path, row):
+def correct_with_palms(gym, grid, correction, gaps, descent_path, active, row):
     row["slide_steps"] = []
     protected = np.array([grid.gaps(gym.data, hand, protected_only=True)[1] for hand in range(2)])
-    moving = (gaps[:,0] < .005) & (gaps[:,1] > -.006) & (protected > .008)
+    moving = active & (gaps[:,0] < .005) & (gaps[:,1] > -.006) & (protected > .008)
     row["moving_hands"] = moving.tolist()
     if np.any(moving):
         correction3 = np.column_stack((correction, np.zeros(2)))
@@ -153,27 +153,27 @@ def correct_with_palms(gym, grid, correction, gaps, descent_path, row):
         row.setdefault("result", "contact height missed")
 
 
-def approach_slide(gym, grid, hover, joints, waypoints, row):
+def approach_slide(gym, grid, hover, joints, waypoints, active, row):
     """Execute the rehearsed approach, then compensate for loaded arm tracking."""
-    if approach_face(gym, grid, hover, joints, waypoints, row) or "result" in row:
+    if approach_face(gym, grid, hover, joints, waypoints, row, active=active) or "result" in row:
         return
-    delta = hover - gym.data.site_xpos[gym.palms]
+    delta = (hover - gym.data.site_xpos[gym.palms])*active[:,None]
     distance = np.linalg.norm(delta, axis=1)
     row["hover_steps"] = []
     slide_palms(gym, hover, delta/np.maximum(distance[:,None], 1e-9), waypoints,
                row["hover_steps"], max_steps=12, grid=grid)
     actual = gym.data.site_xpos[gym.palms]
-    lateral_error = np.max(np.linalg.norm(actual[:,:2]-hover[:,:2], axis=1))
-    clearance = min(min(grid.gaps(gym.data, h)[:2]) for h in range(2))
+    lateral_error = np.max(np.linalg.norm(actual[active,:2]-hover[active,:2], axis=1))
+    clearance = min(min(grid.gaps(gym.data, h)[:2]) for h in np.flatnonzero(active))
     row["actual_hover_xy_error_mm"] = round(1000*lateral_error,1)
     row["actual_hover_clearance_mm"] = round(1000*clearance,1) if np.isfinite(clearance) else None
     if lateral_error > .065 or clearance < .006:
         row["result"] = "hover unreachable"
 
 
-def execute_slide(gym, renderer, grid, points, heights, hover, joints, center, yaw, target, row, *, refresh_depth=False):
+def execute_slide(gym, renderer, grid, points, heights, hover, joints, center, yaw, target, active, row, *, refresh_depth=False):
     approach = []
-    approach_slide(gym, grid, hover, joints, approach, row)
+    approach_slide(gym, grid, hover, joints, approach, active, row)
     if "result" not in row and refresh_depth:
         try:
             _, _, fresh_points, fresh_heights = gym.survey(renderer, mask_robot=True)
@@ -189,13 +189,13 @@ def execute_slide(gym, renderer, grid, points, heights, hover, joints, center, y
         row["phase"] = "descent"
         gym.peak_hand[:] = 0.
         before = gym.joint_guard.contact_impulse.copy()
-        descent, gaps = lower_palms(gym, contact_grid, row)
+        descent, gaps = lower_palms(gym, contact_grid, active, row)
         row["phase"] = "correct"
         xy = gym.data.site_xpos[gym.palms,:2]
         c, s = np.cos(yaw), np.sin(yaw)
         local = (xy-center) @ np.array([[c,-s],[s,c]])
         correction = target+local-xy
-        correct_with_palms(gym, contact_grid, correction, gaps, descent, row)
+        correct_with_palms(gym, contact_grid, correction, gaps, descent, active, row)
         impulse = gym.joint_guard.contact_impulse-before
         row["contact_peak_N"] = gym.peak_hand.round(2).tolist()
         row["palm_impulse_Ns"] = impulse[1].round(3).tolist()

@@ -64,12 +64,14 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
             if encoder_slide:
                 choose_slide_patches(gym, grid, points, z, xy, surface, plans, frame)
                 row["patch_xy_m"] = (xy-gym.target).round(3).tolist()
-            if any(p is None for p in plans):
+            active = np.array([plan is not None for plan in plans])
+            if not (active.any() if end else active.all()):
                 row["result"] = "palm outside observed slab"
                 break
-            rotations = np.array([p[1] for p in plans])
-            touch_z = np.array([p[2] for p in plans])
-            row["contact_plan"] = [p[3] for p in plans]
+            row["contact_plan"] = [p[3] if p is not None else None for p in plans]
+            if not encoder_slide:
+                rotations = np.array([p[1] for p in plans])
+                touch_z = np.array([p[2] for p in plans])
         elif follow_surface:
             wrist_errors = []
             for hand in range(2):
@@ -100,8 +102,10 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
         hover = np.column_stack((xy,surface+.105))
         row["phase"] = "approach"
         if encoder_slide:
-            joints = np.concatenate([plan[4] for plan in plans])
-            execute_slide(gym, renderer, grid, points, z, hover, joints, center, yaw, target, row,
+            hover[~active] = gym.data.site_xpos[gym.palms][~active]
+            joints = np.concatenate([plan[4] if plan is not None else gym.data.ctrl[arm]
+                                     for arm, plan in zip(gym.arm, plans)])
+            execute_slide(gym, renderer, grid, points, z, hover, joints, center, yaw, target, active, row,
                           refresh_depth=refresh_depth)
             gym.advance(250)
             if "result" in row:

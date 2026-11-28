@@ -57,13 +57,16 @@ def _connect_tree(start, goal, limits, clear_segment):
     return None
 
 
-def approach_face(gym, grid, targets, goal, path, row):
+def approach_face(gym, grid, targets, goal, path, row, *, active=None):
     arms = np.concatenate(gym.arm)
     addresses = gym.qpos_addresses[arms]
     start = gym.data.ctrl[arms].copy()
     ik = gym.ik
     ik.qpos[:] = gym.data.qpos
     limits = gym.model.jnt_range[gym.joints[arms]]
+    if active is not None:
+        parked = np.repeat(~active, [len(arm) for arm in gym.arm])
+        limits[parked] = start[parked, None]
 
     model = gym.model
     distal = [geom for shapes in grid.hands for geom, _, _ in shapes]
@@ -137,4 +140,4 @@ def approach_face(gym, grid, targets, goal, path, row):
             gym.move_joints(command, 400, increment=.18)
     error = np.linalg.norm(gym.data.site_xpos[gym.palms]-targets,axis=1)
     row["outside_error_mm"] = (error*1000).round(1).tolist()
-    return max(error) < .022
+    return max(error if active is None else error[active]) < .022
