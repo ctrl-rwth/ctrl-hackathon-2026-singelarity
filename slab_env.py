@@ -613,11 +613,11 @@ def episode(arguments):
     first time the pose it SEES satisfies ready_to_press: ("in line" or "out of line" by the true
     pose, sweeps made by then), or None if it never stopped. The episode itself runs on regardless.
     """
-    policy, seed, case, candidates, stance, sample, drags, slab, hands, filled, ends = arguments
+    policy, seed, case, candidates, stance, sample, drags, slab, hands, filled, ends, horizon = arguments
     model = load_policy(policy) if policy not in ("random", "planner") else None
     camera = "confidence" if model is not None and policy_inputs(model) == 6 else "fixed"
     hands = hands if model is None else (1 if policy_outputs(model) == 4 else 2)
-    env = SlabEnv(stance, drags=drags, camera=camera, slab=slab, hands=hands, filled_tray=filled, ends=ends)
+    env = SlabEnv(stance, horizon=horizon, drags=drags, camera=camera, slab=slab, hands=hands, filled_tray=filled, ends=ends)
     rng = np.random.default_rng(seed + 1000)
     obs = env.reset(seed=seed, case=case)
     info, used, seen, shown = {"outcome": "on top"}, 0, {"in line": False, "stop": None}, Seen(model)
@@ -724,6 +724,7 @@ def main():
     parser.add_argument("--slab", choices=("bends", "mix", "legacy", "rigid", "coupled-strips", "biaxial", "biaxial-firm"), default="bends",
                         help="Slab model: bends or mix (slab_model.py), or one of sim/flexible_slab.py's (rigid = legacy)")
     parser.add_argument("--filled-tray", action="store_true", help="The second tray holds a seated slab; use with --case seam")
+    parser.add_argument("--horizon", type=int, default=10, help="Sweeps per episode")
     parser.add_argument("--ends", metavar="OUTCOMES", help="Outcomes that end an episode, joined by commas, e.g. seated,off: the "
                         "episode then goes on after the far edge has dropped in (default: every outcome but 'on top')")
     parser.add_argument("--hands", type=int, choices=(1, 2), default=1, help="Hands per sweep for the random and planner "
@@ -774,7 +775,7 @@ def main():
         camera = "confidence" if model is not None and policy_inputs(model) == 6 else "fixed"
         hands = args.hands if model is None else (1 if policy_outputs(model) == 4 else 2)
         env = SlabEnv(args.stance, drags=not args.no_drags, camera=camera, slab=args.slab, hands=hands, filled_tray=args.filled_tray,
-                      ends=args.ends.split(",") if args.ends else None)
+                      ends=args.ends.split(",") if args.ends else None, horizon=args.horizon)
         shown = Seen(model)
         rng = np.random.default_rng(args.seed + 1000)
         obs = env.reset(seed=args.seed, case=args.case)
@@ -806,7 +807,8 @@ def main():
 
     for policy in ([] if args.policy_only else ["random", "planner"]) + ([args.policy] if args.policy else []):
         jobs = [(policy, args.seed + i, args.case, args.candidates, args.stance, args.sample, not args.no_drags, args.slab,
-                 args.hands, args.filled_tray, args.ends.split(",") if args.ends else None) for i in range(args.episodes)]
+                 args.hands, args.filled_tray, args.ends.split(",") if args.ends else None, args.horizon)
+                for i in range(args.episodes)]
         with Pool(args.workers) as pool:
             results = pool.map(episode, jobs)
         counts = Counter(result[0] for result in results)
