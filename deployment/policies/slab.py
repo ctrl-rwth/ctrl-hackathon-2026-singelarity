@@ -1,5 +1,8 @@
 """Line the slab up over its cavity with sweeps chosen by the PPO policy from slab_env.py.
 
+A policy with 4 outputs sweeps with one hand at a time; one with 8 outputs uses both hands at
+once: each pushes, or holds the slab down while the other pushes, or stays up.
+
     arms out sideways and over the tray
     repeat:  read the slab pose  ->  policy picks a sweep  ->  plan it for the arms  ->  sweep
     until the pose is ready for pressing, the sweeps run out or nothing new arrives
@@ -18,12 +21,22 @@ across the tray, positive away from the robot. yaw: anticlockwise seen from abov
 of the image. A pose is used only if it is newer than the end of the last sweep. To test without
 vision, write the file by hand:  python slab_policy.py pose 4 -6 12
 
+The file may also carry "confidence": how good this pose is, from 1 (about half a centimetre and
+one degree) down to 0.1 (about 3 cm and 8 degrees). Only policies trained with the camera model
+(six inputs) use it; without it the "confidence" setting below is taken.
+
 Settings come from deployment/slab.json if it exists (all optional):
 
     {"policy": "runs/slab_ppo/best.zip",       policy file: .zip from slab_env.py or .npz from slab_mjlab.py;
                                                without one the arms only go to the waiting pose and back
      "sample": false,                          false: the policy's most likely sweep, the same for the same pose;
                                                true: draw each sweep from the policy's distribution
+     "drags": true,                            false: push-only. A hand that would press on top of the slab and drag
+                                               it stays up instead (one hand: another sweep is drawn)
+     "stop": "ready",                          when to stop sweeping: "ready" = the pose is lined up for pressing;
+                                               "seated" = the pose file says "seated": true (vision sees the slab
+                                               flush with the rim), for policies that seat the slab themselves
+     "confidence": 0.5,                        pose quality to assume when the pose file gives none
      "pose_file": "deployment/logs/slab_pose.json",
      "max_sweeps": 10, "pose_timeout": 60,     10 sweeps is what the policy was trained with
      "model_dir": "../ctrl-hackathon-2026/insulate-the-wall/inspire-hand-dfq",
@@ -61,7 +74,7 @@ from .router import PRIMITIVE_SKILLS, build_router
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_SKILL_FILES = {
-    "align_front": "runs/5090_live/v2_single_ready_iter75.npz",
+    "align_front": "runs/5090_live/v4_g1_safe_tight_iter125.npz",
     "pull_back": "runs/5090_live/v3_single_tight_pull_iter125.npz",
     "seam_bridge": "runs/5090_live/v2_s2_seam_iter50.npz",
 }
@@ -69,8 +82,12 @@ DEFAULTS = {
     "policy": None,
     "skills": None,
     "router": "heuristic",
+    "primitives": False,
     "adjacent_tray_filled": False,
     "sample": False,
+    "drags": True,
+    "stop": "ready",
+    "confidence": 0.5,
     "pose_file": "deployment/logs/slab_pose.json",
     "max_sweeps": 14,
     "pose_timeout": 60.0,
@@ -79,6 +96,7 @@ DEFAULTS = {
     "hand_q": None,
     "finish_press": False,
     "finish_press_passes": 1,
+    "max_length": None,
 }
 
 
@@ -236,23 +254,85 @@ class SlabSweepPolicy:
         print(f"slab policy: {text}", flush=True)
 
     def _pose(self, player, after):
-        """Wait, holding still, for a slab pose newer than `after`. Returns (along, across, yaw) in
-        metres and radians, or None when none arrives in time."""
+        """Wait, holding still, for a slab pose newer than `after`. Returns (along, across, yaw,
+        confidence) in metres and radians, or None when none arrives in time."""
         deadline = time.time() + self.cfg["pose_timeout"]
         while time.time() < deadline:
             try:
                 pose = json.loads(self.pose_file.read_text())
                 if pose["t"] > after:
-                    return pose["along_cm"] / 100, pose["across_cm"] / 100, np.radians(pose["yaw_deg"])
+                    return (pose["along_cm"] / 100, pose["across_cm"] / 100, np.radians(pose["yaw_deg"]),
+                            float(pose.get("confidence", self.cfg["confidence"])), bool(pose.get("seated", False)))
             except (OSError, ValueError, KeyError):
                 pass                                              # no file yet, or caught half-written
             player.hold(0.2, label="waiting for a slab pose")
         return None
 
+    def _plan(self, pose, number, rng):
+        """The policy's sweep for this slab pose, planned for the arms: (choice, plan).
+
+        If no hand would move, a drag comes up while drags are off, or the arms cannot make the
+        sweep, sweeps drawn from the policy's distribution are tried instead: up to 20 draws and
+        3 failed plans. (None, None) when none of them works. For a two-hand policy the plan is
+        a list of two (None for a hand that stays up) and choice["roles"] says what each does.
+        """
+        left = 1 - (number - 1) / self.cfg["max_sweeps"]
+        sample, failed, shortest = bool(self.cfg["sample"]), 0, self.slab_policy.SHORTEST
+        as_sweep = lambda c: (c["x"], c["y"], c["height_above_rim"], c["heading"], c["length"])
+        for _ in range(20):
+            choice = self.slab_policy.decide(self.ppo, *pose[:3], sweeps_left=left, sample=sample, confidence=pose[3],
+                                             history=self._history(pose))
+            sample = True                                         # every further try is drawn at random
+            if "sweeps" in choice:                                # both hands: the rule of slab_env.SlabEnv.roles
+                choice["roles"] = [("move" if self.cfg["drags"] or not c["on_top"] else None) if c["length"] >= shortest
+                                   else ("hold" if c["on_top"] else None) for c in choice["sweeps"]]
+                if "move" not in choice["roles"]:
+                    continue
+                try:
+                    return choice, self.press.plan_sweeps(self.hand, self.checker, self.press_cfg, self.layout,
+                                                          [as_sweep(c) for c in choice["sweeps"]], choice["roles"], rng)
+                except self.g.Abort as problem:
+                    failed += 1
+                    self._note(f"sweep {number}: the arms cannot make the two-hand sweep ({problem}); trying another")
+            elif choice["length"] >= shortest and (self.cfg["drags"] or not choice["on_top"]):
+                sweep = as_sweep(choice)
+                try:
+                    return choice, self.press.plan_sweep(self.hand, self.checker, self.press_cfg, self.layout, sweep, rng)
+                except self.g.Abort as problem:
+                    failed += 1
+                    self._note(f"sweep {number}: the arms cannot sweep from ({sweep[0]:+.2f}, {sweep[1]:+.2f}) m "
+                               f"towards {np.degrees(sweep[3]):+.0f} deg ({problem}); trying another")
+            if failed >= 3:
+                break
+        return None, None
+
+    def _history(self, pose):
+        """For policies that take it: their last action and how the slab pose changed since then."""
+        if self.acted is None:
+            return None
+        before, action = self.acted
+        return action, (pose[0] - before[0], pose[1] - before[1]), pose[2] - before[2]
+
+    def _both(self, player, number, choice, planned):
+        """Announce and play a two-hand sweep."""
+        told = []
+        for name, c, role, plan in zip(("left", "right"), choice["sweeps"], choice["roles"], planned):
+            if role == "move":
+                told.append(f"{name} {'drags on top' if c['on_top'] else 'pushes'} from ({c['x']:+.2f}, {c['y']:+.2f}) m, "
+                            f"{100 * plan['covered']:.0f} cm towards {np.degrees(c['heading']):+.0f} deg")
+            else:
+                told.append(f"{name} holds the slab down at ({c['x']:+.2f}, {c['y']:+.2f}) m" if role == "hold" else f"{name} stays up")
+        self._note(f"sweep {number}: " + "; ".join(told))
+        result = self.press.run_sweeps(player, self.hand, self.press_cfg, planned)
+        self._note(f"sweep {number}: covered " + ", ".join(f"{side} {hand['covered_cm']:.0f} cm" for side, hand in
+                                                           result["hands"].items() if hand["role"] == "move")
+                   + (f", stopped: {result['stopped']}" if result["stopped"] else ""))
+
     def _sequence(self):
         g, press, slab_policy, cfg = self.g, self.press, self.slab_policy, self.press_cfg
         player = g.Player(self.robot, self.wrist, speed=cfg.speed)
         rng = np.random.default_rng(0)
+        self.acted = None                                         # (slab pose, action) of the last sweep made
         home = self.robot.state()[0]
         try:
             player.engage()
@@ -276,12 +356,19 @@ class SlabSweepPolicy:
                         float(np.degrees(slab_policy.wrap(pose[2] - prev_pose[2]))), 2
                     )
 
-                is_ready = slab_policy.ready_to_press(pose[:2], pose[2])
+                pose3 = pose[:3]
+                conf = float(pose[3]) if len(pose) > 3 else float(self.cfg.get("confidence", 0.5))
+                vision_seated = bool(pose[4]) if len(pose) > 4 else False
+                if self.cfg.get("stop") == "seated" and vision_seated:
+                    self._note("vision reports the slab seated")
+                    break
+
+                is_ready = slab_policy.ready_to_press(pose3[:2], pose3[2])
                 if self.router is not None:
                     state = {
-                        "along_cm": float(pose[0] * 100.0),
-                        "across_cm": float(pose[1] * 100.0),
-                        "yaw_deg": float(np.degrees(slab_policy.wrap(pose[2]))),
+                        "along_cm": float(pose3[0] * 100.0),
+                        "across_cm": float(pose3[1] * 100.0),
+                        "yaw_deg": float(np.degrees(slab_policy.wrap(pose3[2]))),
                         "ready_to_press": is_ready,
                         "sweeps_used": number - 1,
                         "max_sweeps": int(self.cfg["max_sweeps"]),
@@ -319,7 +406,7 @@ class SlabSweepPolicy:
                         from sim.motion_primitives import execute_primitive
                         self._note(f"sweep {number} [primitive:{decision.skill}]: executing physical primitive")
                         try:
-                            pres = execute_primitive(decision.skill, player, self.hand, self.checker, cfg, self.layout, pose, rng=rng)
+                            pres = execute_primitive(decision.skill, player, self.hand, self.checker, cfg, self.layout, pose3, rng=rng)
                             consecutive_aborts = 0
                             recent_sweeps.append({"sweep": number, "skill": decision.skill,
                                                   "covered_cm": float(pres.get("covered_cm", 0.0)),
@@ -331,7 +418,7 @@ class SlabSweepPolicy:
                             self._note(f"sweep {number} primitive guard triggered ({problem}): recovering to hover")
                             player.target = player.robot.state()[0].copy()
                             player.move([self.layout["transit"][-1]], label="recover")
-                        prev_pose, last_action = pose, np.zeros(4, dtype=np.float32)
+                        prev_pose, last_action = pose3, np.zeros(4, dtype=np.float32)
                         last = time.time()
                         continue
                     active_skill = decision.skill
@@ -354,11 +441,21 @@ class SlabSweepPolicy:
                 if prev_pose is None:
                     history = (np.zeros(4, dtype=np.float32), np.zeros(2, dtype=np.float32), 0.0)
                 else:
-                    history = (last_action, np.array(pose[:2]) - np.array(prev_pose[:2]), pose[2] - prev_pose[2])
-                choice = slab_policy.decide(active_policy, *pose, sweeps_left=1 - (number - 1) / self.cfg["max_sweeps"],
-                                            sample=use_sample, history=history, max_length=self.cfg.get("max_length"))
-                prev_pose = pose
+                    history = (last_action, np.array(pose3[:2]) - np.array(prev_pose[:2]), pose3[2] - prev_pose[2])
+                choice = slab_policy.decide(active_policy, *pose3, sweeps_left=1 - (number - 1) / self.cfg["max_sweeps"],
+                                            sample=use_sample, confidence=conf, history=history,
+                                            max_length=self.cfg.get("max_length"))
+                prev_pose = pose3
                 last_action = np.asarray(choice["action"][:4], dtype=np.float32)
+                self.acted = (pose, last_action)
+                if "sweeps" in choice and not choice.get("bimanual"):
+                    _, planned = self._plan(pose, number, rng)
+                    if planned is None:
+                        self._note(f"sweep {number}: found no two-hand sweep the arms can make: going back")
+                        break
+                    self._both(player, number, choice, planned)
+                    last = time.time()
+                    continue
                 sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
                 kind = ("two-hand " if choice.get("bimanual") else "") + ("drag on top" if choice["on_top"] else "side push")
                 self._note(f"sweep {number} [{active_skill}]: {kind} from ({sweep[0]:+.2f}, {sweep[1]:+.2f}) m, "

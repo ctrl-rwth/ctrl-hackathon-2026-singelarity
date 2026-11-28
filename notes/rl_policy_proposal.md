@@ -3,7 +3,27 @@
 Status 2026-11-28. Where the RL work stands, what the training environment has to contain so a
 policy survives the move to the robot, and in which order to build it. Written from the
 discussion between the user, the Claude sessions working on `slab_env.py` / `slab_mjlab.py`, and
-a Gemini review.
+a Gemini review; the design below is what Claude and Gemini agreed on after three rounds.
+
+## Agreed design in five lines
+
+1. **Policy and stances**: one stance-conditioned continuous sweep policy (GPU, asymmetric
+   critic) plus an outer stance switcher (critic value with walk cost and hysteresis, compared
+   against a reach-table rule), which also runs inside training episodes with 10-15% random switches.
+2. **Observation and noise**: slab offset, yaw (as sin/cos of 2 yaw), confidence, sweeps left;
+   edge heights only for scenario 2. Noise level drawn per episode (0.5-3 cm, 1-8 deg) and reported
+   by the confidence input, missed detections with confidence 0, error split into a fixed bias per
+   stance plus per-step jitter.
+3. **Executor**: sweeps cut by the `tools/sweep_reach.py` table, queried at the start point
+   relative to the robot's true (perturbed) placement; drag force 12-22 N per episode; `press.py`
+   verified on the real G1 before level B is trusted.
+4. **Contacts**: a people-only bench test first (edge push-in force, fist drag on rails,
+   wool-on-wool sliding, tilt friction); the simulated slab moves from 2 mm clearance per side to
+   an exact fit calibrated by that test; a push-only GPU ablation decides whether drags stay.
+5. **Termination and success**: an episode ends when `slab_policy.ready_to_press` holds for the
+   OBSERVED pose (only with confidence above a minimum) or the slab is off; the reward uses the true
+   outcome: seated, near edge up, or aligned and supported over the cavity within the tolerances
+   `press.py` actually seats on the rig. Both success definitions are reported until the fit is fixed.
 
 ## Where we are
 
@@ -31,6 +51,19 @@ Scores on the same 288 starts (72 per start case), most likely sweep, with
 
 No policy solves "away" starts from the single front stance. Later CPU checkpoints drift towards
 drags the arms can only partly make (76% full sweeps for the last weights).
+
+Sensitivity of `pinned-0303` (CPU env, most likely sweeps, the three solvable start kinds):
+
+- **Camera noise** (96 starts): 0.4 cm / 1 deg 79 solved, 1.2 cm / 3 deg 70, 2.4 cm / 6 deg 64,
+  4 cm / 10 deg 49; turned starts lose most. Target for perception: about 1 cm / 3 deg.
+- **Hand friction** fixed at 0.3 to 1.4 changes nothing: drags work because the box sinks into the
+  slab's top, not by friction.
+- **Force limits** down to 15 N push and 15 N press cost nothing. With the slab across the cavity,
+  pushing the hand 5 cm into its top takes only about 13 N, because the slab bends.
+- **Sweeps needed**: of 96 solvable starts, 32 are done within 4 sweeps, 54 within 6, 79 within 10.
+- **Fit**: `flexible_slab.py` makes the slab 4 mm smaller than the cavity (2 mm per side); the
+  real slab matches the cavity exactly, so the simulation lets the slab drop in where the real one
+  may stay on the rails.
 
 ## Two scenarios
 
@@ -65,10 +98,13 @@ fitted to real data, not by simulating the camera or the whole robot during trai
 ## What goes into the training environment
 
 **Executor**
-- **Arm feasibility cut-off** (done, untested in training): `tools/sweep_reach.py` plans the
+- **Arm feasibility cut-off** (table builder done, not yet used in training): `tools/sweep_reach.py` plans the
   longest sweep with `press.plan_sweep` for a grid of the policy's front-stance actions (26 start
   positions across x 9 depths x 24 headings x push/drag) and stores the length covered.
-  Training cuts each sweep there; sweeps the planner cannot start do nothing. `slab_mjlab.py
+  Training cuts each sweep there; sweeps the planner cannot start do nothing. With placement
+  error, the table is queried at the start point relative to the robot's true placement; on the
+  robot the real planner decides (deployment retries other sweeps when it cannot plan). A margin
+  only if level B shows misses. `slab_mjlab.py
   --arm-reach` uses it; `slab_policy.sweep_limit` will apply the same table (minimum over
   neighbouring cells) in `slab_env`, `sweep_check`, viz and on the robot.
 - **Drag force** randomised per episode, about 12-22 N, never above what the robot applies.
@@ -78,11 +114,13 @@ fitted to real data, not by simulating the camera or the whole robot during trai
 
 **Observation** (actor; the critic keeps the true state)
 - Slab offset and yaw relative to the cavity, a confidence or "not seen" flag, sweeps left.
-- The last sweep and how far the slab moved in response (adapts to unknown friction within an
-  episode). Added as a second input layout; `slab_policy.decide` picks the layout from the
-  policy's input size, so the current 5-number policies keep working.
-- Pose errors from an **error model fitted to the perception module**, not a fixed Gaussian:
-  state-dependent bias, larger errors far from the camera, occasional misses.
+- No last-sweep history for now: friction does not change the outcome in this model, so there
+  is nothing to adapt to. Revisit after the bench test and the push-only ablation. New input
+  layouts are added alongside the old one; `slab_policy.decide` picks the layout from the policy's
+  input size, so the current 5-number policies keep working.
+- Pose errors from an **error model**, later fitted to the perception module: a noise level drawn
+  per episode (0.5-3 cm, 1-8 deg) that the confidence input reports, missed detections with
+  confidence 0, and a fixed bias per stance (registration, placement) on top of per-step jitter.
 - Edge heights relative to the rim only with scenario 2, where the slab hangs from the filled
   tray over the empty cavity. In scenario 1 the failures are slabs still on top when the sweeps
   run out, which heights do not fix.
@@ -97,18 +135,25 @@ fitted to real data, not by simulating the camera or the whole robot during trai
 - One continuous policy conditioned on the stance (one-hot), not a discrete "walk" action
   inside PPO (RSL-RL's PPO is continuous only).
 - An outer layer picks the stance: walk when another stance's critic value exceeds the current
-  one's by more than the cost of walking, or, as a fallback, a rule on the reach tables (stand
-  where the slab's trailing edge is reachable). This keeps the robot from flipping stances; a
-  person can reposition the robot if walking is not ready.
+  one's by more than the cost of walking, with hysteresis. The same switcher runs inside training
+  episodes with 10-15% random switches and the walk cost charged, so the critic learns values
+  under the switching it will see on the robot (purely random teleports would blur them). A rule
+  on the reach tables (stand where the slab's trailing edge is reachable) is the baseline; if it
+  does as well, ship the rule. A person can reposition the robot if walking is not ready.
 - Walking is a jump to the new stance plus placement error and a time cost, not simulated legs.
 - Reach tables for each stance (`tools/sweep_reach.py`, generalised).
 - Curriculum: start from scenario 1 starts, move starts gradually onto the second tray. Leave
   "away" starts out of the scenario 1 mix until stances exist.
 
-**Goal**
-- Today success is "seated" or "near edge up", handed to `press.py`. Later: make "press at a
-  point" an action and reward the final fill measured by the same touch heights the robot
-  records, which is the judged quantity.
+**Termination and goal**
+- End an episode when `slab_policy.ready_to_press` holds for the observed, noisy pose (and the
+  confidence is above a minimum), exactly as the robot decides to stop sweeping; reward by the
+  true outcome. Over- and under-sweeping under noise is then part of training and evaluation.
+- Success: seated, near edge up, or aligned and supported over the cavity within the tolerances
+  `press.py` seats on the rig. With an exact fit the slab may no longer drop in by itself, so both
+  definitions are reported until the fit is calibrated.
+- Later: make "press at a point" an action and reward the final fill measured by the same touch
+  heights the robot records, which is the judged quantity.
 
 ## Fidelity levels
 
@@ -127,16 +172,20 @@ Choose policies by their level B score, not level A.
   simulation the box sinks 3 cm into the soft pads and can catch on the dent; a real fist may
   slip across the wool instead. No simulation has yet run a drag with the real arm against a slab.
 - **Wool on wool** (scenario 2) may grip too hard to slide, or pull the seated slab out with it.
-- **Fit**: if the real slab sits tighter in the cavity than the simulated one, it may perch on
-  the rails where the simulation lets it drop in. To be checked against the slab model.
+- **Fit** (confirmed): the simulated slab has 2 mm clearance per side, the real one fits
+  exactly, so it may stay on the rails where the simulation lets it drop in. Move to zero
+  clearance or a small interference with compliant slab-rail contact, calibrated by the measured
+  push-in force. Until then "near edge up" successes are not trustworthy.
 
-Answers needed before long scenario 2 runs:
-1. **Bench test, ten minutes, by hand**: with a kitchen scale under the hand, push and drag a slab
-   on the rails and on a seated slab at 15-25 N. Does a drag move the slab or slip? Does wool slide
-   on wool without dislodging the slab below? Rough friction values (tilt test: timber, wool on
-   wool, fist on wool).
-2. **Push-only ablation** in `slab_mjlab.py`: if side pushes alone solve scenario 1, drop drags,
-   the move least likely to transfer.
+In this order:
+1. **Bench test, by hand, first and in parallel with everything else**: force to push a flush or
+   proud edge past the rail into the cavity; does a fist drag at 15-22 N move the slab on the rails
+   or slip; does wool slide on wool without dislodging the slab below (gates all scenario 2 work);
+   tilt-test friction (timber, wool on wool, fist on wool).
+2. **Fix the fit** in the slab model with that push-in force.
+3. **Push-only ablation** in `slab_mjlab.py`: if side pushes alone solve scenario 1, drop drags,
+   the move least likely to transfer; drags stay only if the bench test shows a fist dents and
+   carries the slab.
 3. Free-air runs of `press.py` calibrate / sweep on the robot, to confirm the force and tracking
    limits that training assumes.
 
@@ -172,10 +221,12 @@ Plus the known-pose recordings above, from which the error model for training is
 
 ## Next steps
 
-1. Finish the front-stance reach table; commit it next to `slab_policy.py`.
-2. GPU runs: with the cut-off and 12-22 N drags; push-only ablation; without "away" starts.
-3. Bench test and friction measurements (people).
-4. Last-sweep-and-displacement observation in both environments.
-5. Scenario 2: feasibility check of a push sequence across stances, then stance reach tables,
-   filled second tray in the scene, stance-conditioned training with the outer stance layer.
-6. Combined G1 + soft slab scene (level B) for validation and recordings.
+1. Bench test and friction measurements (people), now.
+2. Finish the front-stance reach table; commit it next to `slab_policy.py`.
+3. GPU runs: with the cut-off and 12-22 N drags; push-only ablation; without "away" starts;
+   episodes ended by `ready_to_press` on the observed pose; noise model with confidence.
+4. Exact-fit slab once the push-in force is measured; rerun the comparison.
+5. `press.py` calibrate and free-air sweeps on the robot before level B results are trusted.
+6. Scenario 2: feasibility check of a push sequence across stances, then stance reach tables,
+   filled second tray in the scene, stance-conditioned training with the outer stance switcher.
+7. Combined G1 + soft slab scene (level B) for validation and recordings.

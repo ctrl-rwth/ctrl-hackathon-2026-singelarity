@@ -96,6 +96,8 @@ class Checker:
         self.closed = cfg.sim_fingers
         self.margin = 0.008
         self.model.geom_margin[:] = self.margin
+        if cfg.slab_on_top is not None:                           # the box where a slab on the rims may lie
+            self.model.geom_conaffinity[self.model.geom("slab_zone").id] = 1
         self.neighbours = set()
         self.neighbours = self.touching(g.PARK)
 
@@ -111,7 +113,7 @@ class Checker:
             contact = self.data.contact[i]
             a, b = sorted(self.model.body(self.model.geom_bodyid[geom]).name for geom in (contact.geom1, contact.geom2))
             same_hand = a[:2] in ("L_", "R_") and a[:2] == b[:2]
-            if contact.dist < self.margin and not same_hand and (slab or "slab" not in (a, b)):
+            if contact.dist < self.margin and not same_hand and (slab or not {"slab", "slab_zone"} & {a, b}):
                 pairs.add((a, b))
         return pairs - self.neighbours
 
@@ -276,7 +278,7 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng, twist=None, on_top=None):
             poses.append(with_arm(ready, pose, side))
         return poses
 
-    twist = np.radians(cfg.sweep_twist_deg) if twist is None else twist  # the waist may turn towards the working arm
+    twist = np.radians(cfg.sweep_twist_deg) if twist is None else twist    # the waist may turn towards the working arm
     def way_in(pose, travelled):
         """Knots from the waiting pose down to `pose`: straight down from above if the arm can do
         that, otherwise any clear path (the slab is not in the way of a path that ends on it)."""
@@ -400,6 +402,120 @@ def run_sweep(player, body, cfg, plan_):
         player.back_to(waiting, label="sweep retreat", gain=soft)   # back the way it came
     else:
         player.move(plan_["leave"], label="sweep back", gain=soft)
+    return result
+
+
+def together(base, paths):
+    """Knots for several arms moving at once. Knot i takes each arm's i-th pose; an arm whose path
+    is shorter stays at its last pose, and one with no path stays as it is in `base`, which also
+    gives every other joint. `paths` is a list of (side, knots)."""
+    knots = []
+    for index in range(max((len(path) for _, path in paths), default=0)):
+        knot = np.array(base, float)
+        for side, path in paths:
+            if path:
+                knot[g.SIDES[side]] = path[min(index, len(path) - 1)][g.SIDES[side]]
+        knots.append(knot)
+    return knots
+
+
+def plan_sweeps(body, checker, cfg, layout, sweeps, roles, rng):
+    """Arm poses for both hands sweeping at once, as slab_env.py does it with two hands.
+
+    `sweeps` holds each hand's (x, y, height above the rim, heading, length), the left hand's
+    first. `roles` says what each does: "move" (push or drag), "hold" (come down on the slab and
+    press there while the other hand moves) or None (stay up). Each arm is planned on its own with
+    the waist kept still, because the two cannot both have it turn their way; then the two arms'
+    poses are checked together. Returns the two plans (None for a hand that stays up), each as
+    plan_sweep gives it plus "role", or raises Abort.
+    """
+    plans = []
+    for sweep, role in zip(sweeps, roles):
+        if role is None:
+            plans.append(None)
+            continue
+        x, y, height, heading, length = sweep
+        plan = plan_sweep(body, checker, cfg, layout, (x, y, height, heading, length if role == "move" else 0.0), rng, twist=0.0)
+        plan["role"] = role
+        plans.append(plan)
+    acting = [plan for plan in plans if plan]
+    if not any(plan["role"] == "move" for plan in acting):
+        raise g.Abort("neither hand moves in this sweep")
+    if len({plan["side"] for plan in acting}) < len(acting):
+        raise g.Abort("both sweeps fall to the same hand")
+    ready = layout["ready"]
+    down = together(ready, [(plan["side"], plan["enter"]) for plan in acting])
+    along = together(down[-1], [(plan["side"], plan["along"]) for plan in acting])
+    up = together((along or down)[-1], [(plan["side"], plan["leave"]) for plan in acting])
+    for knot in down + along + up:
+        if not checker.clear(knot):
+            raise g.Abort("the two arms get in each other's way in this sweep")
+    return plans
+
+
+def run_sweeps(player, body, cfg, plans):
+    """Play a planned two-hand sweep from the waiting pose and come back to it. Returns what happened.
+
+    A holding hand comes down first and stops when it presses on the slab. The moving hands then
+    come down together and sweep at the same pace; one that is done first stays where it is until
+    the other has finished. They lift, and the holding hand lifts last. If a moving hand meets
+    resistance on its way down, or the push on a hand passes cfg.push_force, both arms go back the
+    way they came.
+    """
+    acting = [plan for plan in plans if plan]
+    holds, movers = [p for p in acting if p["role"] == "hold"], [p for p in acting if p["role"] == "move"]
+    soft = np.ones(17)
+    for plan in acting:
+        soft[g.SIDES[plan["side"]]] = cfg.press_gain
+    waiting = player.target.copy()
+    result = {"hands": {plan["side"]: {"role": plan["role"], "covered_cm": 0.0} for plan in acting}, "stopped": None}
+    paths = lambda chosen, part: [(plan["side"], plan[part]) for plan in chosen]
+
+    for plan in holds:                                            # meeting the slab is what a hold is for
+        touch = Touch(body, cfg, plan["side"], cfg.force)
+        met = player.move(together(player.target, paths([plan], "enter")), label="hold down", speed=cfg.press_speed,
+                          gain=soft, guard=touch, settle=0.3) == "guard"
+        result["hands"][plan["side"]]["pressing"] = met
+
+    touches = [Touch(body, cfg, plan["side"], cfg.force) for plan in movers]
+
+    def obstacle(q, q_des, kp):
+        seen = [touch(q, q_des, kp) for touch in touches]
+        return max(value for value, _ in seen), any(stop for _, stop in seen)
+
+    if player.move(together(player.target, paths(movers, "enter")), label="sweep down", speed=cfg.press_speed, gain=soft,
+                   guard=obstacle, settle=0.3) == "guard":
+        result["stopped"] = "met resistance on the way down"
+    elif any(plan["along"] for plan in movers):
+        zero, peak = {plan["side"]: [] for plan in movers}, {plan["side"]: 0.0 for plan in movers}
+
+        def pushing(q, q_des, kp):                                 # stop if the slab pushes back too hard on either hand
+            worst, stop = 0.0, False
+            for plan in movers:
+                side = plan["side"]
+                force = -body.push_force(side, q, (kp * (q_des - q))[g.SIDES[side]], plan["direction"])
+                if len(zero[side]) < 10:
+                    zero[side].append(force)
+                    continue
+                net = force - np.median(zero[side])
+                peak[side], worst, stop = max(peak[side], net), max(worst, net), stop or net > cfg.push_force
+            return worst, stop
+
+        starts = {plan["side"]: body.contact(plan["side"], player.robot.state()[0])[0] for plan in movers}
+        if player.move(together(player.target, paths(movers, "along")), label="sweep", speed=cfg.press_speed, gain=soft,
+                       guard=pushing, settle=0.3) == "guard":
+            result["stopped"] = "push force limit"
+        now = player.robot.state()[0]
+        for plan in movers:
+            side = plan["side"]
+            result["hands"][side]["covered_cm"] = round(100 * float(np.linalg.norm((body.contact(side, now)[0] - starts[side])[:2])), 1)
+            result["hands"][side]["peak_push_n"] = round(peak[side], 1)
+    if result["stopped"]:
+        player.back_to(waiting, label="sweep retreat", gain=soft)   # back the way they came
+    else:
+        player.move(together(player.target, paths(movers, "leave")), label="sweep back", gain=soft)
+        if holds:
+            player.move(together(player.target, paths(holds, "leave")), label="hold back", gain=soft)
     return result
 
 
@@ -537,6 +653,15 @@ def add_scene(cfg):
                       mass=str(mass), rgba="0.62 0.50 0.36 1", contype="0", conaffinity="1")
         ET.SubElement(root.find("actuator"), "position", name="slab_hold", joint="slab_hinge", kp="3000", kv="60",
                       forcerange=f"{-hold:.3f} {hold:.3f}")
+        if cfg.slab_on_top is not None:
+            # Where a slab that still lies on the rims may be: over the first tray, up to
+            # cfg.slab_on_top towards the robot beyond the tray's edge, 20 cm either way along it.
+            # Only the collision checker sees this box; the simulated robot passes through it.
+            reach, top = cfg.slab_on_top, depth + 0.03
+            zone = ET.SubElement(frame, "body", name="slab_zone")
+            ET.SubElement(zone, "geom", name="slab_zone", type="box", rgba="0.62 0.50 0.36 0.15", contype="0", conaffinity="0",
+                          pos=f"{(width - reach) / 2:.4f} 0 {cfg.rim_height + top / 2:.4f}",
+                          size=f"{(width + reach) / 2:.4f} {TRAY['inner_length'] / 2 + 0.20:.4f} {top / 2:.4f}")
     return scene
 
 
@@ -635,6 +760,8 @@ def parse(argv):
     what.add_argument("--inward", type=float, default=0.06, help="Press point inside the near inner face, metres")
     what.add_argument("--approach", type=float, default=0.15, help="Height above the rim before each press, metres")
     what.add_argument("--overpress", type=float, default=0.02, help="How far below the rim the wrist aims, metres")
+    what.add_argument("--slab-on-top", type=float, default=None, metavar="METRES", help="The slab still lies on the rims and may "
+                      "hang this far over the tray's edge towards the robot: arms keep clear of where it may be, except to sweep it")
     what.add_argument("--force", type=float, default=20.0, help="Force at which a press stops, newtons")
     what.add_argument("--probe-force", type=float, default=6.0, help="probe: force at which a touch stops, newtons")
     what.add_argument("--contact-force", type=float, default=3.0, help="Force that counts as having met the slab, newtons")

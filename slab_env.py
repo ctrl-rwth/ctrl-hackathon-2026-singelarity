@@ -64,41 +64,93 @@ import numpy as np
 
 try:                                          # derck/generate-mesh keeps the scenes in the sim package
     from sim import panel_scene
-    from sim.flexible_slab import SEGMENTS
+    from sim.flexible_slab import SEGMENTS, add_flexible_slab as rigid_slab
 except ImportError:
     try:                                      # before that refactor they were top-level modules
         import panel_scene
-        from flexible_slab import SEGMENTS
+        from flexible_slab import SEGMENTS, add_flexible_slab as rigid_slab
     except ImportError:
         sys.exit("slab_env.py builds on the tray scene and flexible slab from the branch derck/generate-mesh "
                  "(sim/panel_scene.py, sim/flexible_slab.py). Run it from a checkout that has them, or put one "
                  "on PYTHONPATH.")
 
-from slab_policy import (AIM, DEPTH, HALF_BLOCK, HALF_LENGTH, SLAB, SWEEP, TARGET, TRAY, decide, load_policy,
-                         observation, reachable, sweep_from_action, wrap)
+import slab_policy
+from slab_policy import (AIM, DEPTH, HALF_BLOCK, HALF_LENGTH, POSE_SCALE, SHORTEST, SLAB, SWEEP, TARGET, TRAY, decide,
+                         load_policy, observation, policy_inputs, policy_outputs, reachable, ready_to_press,
+                         sweep_from_action, sweeps_from_action, sweeps_from_switch, wrap)
 
 DIMS = json.loads((panel_scene.ASSETS / "dimensions.json").read_text())
 for key in ("outer_length", "outer_width", "inner_length", "inner_width", "cavity_depth", "rim_width"):
     assert abs(DIMS[key] - TRAY[key]) < 1e-9, f"slab_policy.TRAY['{key}'] no longer matches the measured dimensions"
 HAND = np.array([0.045, 0.045, 0.06])         # half-sizes of the block that stands in for a hand
 SPEED = 0.10                                  # sweep speed, m/s
-PUSH, PRESS = 25.0, 20.0                      # most the hand pushes sideways and downwards, newtons (matches press.py 20 N abort)
-RANGES = {"timber_friction": (1.1, 1.65),     # slab on timber: measured tilt slip at 54 deg -> mu_s = tan(54 deg) = 1.38
+PUSH, PRESS = 25.0, 22.0                      # most the hand pushes sideways and presses down, newtons; each
+                                              # episode draws its own press force (below)
+RANGES = {"timber_friction": (1.1, 1.5),      # slab on the rims and walls. Tilt test on the rig: a slab resting on a
+                                              # long rail and an end rail, nothing over the cavity, slid along the
+                                              # rail at 54 degrees; in simulation that is a friction of 1.3
           "hand_friction": (0.6, 1.4),        # hand on slab                          (unmeasured)
           "batt_friction": (0.6, 1.2),        # slab on installed batt (scenario 2)   (unmeasured)
           "mass": (0.95, 1.05),               # times 1.478 kg; the two weighed slabs differ by 5%
           "pad_stiffness": (0.7, 1.4),        # times the value from the bottle test
-          "bending": (0.8, 1.25)}             # times the value from the overhang tests
+          "bending": (0.8, 1.25),             # times the value from the overhang tests
+          "press_force": (12.0, 22.0),        # newtons the hand presses down with: press.py stops a hand that
+                                              # meets 20 N on its way down, and its force estimate is rough
+          "push_force": (12.0, 25.0)}         # newtons a hand pushes sideways with. With the real arm in the scene
+                                              # (sim/level_b_eval.py) a push puts about 20 N on the fingers
+TRAY_GIVE = {"solimp": (0.3, 0.95, 0.02, 0.5, 2.0), "solref": (0.02, 1.0)}     # see build_model, slab "mix"
+STAND_CLEAR = 0.10                            # metres: with the robot 20 cm from the tray, a slab that hangs further
+                                              # than this over the tray's near edge is in the robot's own space
 NOISE = (0.004, np.radians(1.0))              # what a camera adds to the pose: metres, radians
+# The other camera model ("confidence", the same numbers as slab_mjlab.py): each episode draws a quality u
+# in [0, 1]. Every measurement then jitters by 0.5 to 3 cm and 1 to 8 degrees, growing with u, and the
+# policy is told 1 - 0.9 u as a sixth input. A bias for the whole episode (how well tray and robot are
+# registered: 8 mm, 1.5 degrees) comes on top and is not reported.
+CAMERA = {"jitter": ((0.005, 0.030), (np.radians(1.0), np.radians(8.0))), "bias": (0.008, np.radians(1.5))}
+KINDS = ("diagonal", "toward", "away", "along")
 REWARD = {"seated": 4.0, "near edge up": 3.0, "in, one end up": 2.0, "far edge up": -1.5, "off": -3.0}
 SUCCESS = ("seated", "near edge up")
 
 
-def build_model(rim_height=0.798, slab_model="biaxial-firm", filled_tray=False, bimanual=False):
-    """The team's tray scene with fixed trays, a free slab and one (or two) force-limited hands."""
-    root = panel_scene.scene_xml(rim_height, slab_model=slab_model)
-    # Drop explicit slab-tray contact pairs so per-episode geom_friction randomization
-    # on tray_geoms (priority 1) actually takes effect in MuJoCo and MuJoCo Warp.
+def overhang(offset, yaw):
+    """How far the slab's nearest corner hangs over the tray block's near edge, metres (negative:
+    it does not), for a slab whose centre is `offset` from the cavity's centre, turned by `yaw`."""
+    nearest = TARGET[1] + offset[1] - SLAB[0] * abs(np.sin(yaw)) - SLAB[1] * abs(np.cos(yaw))
+    return float(-HALF_BLOCK - nearest)
+
+
+def build_model(rim_height=0.798, slab="bends", hands=1, filled_tray=False):
+    """The team's tray scene with fixed trays, a free slab and one or two force-limited hands
+    ("hand", and with two: "hand" is the left one and "hand2" the right one).
+
+    slab: "bends" is slab_model.py's strip slab, which bends along its length and across its
+    width, so that a slab spanning the cavity sags in the middle; "mix" is slab_model.py's softer
+    version of Derck's "biaxial". The models of sim/flexible_slab.py can be chosen by name for
+    comparison: "legacy" (also "rigid": bends along its length only), "coupled-strips", "biaxial",
+    "biaxial-firm".
+    filled_tray: the second tray holds a seated slab, for the scenario where the slab to place
+    lies on top of it.
+    """
+    theirs = {"rigid": "legacy", "legacy": "legacy", "coupled-strips": "coupled-strips", "biaxial": "biaxial",
+              "biaxial-firm": "biaxial-firm"}
+    if slab not in ("bends", "mix") and slab not in theirs:
+        raise ValueError(f"slab {slab!r}: use bends, mix, or one of {', '.join(theirs)}")
+    installed = panel_scene.add_flexible_slab
+    if slab == "bends":
+        import slab_model
+        panel_scene.add_flexible_slab = lambda body, dims, deformable=None, **_: slab_model.add_flexible_slab(body, dims, deformable)
+    elif slab == "mix":                       # needs the scene's tendon section, which "biaxial" makes it create
+        import slab_model
+        panel_scene.add_flexible_slab = lambda body, dims, deformable=None, tendons=None, **_: \
+            slab_model.add_mixed_slab(body, dims, deformable, tendons=tendons)
+    else:
+        panel_scene.add_flexible_slab = rigid_slab
+    try:
+        root = panel_scene.scene_xml(rim_height, slab_model=theirs.get(slab, "biaxial" if slab == "mix" else "coupled-strips"))
+    finally:
+        panel_scene.add_flexible_slab = installed
+    # The scene pairs slab and tray geoms with a fixed friction. Without the pairs the tray geoms'
+    # own friction applies (they take priority), which is what gets drawn anew every episode.
     contacts = root.find("contact")
     if contacts is not None:
         root.remove(contacts)
@@ -140,43 +192,74 @@ def build_model(rim_height=0.798, slab_model="biaxial-firm", filled_tray=False, 
         equality.remove(equality.find(f"weld[@name='{name}_hold']"))
     world.remove(world.find("body[@name='slab_handle']"))
     equality.remove(equality.find("weld[@name='slab_hold']"))
-    hand_names = ("hand", "hand2") if bimanual else ("hand",)
     actuator = ET.SubElement(root, "actuator")
-    for hname, rgba in zip(hand_names, (".85 .85 .9 1", ".75 .85 .95 1")):
-        hand = ET.SubElement(world, "body", name=hname, pos=f"0 0 {rim_height}", gravcomp="1")
+    for name in ("hand", "hand2")[:hands]:
+        hand = ET.SubElement(world, "body", name=name, pos=f"0 0 {rim_height}", gravcomp="1")
         for axis, vector, limit in (("x", "1 0 0", PUSH), ("y", "0 1 0", PUSH), ("z", "0 0 1", PRESS)):
-            ET.SubElement(hand, "joint", name=f"{hname}_{axis}", type="slide", axis=vector, damping="20")
-            ET.SubElement(actuator, "position", name=f"{hname}_{axis}", joint=f"{hname}_{axis}", kp="1500",
+            ET.SubElement(hand, "joint", name=f"{name}_{axis}", type="slide", axis=vector, damping="20")
+            ET.SubElement(actuator, "position", name=f"{name}_{axis}", joint=f"{name}_{axis}", kp="1500",
                           forcerange=f"{-limit} {limit}")
-        ET.SubElement(hand, "geom", name=hname, type="box", size=panel_scene.vec(HAND), mass="0.6", contype="1",
-                      conaffinity="3", rgba=rgba)
-    return mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+        ET.SubElement(hand, "geom", name=name, type="box", size=panel_scene.vec(HAND), mass="0.6", contype="1",
+                      conaffinity="3", rgba=".85 .85 .9 1")
+    model = mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+    # Friction that holds. With MuJoCo's defaults (pyramidal cone, equal impedances) a slab that should
+    # stay put up to 8.7 N crept 13 mm in 10 s at half that force and slid away when pulled diagonally at
+    # 80% of it. With these two settings it moves 1 to 2 mm in 10 s and the direction no longer matters.
+    model.opt.cone, model.opt.impratio = mujoco.mjtCone.mjCONE_ELLIPTIC, 10.0
+    if slab == "mix":
+        # Real wool crushes where a corner presses on timber; rigid boxes cannot, and then a lined-up slab
+        # jams on its cross-section diagonal and no press seats it. So the mixed slab's contacts with the
+        # trays give by about 2 cm. The tray geoms take priority, so their numbers are the ones that count.
+        # A guess until the rig's push-in force is measured.
+        trays = [geom for geom in range(model.ngeom) if model.geom(geom).name.startswith("panel_")]
+        model.geom_solimp[trays], model.geom_solref[trays] = TRAY_GIVE["solimp"], TRAY_GIVE["solref"]
+    return model
 
 
 class SlabEnv:
     """reset() puts the slab somewhere wrong; step(action) sweeps the hand(s) once."""
 
-    def __init__(self, stance="front", rim_height=0.798, horizon=10, noise=True, slab_model="biaxial-firm",
-                 filled_tray=False, with_history=False, bimanual=False, max_length=None):
-        self.model = build_model(rim_height, slab_model=slab_model, filled_tray=filled_tray, bimanual=bimanual)
+    def __init__(self, stance="front", rim_height=0.798, horizon=10, noise=True, drags=True, camera="fixed", slab="bends",
+                 hands=1, filled_tray=False, with_history=False, bimanual=False, slab_model=None, ends=None):
+        """drags=False: a sweep that starts on top of the slab does nothing (push-only).
+        camera: "fixed" (NOISE on every pose) or "confidence" (CAMERA, and a sixth observation).
+        slab: the slab model (see build_model); slab_model is another name for it.
+        hands: 1 (an action is 4 numbers, one hand sweeps) or 2 (both hands at once, front stance
+        only: 8 numbers, or 5 with a switch for the mirrored other hand); bimanual=True means 2.
+        filled_tray: the second tray holds a seated slab (start kind "seam").
+        with_history: the observation has 12 numbers, see slab_policy.observation().
+        ends: the outcomes that end an episode. By default every outcome but "on top" does. With
+        ("seated", "off") the episode goes on after the far edge has dropped in, so that a push can
+        square the slab and seat it; an outcome's reward is paid once, when the slab gets there."""
+        hands, slab = (2 if bimanual else hands), (slab_model or slab)
+        if hands == 2 and stance != "front":
+            raise ValueError("two hands are only defined for the front stance")
+        self.model = build_model(rim_height, slab, hands, filled_tray)
         self.data = mujoco.MjData(self.model)
         self.rim, self.stance, self.horizon, self.noise = rim_height, stance, horizon, noise
-        self.filled_tray, self.with_history, self.bimanual, self.max_length = filled_tray, with_history, bimanual, max_length
+        self.drags, self.camera, self.quality, self.bias, self.kind = drags, camera, 0.0, (np.zeros(2), 0.0), None
+        self.filled_tray, self.with_history, self.bimanual = filled_tray, with_history, hands == 2
+        self.ending, self.was = (None if ends is None else tuple(ends)), "on top"
+        self._last_action, self._prev_obs, self._delta_obs = np.zeros(4, np.float32), None, (np.zeros(2, np.float32), 0.0)
         model = self.model
         self.slab = model.body("slab").id
         self.ends = [model.body("section_0").id, model.body(f"section_{SEGMENTS - 1}").id]
+        # Slabs that fold across their width: the strips along the two long edges, at both ends and the middle.
+        # They are called section_<i>_side<col> in slab_model.py's strip slab and section_<i>_<col> in the others.
+        self.sides, self.strip = None, (DIMS["inner_width"] - 0.004) / 3
+        every = {model.body(b).name for b in range(model.nbody)}
+        for pattern in ("section_{}_side{}", "section_{}_{}"):
+            wanted = [[pattern.format(index, column) for column in (0, 2)] for index in (0, SEGMENTS // 2, SEGMENTS - 1)]
+            if all(name in every for pair in wanted for name in pair):
+                self.sides = [[model.body(name).id for name in pair] for pair in wanted]
+                break
         self.slab_q = model.joint("slab_free").qposadr[0]
-        self.hand_q = np.array([model.joint(f"hand_{a}").qposadr[0] for a in "xyz"])
-        self.hand_v = np.array([model.joint(f"hand_{a}").dofadr[0] for a in "xyz"])
-        self.hand_u = np.array([model.actuator(f"hand_{a}").id for a in "xyz"])
-        if bimanual:
-            self.hand2_q = np.array([model.joint(f"hand2_{a}").qposadr[0] for a in "xyz"])
-            self.hand2_v = np.array([model.joint(f"hand2_{a}").dofadr[0] for a in "xyz"])
-            self.hand2_u = np.array([model.actuator(f"hand2_{a}").id for a in "xyz"])
-            self.hand2_geom = model.geom("hand2").id
-            model.geom_priority[self.hand2_geom] = 2
-        else:
-            self.hand2_q = self.hand2_v = self.hand2_u = self.hand2_geom = None
+        self.hands, hand_names = hands, ("hand", "hand2")[:hands]
+        self.hands_q = [np.array([model.joint(f"{name}_{a}").qposadr[0] for a in "xyz"]) for name in hand_names]
+        self.hands_v = [np.array([model.joint(f"{name}_{a}").dofadr[0] for a in "xyz"]) for name in hand_names]
+        self.hands_u = [np.array([model.actuator(f"{name}_{a}").id for a in "xyz"]) for name in hand_names]
+        self.hand_q, self.hand_v, self.hand_u = self.hands_q[0], self.hands_v[0], self.hands_u[0]
+        self.parked = [(0.0, -1.2)] if hands == 1 else [(-0.3, -1.2), (0.3, -1.2)]      # where hands wait between sweeps
         self.park = 0.45                      # hand height above the rim between sweeps
         self.on_rails, self.seated_z = rim_height + DEPTH / 2, rim_height - DEPTH / 2
         self.steps = 0
@@ -186,8 +269,9 @@ class SlabEnv:
         self.slab_bodies = np.array([b for b, n in enumerate(names) if n.startswith(("slab", "section_", "pad_"))])
         self.tray_geoms = np.array([g for g in range(model.ngeom) if model.geom(g).name.startswith("panel_")])
         self.installed_geoms = np.array([g for g in range(model.ngeom) if model.geom(g).name.startswith("installed_")], dtype=int)
-        self.hand_geom = model.geom("hand").id
-        model.geom_priority[self.tray_geoms], model.geom_priority[self.hand_geom] = 1, 2
+        self.hand_geoms = np.array([model.geom(name).id for name in hand_names])
+        self.hand_geom = self.hand_geoms[0]
+        model.geom_priority[self.tray_geoms], model.geom_priority[self.hand_geoms] = 1, 2
         if len(self.installed_geoms):
             model.geom_priority[self.installed_geoms] = 1
         owner = [names[b] for b in model.jnt_bodyid]
@@ -216,6 +300,13 @@ class SlabEnv:
         cavity depth. Measuring at the ends as well means an edge only counts as "in" when it is
         in along its whole length, which it cannot be unless the slab is lined up."""
         rows = []
+        if self.sides is not None:            # the edge strips fold, so each long edge is read off its own strip
+            for strips in self.sides:
+                edges = [self.data.xpos[body] + side * self.strip / 2 * self.data.xmat[body].reshape(3, 3)[:, 1]
+                         for body, side in zip(strips, (-1, 1))]
+                edges.sort(key=lambda point: point[1])                    # the one nearer the robot first
+                rows.append([edges[0][2], edges[1][2]])
+            return np.array(rows) - self.seated_z
         for body in (self.ends[0], self.slab, self.ends[1]):
             rotation, centre = self.data.xmat[body].reshape(3, 3), self.data.xpos[body]
             across = rotation[:, 1] * np.sign(rotation[1, 1] or 1.0)      # pointing away from the robot
@@ -245,37 +336,44 @@ class SlabEnv:
 
     def observe(self):
         offset, yaw = self.pose()
-        if self.noise:
+        confidence = None
+        if self.camera == "confidence":
+            confidence = 1 - 0.9 * self.quality
+            if self.noise:
+                (near, far), (small, large) = CAMERA["jitter"]
+                offset = offset + self.bias[0] + self.rng.normal(0, near + self.quality * (far - near), 2)
+                yaw = yaw + self.bias[1] + self.rng.normal(0, small + self.quality * (large - small))
+        elif self.noise:
             offset, yaw = offset + self.rng.normal(0, NOISE[0], 2), yaw + self.rng.normal(0, NOISE[1])
         if not self.with_history:
-            return observation(offset, yaw, 1 - self.steps / self.horizon)
-        if self._prev_obs is not None:
+            return observation(offset, yaw, 1 - self.steps / self.horizon, confidence)
+        if self._prev_obs is not None:                            # how the seen pose changed since the last look
             self._delta_obs = (offset - self._prev_obs[0], wrap(yaw - self._prev_obs[1]))
         self._prev_obs = (offset.copy(), float(yaw))
-        return observation(offset, yaw, 1 - self.steps / self.horizon,
+        return observation(offset, yaw, 1 - self.steps / self.horizon, confidence,
                            history=(self._last_action, self._delta_obs[0], self._delta_obs[1]))
 
     def snapshot(self):
         state = np.empty(mujoco.mj_stateSize(self.model, mujoco.mjtState.mjSTATE_INTEGRATION))
         mujoco.mj_getState(self.model, self.data, state, mujoco.mjtState.mjSTATE_INTEGRATION)
-        return state, self.steps
+        return state, self.steps, self.was, self._last_action.copy(), self._prev_obs, self._delta_obs
 
     def restore(self, saved):
         mujoco.mj_setState(self.model, self.data, saved[0], mujoco.mjtState.mjSTATE_INTEGRATION)
         mujoco.mj_forward(self.model, self.data)
-        self.steps = saved[1]
+        self.steps, self.was, self._last_action, self._prev_obs, self._delta_obs = saved[1], saved[2], saved[3].copy(), saved[4], saved[5]
 
     def reachable(self, x, y):
         return reachable(self.stance, x, y)
 
     # ---- episodes
-    def _place_hand(self, x, y, x2=None, y2=None):
-        self.data.qpos[self.hand_q] = self.data.ctrl[self.hand_u] = (x, y, self.park + HAND[2])
-        self.data.qvel[self.hand_v] = 0
-        if self.bimanual:
-            px2, py2 = (0.2, -1.2) if x2 is None else (x2, y2)
-            self.data.qpos[self.hand2_q] = self.data.ctrl[self.hand2_u] = (px2, py2, self.park + HAND[2])
-            self.data.qvel[self.hand2_v] = 0
+    def _place_hand(self, x, y, hand=0):
+        self.data.qpos[self.hands_q[hand]] = self.data.ctrl[self.hands_u[hand]] = (x, y, self.park + HAND[2])
+        self.data.qvel[self.hands_v[hand]] = 0
+
+    def _park(self):
+        for hand, (x, y) in enumerate(self.parked):
+            self._place_hand(x, y, hand)
 
     def _draw_physics(self):
         """New friction, mass and stiffness for this episode, from RANGES."""
@@ -284,29 +382,31 @@ class SlabEnv:
         model.geom_friction[self.tray_geoms, 0] = self.drawn["timber_friction"]
         if len(self.installed_geoms):
             model.geom_friction[self.installed_geoms, 0] = self.drawn["batt_friction"]
-        model.geom_friction[self.hand_geom, 0] = self.drawn["hand_friction"]
-        if self.bimanual:
-            model.geom_friction[self.hand2_geom, 0] = self.drawn["hand_friction"]
+        model.geom_friction[self.hand_geoms, 0] = self.drawn["hand_friction"]
         model.body_mass[self.slab_bodies] = self.nominal["mass"] * self.drawn["mass"]
         model.body_inertia[self.slab_bodies] = self.nominal["inertia"] * self.drawn["mass"]
         model.jnt_stiffness[self.pad_joints] = self.nominal["pad"] * self.drawn["pad_stiffness"]
         model.jnt_stiffness[self.hinge_joints] = self.nominal["hinge"] * self.drawn["bending"]
+        for controls in self.hands_u:
+            model.actuator_forcerange[controls[:2]] = (-self.drawn["push_force"], self.drawn["push_force"])
+            model.actuator_forcerange[controls[2]] = (-self.drawn["press_force"], self.drawn["press_force"])
 
     def reset(self, seed=None, case="any"):
         """Lay the slab down wrongly and let it settle.
 
         `case`: diagonal (turned 10 to 30 degrees), toward (up to 22 cm towards the robot, hanging
-        over the near side), away (up to 15 cm too far), along (up to 20 cm along the tray),
-        seam (bridging the filled second tray and empty target tray), or any of them.
+        over the near side), away (up to 15 cm too far), along (up to 20 cm along the tray), seam
+        (18 to 34 cm too far: lying across the seam onto the filled second tray), any of the first
+        four ("any"; with a filled tray that means seam), or several to draw from, joined by
+        commas. Starts that already ended up in the cavity or off the trays are redrawn.
         """
         if seed is not None:
             self.rng = np.random.default_rng(seed)
         wide = 1.6 if self.stance != "front" else 1.0             # one stance cannot fetch from as far away
+        kinds = list(KINDS) if case == "any" else case.split(",")
+        turn = None if case == "any" or seed is None else kinds[seed % len(kinds)]   # a list of kinds is gone through in turn
         while True:
-            if case == "any" and self.filled_tray:
-                kind = "seam"
-            else:
-                kind = case if case != "any" else self.rng.choice(["diagonal", "toward", "away", "along"])
+            kind = "seam" if case == "any" and self.filled_tray else (turn or self.rng.choice(kinds))
             sign = self.rng.choice([-1, 1], size=2)
             offset = np.array([self.rng.uniform(-0.05, 0.05), self.rng.uniform(-0.06, 0.04)])
             yaw = sign[0] * np.radians(self.rng.uniform(0, 6))
@@ -320,95 +420,163 @@ class SlabEnv:
                 offset[1] = self.rng.uniform(0.05, 0.15 * wide)
             else:
                 offset[0] = sign[1] * self.rng.uniform(0.06, 0.20 * wide)
+            if self.stance == "front" and overhang(offset, yaw) > STAND_CLEAR:
+                continue                                          # the robot could not be standing there: draw again
             mujoco.mj_resetData(self.model, self.data)
             self._draw_physics()
             self.data.qpos[self.slab_q:self.slab_q + 7] = (*(TARGET + offset), self.on_rails + 0.01,
                                                            np.cos(yaw / 2), 0, 0, np.sin(yaw / 2))
-            self._place_hand(0.0, -1.2)
+            self._park()
             mujoco.mj_step(self.model, self.data, nstep=500)
             if self.outcome() == "on top":
                 break
-        self.steps = 0
-        self._last_action = np.zeros(4, dtype=np.float32)
-        self._prev_obs = None
-        self._delta_obs = (np.zeros(2, dtype=np.float32), 0.0)
+        self.steps, self.kind, self.was = 0, str(kind), "on top"
+        if self.camera == "confidence":                           # this episode's camera
+            self.quality = float(self.rng.uniform())
+            self.bias = (self.rng.normal(0, CAMERA["bias"][0], 2), float(self.rng.normal(0, CAMERA["bias"][1])))
+        self._last_action, self._prev_obs, self._delta_obs = np.zeros(4, np.float32), None, (np.zeros(2, np.float32), 0.0)
         return self.observe()
 
-    def sweep(self, x, y, height, heading, length, two_hands=False):
-        """Bring the hand(s) down at (x, y) [and (-x, y) if two_hands] with underside `height`
-        above the rim, then move `length` along `heading`."""
-        dx, dy = length * np.cos(heading), length * np.sin(heading)
-        end = np.array([x + dx, y + dy])
+    def sweep(self, x, y, height, heading, length):
+        """Bring the hand down at (x, y) with its underside `height` above the rim, then move it
+        `length` along `heading`. Returns False, and does nothing, if the hand cannot reach."""
+        end = np.array([x + length * np.cos(heading), y + length * np.sin(heading)])
         if not (self.reachable(x, y) and self.reachable(*end)):
             return False
-        use_both = bool(two_hands and self.bimanual)
-        if use_both:
-            x2, y2 = -x, y
-            end2 = np.array([x2 + dx, y2 + dy])
-            if not (self.reachable(x2, y2) and self.reachable(*end2)):
-                return False
         top, low = self.park + HAND[2], height + HAND[2]
-        self._place_hand(x, y, x2 if use_both else None, y2 if use_both else None)
+        self._place_hand(x, y)
         start = np.array([x, y, top])
-        start2 = np.array([x2, y2, top]) if use_both else None
-        phases = (
-            (0.5, (x, y, low), (x2, y2, low) if use_both else None),
-            (max(length / SPEED, 0.05) + 0.2, (*end, low), (*end2, low) if use_both else None),
-            (0.4, (*end, top), (*end2, top) if use_both else None),
-        )
-        for seconds, goal, goal2 in phases:
+        for seconds, goal in ((0.5, (x, y, low)), (max(length / SPEED, 0.05) + 0.2, (*end, low)), (0.4, (*end, top))):
             ticks = int(seconds / (10 * self.model.opt.timestep))
             for tick in range(ticks):
                 blend = min(1.0, (tick + 1) / max(ticks - 10, 1))        # arrive a little early, then hold
                 self.data.ctrl[self.hand_u] = start + (np.array(goal) - start) * blend
-                if use_both:
-                    self.data.ctrl[self.hand2_u] = start2 + (np.array(goal2) - start2) * blend
                 mujoco.mj_step(self.model, self.data, nstep=10)
             start = np.array(goal)
-            if use_both:
-                start2 = np.array(goal2)
         self._place_hand(0.0, -1.2)
         mujoco.mj_step(self.model, self.data, nstep=250)
         return True
 
+    def sweep_both(self, sweeps, roles):
+        """Both hands at once. `sweeps` holds each hand's (x, y, height, heading, length), the left
+        hand's first; `roles` says per hand "move" (a push or a drag), "hold" (come down and stay
+        while the other hand moves) or None (stay up).
+
+        The hands come down together and move at the same speed from the same instant. A hand
+        that is done before the other, or that only holds, stays where it is until the other has
+        finished, so it works as a stop or a pivot. Then both lift. Returns the roles carried out;
+        nothing happens unless at least one hand moves within reach.
+        """
+        plans = []
+        for (x, y, height, heading, length), role in zip(sweeps, roles):
+            travel = length if role == "move" else 0.0
+            end = np.array([x + travel * np.cos(heading), y + travel * np.sin(heading)])
+            reach = role is not None and self.reachable(x, y) and self.reachable(*end)
+            plans.append((np.array([x, y]), end, height + HAND[2], travel, role) if reach else None)
+        if not any(plan and plan[4] == "move" for plan in plans):
+            return [None, None]
+        top, tick_time = self.park + HAND[2], 10 * self.model.opt.timestep
+        acting = [(hand, plan) for hand, plan in enumerate(plans) if plan]
+        for hand, plan in acting:
+            self._place_hand(*plan[0], hand)
+        ticks = int(0.5 / tick_time)                              # down
+        for tick in range(ticks):
+            blend = min(1.0, (tick + 1) / max(ticks - 10, 1))
+            for hand, plan in acting:
+                self.data.ctrl[self.hands_u[hand]] = (*plan[0], top + (plan[2] - top) * blend)
+            mujoco.mj_step(self.model, self.data, nstep=10)
+        own = {hand: int((max(plan[3] / SPEED, 0.05) + 0.2) / tick_time) for hand, plan in acting}
+        for tick in range(max(own.values())):                     # along: each at SPEED, the shorter one then holds
+            for hand, plan in acting:
+                blend = min(1.0, (tick + 1) / max(own[hand] - 10, 1))
+                self.data.ctrl[self.hands_u[hand]] = (*(plan[0] + (plan[1] - plan[0]) * blend), plan[2])
+            mujoco.mj_step(self.model, self.data, nstep=10)
+        ticks = int(0.4 / tick_time)                              # up
+        for tick in range(ticks):
+            blend = min(1.0, (tick + 1) / max(ticks - 10, 1))
+            for hand, plan in acting:
+                self.data.ctrl[self.hands_u[hand]] = (*plan[1], plan[2] + (top - plan[2]) * blend)
+            mujoco.mj_step(self.model, self.data, nstep=10)
+        self._park()
+        mujoco.mj_step(self.model, self.data, nstep=250)
+        return [plan[4] if plan else None for plan in plans]
+
+    def over(self, outcome):
+        """Whether this outcome ends the episode (see `ends`)."""
+        return outcome != "on top" if self.ending is None else outcome in self.ending
+
+    def roles(self, sweeps):
+        """What each hand does with its sweep (x, y, height, heading, length, on_top): "move" for a
+        push beside the slab or, if drags are allowed, a drag on top; "hold" for a hand that comes
+        down on top and moves less than SHORTEST (it presses there while the other hand moves);
+        None for a hand that stays up."""
+        chosen = []
+        for *_, length, on_top in sweeps:
+            if length >= SHORTEST:
+                chosen.append("move" if self.drags or not on_top else None)
+            else:
+                chosen.append("hold" if on_top else None)
+        return chosen
+
     def step(self, action):
         """One sweep. Returns the usual (observation, reward, terminated, truncated, info)."""
-        act = np.clip(np.asarray(action, dtype=np.float32), -1, 1)
-        self._last_action = act[:4].reshape(4)
-        two_hands = bool(self.bimanual and len(act) >= 5 and act[4] > 0.0)
-        x, y, height, heading, length, on_top = sweep_from_action(act[:4], *self.pose(), self.stance)
-        if two_hands:
-            dy = length * np.sin(heading)
-            heading = float(np.arctan2(dy, 0.0))
-            length = float(abs(dy))
-        if self.max_length is not None:
-            length = min(length, float(self.max_length))
+        self._last_action = np.clip(np.asarray(action, np.float32), -1, 1)[:4]
+        if self.hands == 2:
+            return self._step_both(action)
+        action = np.asarray(action, float)[:4]                    # a fifth number (the mirror switch) needs two hands
+        x, y, height, heading, length, on_top = sweep_from_action(action, *self.pose(), self.stance)
         before = self.error()
-        valid = self.sweep(x, y, height, heading, length, two_hands=two_hands)
+        valid = (self.drags or not on_top) and self.sweep(x, y, height, heading, length)
         self.steps += 1
         outcome = self.outcome()
-        reward = before - self.error() - 0.02 - (0.0 if valid else 0.1) + REWARD.get(outcome, 0.0)
+        reward = before - self.error() - 0.02 - (0.0 if valid else 0.1) + (REWARD.get(outcome, 0.0) if outcome != self.was else 0.0)
+        self.was = outcome
         offset, yaw = self.pose()
         info = {"valid": valid, "outcome": outcome, "success": outcome in SUCCESS, "on_top": on_top,
-                "bimanual": two_hands,
+                "bimanual": False,
                 "sweep": [round(v, 3) for v in (x, y, height, heading, length)],
                 "offset_cm": (100 * offset).round(1).tolist(), "yaw_deg": round(float(np.degrees(yaw)), 1)}
-        return self.observe(), float(reward), outcome != "on top", self.steps >= self.horizon, info
+        return self.observe(), float(reward), self.over(outcome), self.steps >= self.horizon, info
+
+    def _step_both(self, action):
+        """Two hands: 8 numbers (each hand its own four) or 5 (one hand's four and the mirror switch)."""
+        sweeps = (sweeps_from_switch if len(action) == 5 else sweeps_from_action)(action, *self.pose())
+        before = self.error()
+        roles = self.roles(sweeps)
+        if len(action) == 5 and action[4] > 0 and roles != ["move", "move"]:
+            roles = [None, None]                                  # the mirrored pair moves together or not at all
+        done = self.sweep_both([sweep[:5] for sweep in sweeps], roles)
+        valid = "move" in done
+        self.steps += 1
+        outcome = self.outcome()
+        reward = before - self.error() - 0.02 - (0.0 if valid else 0.1) + (REWARD.get(outcome, 0.0) if outcome != self.was else 0.0)
+        self.was = outcome
+        offset, yaw = self.pose()
+        moved = [sweep for sweep, role in zip(sweeps, done) if role == "move"] or sweeps
+        info = {"valid": valid, "outcome": outcome, "success": outcome in SUCCESS, "on_top": bool(moved[0][5]),
+                "bimanual": done.count("move") == 2,
+                "sweep": [round(v, 3) for v in moved[0][:5]],          # one moving hand's sweep, for tools that draw one
+                "sweeps": [[round(v, 3) for v in sweep[:5]] for sweep in sweeps], "roles": done,
+                "offset_cm": (100 * offset).round(1).tolist(), "yaw_deg": round(float(np.degrees(yaw)), 1)}
+        return self.observe(), float(reward), self.over(outcome), self.steps >= self.horizon, info
 
 
 def look_ahead(env, rng, candidates=16):
     """Try `candidates` random sweeps in the simulation from the present state; return the best."""
     saved, best, best_reward = env.snapshot(), None, -np.inf
-    dim = 5 if env.bimanual else 4
     for _ in range(candidates):
         for _ in range(50):                                      # only sweeps the hand can actually make
-            action = rng.uniform(-1, 1, dim)
-            x, y, _, heading, length, _ = sweep_from_action(action[:4], *env.pose(), env.stance)
-            dx, dy = length * np.cos(heading), length * np.sin(heading)
-            ok = env.reachable(x, y) and env.reachable(x + dx, y + dy)
-            if ok and env.bimanual and action[4] > 0:
-                ok = env.reachable(-x, y) and env.reachable(-x + dx, y + dy)
-            if ok:
+            if env.hands == 2:                                    # with two hands: at least one of them moves
+                action = rng.uniform(-1, 1, 8)
+                sweeps = sweeps_from_action(action, *env.pose())
+                if any(role == "move" and env.reachable(x, y) and env.reachable(x + length * np.cos(heading), y + length * np.sin(heading))
+                       for (x, y, _, heading, length, _), role in zip(sweeps, env.roles(sweeps))):
+                    break
+                continue
+            action = rng.uniform(-1, 1, 4)
+            x, y, _, heading, length, on_top = sweep_from_action(action, *env.pose(), env.stance)
+            if (env.drags or not on_top) and env.reachable(x, y) \
+                    and env.reachable(x + length * np.cos(heading), y + length * np.sin(heading)):
                 break
         _, reward, _, _, _ = env.step(action)
         env.restore(saved)
@@ -417,22 +585,61 @@ def look_ahead(env, rng, candidates=16):
     return best
 
 
+class Seen:
+    """What a policy is shown each step: the environment's observation, and for a 12-input policy
+    (derck/generate-mesh) also its last action and how the seen pose changed since the last look."""
+
+    def __init__(self, model):
+        self.history = model is not None and policy_inputs(model) == 12
+        self.last, self.before = np.zeros(4), None
+
+    def __call__(self, obs):
+        if not self.history:
+            return obs
+        pose = (obs[:2] * POSE_SCALE, float(np.arctan2(obs[2], obs[3]) / 2))
+        moved, turned = (np.zeros(2), 0.0) if self.before is None else (pose[0] - self.before[0], wrap(pose[1] - self.before[1]))
+        self.before = pose
+        return np.concatenate([obs, self.last, moved / POSE_SCALE, [wrap(turned) / 0.5]]).astype(np.float32)
+
+    def acted(self, action):
+        self.last = np.clip(np.asarray(action, float)[:4], -1, 1)
+
+
 def episode(arguments):
-    """One episode with a named policy. Returns (outcome, sweeps used, start case)."""
-    policy, seed, case, candidates, stance, sample = arguments
-    env, rng = SlabEnv(stance), np.random.default_rng(seed + 1000)
-    obs = env.reset(seed=seed, case=case)
+    """One episode with a named policy. Returns (outcome, sweeps used, in line, stop, kind of start).
+
+    in line: the slab's true pose satisfied ready_to_press at some point, whether or not its far
+    edge then dropped in. stop: what the robot's stop rule would have done, which is to stop the
+    first time the pose it SEES satisfies ready_to_press: ("in line" or "out of line" by the true
+    pose, sweeps made by then), or None if it never stopped. The episode itself runs on regardless.
+    """
+    policy, seed, case, candidates, stance, sample, drags, slab, hands, filled, ends, horizon = arguments
     model = load_policy(policy) if policy not in ("random", "planner") else None
-    info, used = {"outcome": "on top"}, 0
+    camera = "confidence" if model is not None and policy_inputs(model) == 6 else "fixed"
+    hands = hands if model is None else (1 if policy_outputs(model) == 4 else 2)
+    env = SlabEnv(stance, horizon=horizon, drags=drags, camera=camera, slab=slab, hands=hands, filled_tray=filled, ends=ends)
+    rng = np.random.default_rng(seed + 1000)
+    obs = env.reset(seed=seed, case=case)
+    info, used, seen, shown = {"outcome": "on top"}, 0, {"in line": False, "stop": None}, Seen(model)
+
+    def look(sweeps):
+        true = ready_to_press(*env.pose())
+        seen["in line"] = seen["in line"] or true
+        if seen["stop"] is None and ready_to_press(obs[:2] * POSE_SCALE, np.arctan2(obs[2], obs[3]) / 2):
+            seen["stop"] = ("in line" if true else "out of line", sweeps)
+
+    look(0)
     for used in range(1, env.horizon + 1):
         if model is not None:
-            action = model.predict(obs, deterministic=not sample)[0]
+            action = model.predict(shown(obs), deterministic=not sample)[0]
+            shown.acted(action)
         else:
-            action = look_ahead(env, rng, candidates) if policy == "planner" else rng.uniform(-1, 1, 4)
+            action = look_ahead(env, rng, candidates) if policy == "planner" else rng.uniform(-1, 1, 4 * hands)
         obs, _, terminated, truncated, info = env.step(action)
+        look(used)
         if terminated or truncated:
             break
-    return info["outcome"], used
+    return info["outcome"], used, seen["in line"], seen["stop"], env.kind
 
 
 def describe(env):
@@ -447,15 +654,15 @@ def describe_sweep(x, y, height, heading, length, on_top):
             f"then {100 * length:.0f} cm towards {np.degrees(heading):+.0f} deg")
 
 
-def make_gym(stance):
+def make_gym(stance, hands=1):
     """The same environment behind the Gymnasium interface, for off-the-shelf RL libraries."""
     import gymnasium
 
     class SlabGym(gymnasium.Env):
         def __init__(self):
-            self.env = SlabEnv(stance)
+            self.env = SlabEnv(stance, hands=hands)
             self.observation_space = gymnasium.spaces.Box(-np.inf, np.inf, (5,), np.float32)
-            self.action_space = gymnasium.spaces.Box(-1.0, 1.0, (4,), np.float32)
+            self.action_space = gymnasium.spaces.Box(-1.0, 1.0, (4 * hands,), np.float32)
 
         def reset(self, *, seed=None, options=None):
             super().reset(seed=seed)
@@ -497,7 +704,7 @@ def train(args):
             return True
 
     args.out.mkdir(parents=True, exist_ok=True)
-    vector = make_vec_env(make_gym(args.stance), n_envs=args.workers, seed=args.seed, vec_env_cls=SubprocVecEnv)
+    vector = make_vec_env(make_gym(args.stance, args.hands), n_envs=args.workers, seed=args.seed, vec_env_cls=SubprocVecEnv)
     model = PPO("MlpPolicy", vector, n_steps=max(16, 2048 // args.workers), batch_size=256, gamma=0.95, ent_coef=0.003,
                 policy_kwargs={"net_arch": [128, 128]}, seed=args.seed, device="cpu", verbose=0)
     model.learn(total_timesteps=args.steps, callback=Progress())
@@ -511,7 +718,20 @@ def main():
     parser.add_argument("--stance", choices=("front", "any"), default="front", help="Where the hand may go")
     parser.add_argument("--policy", help="A trained policy (.zip) to use instead of the planner")
     parser.add_argument("--episodes", type=int, default=48)
-    parser.add_argument("--case", choices=("any", "diagonal", "toward", "away", "along"), default="any")
+    parser.add_argument("--case", default="any", help="Kind of start: diagonal, toward, away, along, any of the four "
+                        "(any), or several joined by commas, e.g. toward,diagonal,along")
+    parser.add_argument("--no-drags", action="store_true", help="Push-only: a sweep that starts on top of the slab does nothing")
+    parser.add_argument("--slab", choices=("bends", "mix", "legacy", "rigid", "coupled-strips", "biaxial", "biaxial-firm"), default="bends",
+                        help="Slab model: bends or mix (slab_model.py), or one of sim/flexible_slab.py's (rigid = legacy)")
+    parser.add_argument("--filled-tray", action="store_true", help="The second tray holds a seated slab; use with --case seam")
+    parser.add_argument("--horizon", type=int, default=10, help="Sweeps per episode")
+    parser.add_argument("--ends", metavar="OUTCOMES", help="Outcomes that end an episode, joined by commas, e.g. seated,off: the "
+                        "episode then goes on after the far edge has dropped in (default: every outcome but 'on top')")
+    parser.add_argument("--hands", type=int, choices=(1, 2), default=1, help="Hands per sweep for the random and planner "
+                        "baselines and for training; a policy brings its own (4 or 8 outputs)")
+    parser.add_argument("--stop-tolerance", metavar="ALONG_CM,YAW_DEG,ACROSS_LOW_CM,ACROSS_HIGH_CM",
+                        help="The stop rule's limits for this run instead of slab_policy's (2,3,-4,0.5)")
+    parser.add_argument("--confidence", type=float, default=0.5, help="act: how good the pose is, for six-input policies")
     parser.add_argument("--candidates", type=int, default=16, help="Sweeps the planner tries per decision")
     parser.add_argument("--sample", action="store_true", help="Policy: draw each sweep from its distribution instead of "
                         "taking the most likely one, so it does not repeat a sweep that did nothing")
@@ -526,6 +746,12 @@ def main():
     parser.add_argument("--yaw-deg", type=float, help="act: slab angle, anticlockwise seen from above")
     parser.add_argument("--sweeps-left", type=float, default=1.0, help="act: share of the sweep budget left, 0 to 1")
     args = parser.parse_args()
+    unknown = [kind for kind in args.case.split(",") if kind not in (*KINDS, "any", "seam")]
+    if unknown or ("any" in args.case and args.case != "any"):
+        parser.error(f"--case {args.case}: use any, or kinds out of {', '.join(KINDS)} joined by commas")
+    if args.stop_tolerance:                                       # before any worker starts, so that all of them see it
+        along, yaw, low, high = (float(value) for value in args.stop_tolerance.split(","))
+        slab_policy.READY_ALONG, slab_policy.READY_YAW, slab_policy.READY_ACROSS = along / 100, np.radians(yaw), (low / 100, high / 100)
 
     if args.command == "train":
         train(args)
@@ -535,21 +761,40 @@ def main():
         if None in (args.along_cm, args.across_cm, args.yaw_deg) or not args.policy:
             parser.error("act needs --policy, --along-cm, --across-cm and --yaw-deg")
         choice = decide(load_policy(args.policy), args.along_cm / 100, args.across_cm / 100, np.radians(args.yaw_deg),
-                        args.sweeps_left, args.stance, args.sample)
+                        args.sweeps_left, args.stance, args.sample, args.confidence)
         if choice["press"]:
             print("the slab is lined up: stop sweeping and press")
-        print(describe_sweep(choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"],
-                             choice["on_top"]))
+        for side, sweep in zip(("left hand: ", "right hand: "), choice["sweeps"]) if "sweeps" in choice else (("", choice),):
+            told = describe_sweep(sweep["x"], sweep["y"], sweep["height_above_rim"], sweep["heading"], sweep["length"], sweep["on_top"])
+            print(side + (told if sweep.get("acts", True) else "holds on top" if sweep["on_top"] else "stays up"))
         print(json.dumps(choice))
         return 0
 
     if args.command == "demo":
-        env, rng = SlabEnv(args.stance), np.random.default_rng(args.seed + 1000)
-        obs = env.reset(seed=args.seed, case=args.case)
         model = load_policy(args.policy) if args.policy else None
+        camera = "confidence" if model is not None and policy_inputs(model) == 6 else "fixed"
+        hands = args.hands if model is None else (1 if policy_outputs(model) == 4 else 2)
+        env = SlabEnv(args.stance, drags=not args.no_drags, camera=camera, slab=args.slab, hands=hands, filled_tray=args.filled_tray,
+                      ends=args.ends.split(",") if args.ends else None, horizon=args.horizon)
+        shown = Seen(model)
+        rng = np.random.default_rng(args.seed + 1000)
+        obs = env.reset(seed=args.seed, case=args.case)
         print(f"start:    {describe(env)}")
         for number in range(1, env.horizon + 1):
-            action = model.predict(obs, deterministic=True)[0] if model else look_ahead(env, rng, args.candidates)
+            if model:
+                action = model.predict(shown(obs), deterministic=True)[0]
+                shown.acted(action)
+            else:
+                action = look_ahead(env, rng, args.candidates)
+            if hands == 2:
+                sweeps = (sweeps_from_switch if len(action) == 5 else sweeps_from_action)(action, *env.pose())
+                obs, _, terminated, truncated, info = env.step(action)
+                told = [f"{side}: " + ("stays up" if role is None else "holds: " + describe_sweep(*sweep) if role == "hold"
+                                       else describe_sweep(*sweep)) for side, sweep, role in zip(("left", "right"), sweeps, info["roles"])]
+                print(f"sweep {number:2d}: " + "\n          ".join(told) + f"\n          -> {describe(env)}")
+                if terminated or truncated:
+                    break
+                continue
             sweep = sweep_from_action(action, *env.pose(), env.stance)
             obs, _, terminated, truncated, info = env.step(action)
             print(f"sweep {number:2d}: {describe_sweep(*sweep)}{'' if info['valid'] else '  [out of reach, skipped]'}\n"
@@ -561,15 +806,30 @@ def main():
     from multiprocessing import Pool
 
     for policy in ([] if args.policy_only else ["random", "planner"]) + ([args.policy] if args.policy else []):
-        jobs = [(policy, args.seed + i, args.case, args.candidates, args.stance, args.sample) for i in range(args.episodes)]
+        jobs = [(policy, args.seed + i, args.case, args.candidates, args.stance, args.sample, not args.no_drags, args.slab,
+                 args.hands, args.filled_tray, args.ends.split(",") if args.ends else None, args.horizon)
+                for i in range(args.episodes)]
         with Pool(args.workers) as pool:
             results = pool.map(episode, jobs)
-        counts = Counter(outcome for outcome, _ in results)
-        good = [used for outcome, used in results if outcome in SUCCESS]
+        counts = Counter(result[0] for result in results)
+        good = [result[1] for result in results if result[0] in SUCCESS]
+        stops = Counter(result[3][0] if result[3] else "never" for result in results)
+        right = [result[3][1] for result in results if result[3] and result[3][0] == "in line"]
+        kinds = sorted({result[4] for result in results})
+        by_kind = "" if len(kinds) < 2 else "\n          stops in line by kind of start: " + ",  ".join(
+            f"{kind} {sum(r[3] is not None and r[3][0] == 'in line' for r in results if r[4] == kind)}/{sum(r[4] == kind for r in results)}"
+            for kind in kinds)
         name = policy if policy in ("random", "planner") else "policy"
+        # "success" is the far edge in the cavity; "in line" is the pose the robot stops at, dropped in or not.
         print(f"{name:8s}: success {len(good):2d}/{len(results)}"
               + (f" in {np.mean(good):.1f} sweeps" if good else "") + "   |   "
-              + ",  ".join(f"{label} {counts[label]}" for label in (*REWARD, "on top") if counts[label]), flush=True)
+              + ",  ".join(f"{label} {counts[label]}" for label in (*REWARD, "on top") if counts[label]) + "\n"
+              + f"          in line by true pose at some point {sum(r[2] for r in results)}/{len(results)}   |   "
+              + f"stop rule on the seen pose: stops in line {stops['in line']}"
+              + (f" after {np.mean(right):.1f} sweeps" if right else "")
+              + f", stops out of line {stops['out of line']}, never stops {stops['never']}" + by_kind
+              + f"\n          far edge in, or stopped in line: "
+              + f"{sum(r[0] in SUCCESS or (r[3] is not None and r[3][0] == 'in line') for r in results)}/{len(results)}", flush=True)
     return 0
 
 

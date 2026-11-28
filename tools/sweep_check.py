@@ -11,6 +11,8 @@ this next to `slab_env.py evaluate` when choosing between policies.
 
 Starts cycle through the four kinds (toward, along, diagonal, away). By default the policy's most
 likely sweep is taken, as deployment/policies/slab.py does; --sample draws from its distribution.
+A two-hand policy (8 outputs) is planned with press.plan_sweeps, both arms together, and every
+moving hand counts as one sweep; --no-drags leaves out what a push-only run would not do.
 Needs what slab_env.py needs (the slab scene, the policy's libraries) and the organizers' robot
 model next to the repo.
 """
@@ -29,7 +31,7 @@ CASES = ("toward", "along", "diagonal", "away")
 PLANNER = {}
 
 
-def prepare(policy, model_dir, sample):
+def prepare(policy, model_dir, sample, drags):
     """Once per worker: the arm planner (about 20 s), the policy and the environment."""
     import g1_arms as g
     import press
@@ -40,9 +42,13 @@ def prepare(policy, model_dir, sample):
     directory = g.model_directory(model_dir)
     wrist = g.Body(directory, cfg.face)
     checker = press.Checker(press.TrayScene(directory, cfg), cfg)
-    PLANNER.update(g=g, press=press, slab_policy=slab_policy, cfg=cfg, checker=checker, sample=sample,
+    loaded = slab_policy.load_policy(policy)
+    hands = 1 if slab_policy.policy_outputs(loaded) == 4 else 2
+    camera = "confidence" if slab_policy.policy_inputs(loaded) == 6 else "fixed"
+    PLANNER.update(g=g, press=press, slab_policy=slab_policy, cfg=cfg, checker=checker, sample=sample, hands=hands,
+                   shown=slab_env.Seen(loaded),
                    hand=g.Body(directory, cfg.face, along=cfg.sweep_contact), layout=press.plan(wrist, checker, cfg),
-                   policy=slab_policy.load_policy(policy), env=slab_env.SlabEnv("front"))
+                   policy=loaded, env=slab_env.SlabEnv("front", drags=drags, camera=camera, hands=hands))
     if PLANNER["layout"] is None:
         raise SystemExit("no clear way to bring the arms over the tray with press.py's default settings")
 
@@ -52,10 +58,28 @@ def episode(seed):
     p = PLANNER
     env, rng, rows = p["env"], np.random.default_rng(seed), []
     obs = env.reset(seed=seed, case=CASES[seed % len(CASES)])
+    shown = type(p["shown"])(p["policy"])                       # a fresh history for this episode
     for _ in range(env.horizon):
-        action = p["policy"].predict(obs, deterministic=not p["sample"])[0]
+        action = p["policy"].predict(shown(obs), deterministic=not p["sample"])[0]
+        shown.acted(action)
+        if p["hands"] == 2:
+            pair = p["slab_policy"].sweeps_from_switch if len(action) == 5 else p["slab_policy"].sweeps_from_action
+            sweeps = pair(action, *env.pose())
+            roles = env.roles(sweeps)
+            if "move" in roles:
+                try:
+                    plans = p["press"].plan_sweeps(p["hand"], p["checker"], p["cfg"], p["layout"],
+                                                   [sweep[:5] for sweep in sweeps], roles, rng)
+                    covered = [plan["covered"] if plan else None for plan in plans]
+                except p["g"].Abort:
+                    covered = [-1.0, -1.0]
+                rows += [(sweep[5], sweep[4], reach) for sweep, role, reach in zip(sweeps, roles, covered) if role == "move"]
+            obs, _, terminated, truncated, _ = env.step(action)
+            if terminated or truncated:
+                break
+            continue
         x, y, height, heading, length, on_top = p["slab_policy"].sweep_from_action(action, *env.pose(), "front")
-        if length >= 0.02:                                         # shorter ones are not carried out at all
+        if length >= 0.02 and (env.drags or not on_top):           # others are not carried out at all
             try:
                 covered = p["press"].plan_sweep(p["hand"], p["checker"], p["cfg"], p["layout"],
                                                 (x, y, height, heading, length), rng)["covered"]
@@ -76,9 +100,10 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--sample", action="store_true", help="Draw each sweep from the policy's distribution")
     parser.add_argument("--model-dir", help="Organizers' inspire-hand-dfq directory")
+    parser.add_argument("--no-drags", action="store_true", help="Push-only: a hand that starts on top of the slab does not move")
     args = parser.parse_args()
 
-    with Pool(args.workers, initializer=prepare, initargs=(args.policy, args.model_dir, args.sample)) as pool:
+    with Pool(args.workers, initializer=prepare, initargs=(args.policy, args.model_dir, args.sample, not args.no_drags)) as pool:
         rows = np.array([row for rows in pool.map(episode, range(args.seed, args.seed + args.episodes), chunksize=1)
                          for row in rows], float).reshape(-1, 3)
     print(f"{args.policy}: {args.episodes} episodes, {'sampled' if args.sample else 'most likely'} sweeps")
