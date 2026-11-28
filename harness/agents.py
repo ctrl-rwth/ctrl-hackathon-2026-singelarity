@@ -118,3 +118,67 @@ class HeuristicAgent:
         fill, _, _ = h.call("measure_fill", {})
         h.call("finish", {"success": bool(fill.get("seated")), "summary": f"heuristic: {len(log)} primitives"})
         return {"agent": "heuristic", "steps": [w for w, _ in log]}
+
+
+class ClaudeCodeAgent:
+    """Planner = Claude Code CLI on a subscription login (no API key), like posttrainbench's claude_non_api.
+
+    The harness tools are served by harness/mcp_server.py (one server process per episode, holding the sim).
+    Auth: the local `claude` login, or a long-lived token from `claude setup-token` saved to
+    harness/.claude_oauth_token (gitignored locally) or exported as CLAUDE_CODE_OAUTH_TOKEN.
+    ANTHROPIC_API_KEY is removed from the environment so the subscription is used.
+    """
+
+    TOOL_NAMES = ["perceive_slab", "measure_fill", "look", "list_primitives", "run_primitive", "finish"]
+
+    def __init__(self, model: str = "opus", effort: str = "medium", timeout_s: int = 1800):
+        self.model, self.effort, self.timeout_s = model, effort, timeout_s
+
+    def run_episode(self, episode_cfg: dict, task: str) -> dict:
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parent.parent
+        out_dir = Path(episode_cfg["out_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        mcp_cfg = out_dir / "mcp.json"
+        mcp_cfg.write_text(json.dumps({"mcpServers": {"g1": {
+            "command": sys.executable, "args": ["-m", "harness.mcp_server"], "cwd": str(repo),
+            "env": {"HARNESS_EPISODE": json.dumps(episode_cfg), "PYTHONPATH": str(repo)}}}}))
+        env = dict(os.environ)
+        env.pop("ANTHROPIC_API_KEY", None)
+        tok = repo / "harness/.claude_oauth_token"
+        if tok.exists():
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = tok.read_text().strip()
+        cmd = ["claude", "-p", task, "--model", self.model, "--effort", self.effort,
+               "--system-prompt", SYSTEM_PROMPT, "--mcp-config", str(mcp_cfg), "--strict-mcp-config",
+               "--tools", "",  # no built-in tools (no shell, files, web): only the robot
+               "--allowedTools", *[f"mcp__g1__{t}" for t in self.TOOL_NAMES],
+               "--output-format", "stream-json", "--verbose", "--no-session-persistence"]
+        transcript, result = [], {}
+        with open(out_dir / "claude_stream.jsonl", "w") as raw:
+            proc = subprocess.Popen(cmd, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for line in proc.stdout:
+                raw.write(line)
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if ev.get("type") == "assistant":
+                    for b in ev.get("message", {}).get("content", []):
+                        if b.get("type") == "text" and b["text"].strip():
+                            transcript.append(b["text"].strip())
+                            print(f"  claude: {b['text'].strip()}", flush=True)
+                        elif b.get("type") == "tool_use":
+                            print(f"  -> {b['name'].removeprefix('mcp__g1__')}({json.dumps(b.get('input'))[:140]})", flush=True)
+                elif ev.get("type") == "result":
+                    result = {k: ev.get(k) for k in ("subtype", "is_error", "num_turns", "duration_ms",
+                                                     "total_cost_usd", "usage")}
+            proc.wait(timeout=self.timeout_s)
+            err = proc.stderr.read()
+        if proc.returncode:
+            print(f"claude exited {proc.returncode}: {err[-2000:]}", file=sys.stderr)
+        return {"agent": "claude_code", "model": self.model, "effort": self.effort, "returncode": proc.returncode,
+                "result": result, "transcript": transcript, "stderr_tail": err[-2000:]}

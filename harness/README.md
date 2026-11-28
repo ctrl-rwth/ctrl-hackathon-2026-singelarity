@@ -27,6 +27,26 @@ ANTHROPIC_API_KEY=... .venv/bin/python -m harness.run --agent claude --across-cm
 Each episode writes `runs/harness/<time>_<agent>/episode.json` (every tool call, result, timing, true start and
 end pose, token usage) plus `images/` for each `look()` and `final_overview.png`.
 
+## Planner on a Claude subscription (no API key)
+
+`--agent claude-code` runs Claude Code headless (`claude -p`) as the planner, the way posttrainbench's
+`claude_non_api` agent does. The harness tools are served to it over MCP by `harness/mcp_server.py` (one
+server process per episode, holding the sim); built-in tools (shell, files, web) are switched off, so it can
+only perceive and run primitives.
+
+```bash
+.venv/bin/python -m harness.run --agent claude-code --across-cm -8 --yaw-deg 4 --max-primitives 4
+```
+
+Auth, in this order:
+1. Your local Claude Code login (`claude` already signed in on this machine): nothing to do.
+2. Headless machines (cluster, robot PC): run `claude setup-token` once (browser prompt, ~1 year token) and
+   save it to `harness/.claude_oauth_token` (gitignored), or export `CLAUDE_CODE_OAUTH_TOKEN`.
+
+`ANTHROPIC_API_KEY` is removed from the agent's environment so the subscription is always used. The raw
+stream is kept in `claude_stream.jsonl` next to `episode.json`. First run (across -8 cm, yaw 4 deg, noise on):
+seated with 3 primitives, 11 turns, 57 s.
+
 ## Adding a primitive
 
 Add a `Primitive` to `REGISTRY` (JSON-schema params with min/max, a description that says when it helps) and a
