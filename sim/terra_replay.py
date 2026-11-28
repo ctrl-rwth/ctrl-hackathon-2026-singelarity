@@ -10,8 +10,8 @@ import mujoco
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .raised_edge import HAND_PARTS, PANEL, SETTLE, RaisedEdge, build, model_directory
-from .terra_control import HOLD_TICKS, RAMP_TICKS, SIDES
+from .raised_edge import HAND_PARTS, SETTLE, RaisedEdge, build, model_directory
+from .terra_control import HOLD_TICKS, RAMP_TICKS, SIDES, TrialMeter
 from .terra_practice import SensorPolicy
 
 
@@ -58,9 +58,8 @@ def main():
     opts = mujoco.MjvOption()
     opts.sitegroup[:] = 0
     font = ImageFont.load_default(size=20)
-    time_tick = palm_ticks = seated_ticks = 0
-    impulse = np.zeros((2, len(HAND_PARTS)))
-    peak = np.zeros_like(impulse)
+    time_tick = 0
+    meter = TrialMeter(sim)
     path = args.run / "palm-loads.mp4"
     with movie(path, args.ffmpeg) as stream, mujoco.Renderer(model, height=480, width=640) as renderer:
         def draw_frame(label, loads, clear, seated):
@@ -81,19 +80,13 @@ def main():
             stream.write(image.tobytes())
 
         def advance(label):
-            nonlocal time_tick, palm_ticks, seated_ticks
-            sim.advance_physics()
+            nonlocal time_tick
+            contacts, loads, seated = meter.advance()
             time_tick += 1
-            contacts, loads = sim.slab_contact_loads()
-            impulse[:] += loads * .01
-            np.maximum(peak, loads, out=peak)
-            palm_ticks += int(np.all(loads[:, HAND_PARTS.index("palm")] >= 1))
-            seated, _ = sim.check_seating(PANEL)
-            seated_ticks = seated_ticks + 1 if seated and not contacts & sim.robot_geoms else 0
             if time_tick % 5 == 0:
                 draw_frame(label, loads, not any(contacts & hand for hand in sim.hand_geoms), seated)
 
-        draw_frame("Starting pose", np.zeros_like(peak), True, False)
+        draw_frame("Starting pose", np.zeros_like(meter.peak_load), True, False)
         for index, record in enumerate(records):
             if direct:
                 measured = SensorPolicy.read(sim)
@@ -110,15 +103,23 @@ def main():
         for _ in range(100):
             advance("Final hold")
     np.testing.assert_allclose(sim.edge_mm(), report["final_overhang_height_mm"], atol=1e-6)
-    if (seated_ticks >= 100) != report["seated_hands_off_1s"]:
+    if (meter.clear_seated_ticks >= 100) != report["seated_hands_off_1s"]:
         raise ValueError("Final seating differs from recorded outcome")
     if "both_palms_at_least_1N_s" in report:
-        np.testing.assert_allclose(palm_ticks/100, report["both_palms_at_least_1N_s"])
+        np.testing.assert_allclose(meter.simultaneous_palm_ticks/100, report["both_palms_at_least_1N_s"])
+    if "final_seat_both_palms_s" in report:
+        np.testing.assert_allclose(meter.longest_loaded_final_seat_ticks / 100, report["final_seat_both_palms_s"])
+    if "last_loaded_overhang_height_mm" in report:
+        if meter.last_loaded_edge_mm is None or report["last_loaded_overhang_height_mm"] is None:
+            if meter.last_loaded_edge_mm is not report["last_loaded_overhang_height_mm"]:
+                raise ValueError("Loaded contact differs from the recorded outcome")
+        else:
+            np.testing.assert_allclose(meter.last_loaded_edge_mm, report["last_loaded_overhang_height_mm"])
     if "hand_slab_contact" in report:
         for side, name in enumerate(SIDES):
             for j, part in enumerate(HAND_PARTS):
                 logged = report["hand_slab_contact"][name][part]
-                np.testing.assert_allclose([peak[side,j], impulse[side,j]],
+                np.testing.assert_allclose([meter.peak_load[side,j], meter.impulse[side,j]],
                                            [logged["peak_normal_N"], logged["normal_impulse_Ns"]])
     print(f"Verified {len(records)} decisions and final outcome: {path}")
 

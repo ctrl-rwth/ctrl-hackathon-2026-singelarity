@@ -128,6 +128,9 @@ class TrialMeter:
         self.simultaneous_palm_ticks = 0
         self.peak_load = np.zeros((2, len(HAND_PARTS)))
         self.impulse = np.zeros_like(self.peak_load)
+        self.loaded_seated_ticks = 0
+        self.longest_loaded_final_seat_ticks = 0
+        self.last_loaded_edge_mm = None
 
     def advance(self, after_substep=None):
         before = self.sim.data.time
@@ -138,12 +141,24 @@ class TrialMeter:
         np.maximum(self.peak_load, loads, out=self.peak_load)
         self.impulse[:] += loads * (self.sim.data.time - before)
         self.bimanual_ticks += int(np.all(loads.sum(axis=1) >= 1))
-        self.simultaneous_palm_ticks += int(np.all(loads[:, HAND_PARTS.index("palm")] >= 1))
+        both_palms = np.all(loads[:, HAND_PARTS.index("palm")] >= 1)
+        self.simultaneous_palm_ticks += int(both_palms)
+        if loads.sum() > .1:
+            self.last_loaded_edge_mm = self.sim.edge_mm().tolist()
         seated, _ = self.sim.check_seating(PANEL)
         self.clear_seated_ticks = self.clear_seated_ticks + 1 if seated and not contacts & self.sim.robot_geoms else 0
+        self.loaded_seated_ticks = self.loaded_seated_ticks + 1 if seated and both_palms else 0
+        # Discard earlier loaded seats if the slab leaves the opening again.
+        if seated:
+            self.longest_loaded_final_seat_ticks = max(self.longest_loaded_final_seat_ticks, self.loaded_seated_ticks)
+        else:
+            self.longest_loaded_final_seat_ticks = 0
+        return contacts, loads, seated
 
     def result(self):
-        report = dict(both_palms_at_least_1N_s=self.simultaneous_palm_ticks * .01,
+        report = dict(final_seat_both_palms_s=self.longest_loaded_final_seat_ticks * .01,
+                      last_loaded_overhang_height_mm=self.last_loaded_edge_mm,
+                      both_palms_at_least_1N_s=self.simultaneous_palm_ticks * .01,
                       final_overhang_height_mm=self.sim.edge_mm().tolist(), bimanual_loaded_s=self.bimanual_ticks * .01,
                       seated_hands_off_1s=bool(self.clear_seated_ticks >= 100))
         report["hand_slab_contact"] = {

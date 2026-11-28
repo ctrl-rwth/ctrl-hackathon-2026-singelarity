@@ -85,7 +85,7 @@ class Operator:
                 image.paste(Image.fromarray(renderer.render()), (i * 480, 0))
         return image
 
-    def go(self, x, z, roll=0., pitch=0., *, y=-.13, slots=1):
+    def go(self, x, z, roll=0., pitch=0., *, y=-.13, slots=1, yield_height=None):
         """Roll raises the right thumb side; negative pitch raises the fingers. Metres/radians."""
         if self.finished or not 1 <= slots <= 50 - self.count:
             raise ValueError("Motion budget exceeded or trial ended")
@@ -104,6 +104,8 @@ class Operator:
         desired = np.clip(desired, bounds[:, :, 0], bounds[:, :, 1])
         if self.practice:
             old_impulse = self.meter.impulse.copy()
+        resisted = False
+        yielded = False
         for _ in range(slots):
             previous = sim.data.ctrl[self.arms].copy()
             applied = previous + np.clip(desired - previous, -tc.MAX_DELTA_RAD, tc.MAX_DELTA_RAD)
@@ -115,8 +117,22 @@ class Operator:
                 sim.data.ctrl[self.arms] = previous + min(tick / tc.RAMP_TICKS, 1) * (applied - previous)
                 self.meter.advance(self._audit_contacts)
             self.count += 1
+            if yield_height is not None:
+                # Forward kinematics from the measured robot joints. The fixed
+                # pelvis frame is sufficient; no slab or contact state is read.
+                sim.ik.qpos[sim.qpos_addresses] = sim.data.qpos[sim.qpos_addresses]
+                mujoco.mj_kinematics(sim.model, sim.ik)
+                heights = sim.ik.site_xpos[sim.palms, 2] - self.base[2]
+                # Require an elevated reading under the sweep command first.
+                # A freely moving hand can also be low without a caught edge.
+                if resisted and max(heights) <= yield_height:
+                    yielded = True
+                    break
+                resisted = resisted or min(heights) > yield_height
         measured = sim.data.site_xpos[sim.palms[1]] - self.base
         info = {"moves": self.count, "right_xyz": measured.round(3).tolist()}
+        if yield_height is not None:
+            info["yielded"] = yielded
         if self.practice:
             info["hand_impulse_Ns"] = (self.meter.impulse - old_impulse).round(2).tolist()
             info["edge_mm"] = sim.edge_mm().round(1).tolist()
@@ -150,7 +166,7 @@ def execute(operator, phase, *, pitch=-.28):
         operator.go(x, z, roll=.48, pitch=pitch, slots=slots)
 
 
-def tuck(operator):
+def tuck(operator, *, follow=True):
     if operator.material == "firm":
         for phase in (APPROACH, TUCK, WITHDRAW):
             execute(operator, phase)
@@ -158,19 +174,32 @@ def tuck(operator):
     # Lower onto the raised edge, then move the loaded palms 65 mm inward.
     start, travel = .365, .065
     end = start + travel
-    path = ((.35, .26, 6), (start, .17, 4), (start, .12, 4), (start, .072, 4),
-            (start + travel / 2, .072, 4), (end, .072, 5), (end, .24, 6), (.35, .27, 4))
-    execute(operator, path, pitch=-.2)
+    approach = ((.35, .26, 6), (start, .17, 4), (start, .12, 4), (start, .072, 4),
+                (start + travel / 2, .072, 4))
+    execute(operator, approach, pitch=-.2)
+    if not follow:
+        execute(operator, ((end, .072, 5), (end, .24, 6), (.35, .27, 4)), pitch=-.2)
+        return
+    # Once both palms descend with the yielding edge, continue inward past
+    # the rim. Heights come from fixed-base forward kinematics.
+    sweep = operator.go(end, .072, roll=.48, pitch=-.2, slots=5, yield_height=.085)
+    if sweep["yielded"]:
+        operator.go(.485, .035, roll=.48, pitch=.17, slots=6)
+        operator.go(.485, .24, roll=.48, pitch=.17, slots=6)
+    else:
+        operator.go(end, .24, roll=.48, pitch=-.2, slots=6)
+    operator.go(.35, .27, roll=.48, pitch=-.2, slots=4)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offset-mm", type=int, choices=range(10, 41), default=27, metavar="10..40")
     parser.add_argument("--material", choices=("fitted", "firm"), default="fitted")
+    parser.add_argument("--sweep-only", action="store_true", help="Use the earlier fitted-batt controller")
     parser.add_argument("--output", type=Path, required=True, help="New directory for the trace and score")
     args = parser.parse_args()
     operator = Operator(args.offset_mm, directory=args.output, material=args.material)
-    tuck(operator)
+    tuck(operator, follow=not args.sweep_only)
     print(json.dumps(operator.finish(), indent=2))
 
 
