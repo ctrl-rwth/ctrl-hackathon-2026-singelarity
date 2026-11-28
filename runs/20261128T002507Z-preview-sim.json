@@ -1,0 +1,105 @@
+{
+  "settings": {
+    "command": "preview",
+    "along": 0.3,
+    "config": null,
+    "robot": null,
+    "domain": 0,
+    "model_dir": null,
+    "viewer": false,
+    "yes": false,
+    "rim_height": 0.798,
+    "standoff": 0.2,
+    "shift": 0.0,
+    "yaw_deg": 0.0,
+    "height_offset": 0.0,
+    "face": "back",
+    "segments": [
+      0.12,
+      0.3,
+      -0.12,
+      -0.3
+    ],
+    "inward": 0.06,
+    "approach": 0.15,
+    "overpress": 0.02,
+    "force": 20.0,
+    "probe_force": 6.0,
+    "contact_force": 3.0,
+    "press_gain": 1.0,
+    "press_speed": 0.15,
+    "speed": 0.5,
+    "hold": 1.0,
+    "lean_deg": 12.0,
+    "fingers_up_deg": [
+      0.0,
+      15.0
+    ],
+    "ready_along": 0.25,
+    "above": 0.03,
+    "x": 0.0,
+    "y": -0.6,
+    "height": 0.03,
+    "heading_deg": 90.0,
+    "length": 0.1,
+    "push_force": 25.0,
+    "sweep_approach": 0.18,
+    "tray_gap": 0.05,
+    "sim_proud": 0.06,
+    "sim_seat_force": 12.0,
+    "sim_fingers": 1.4
+  },
+  "results": [
+    {
+      "along": 0.12,
+      "side": "left",
+      "outcome": "end of travel",
+      "contact_cm": 5.8,
+      "end_cm": 0.6,
+      "peak_force_n": 8.2,
+      "sim_true_contact_cm": 5.8,
+      "sim_true_end_cm": 0.7
+    },
+    {
+      "along": 0.3,
+      "side": "left",
+      "outcome": "end of travel",
+      "contact_cm": null,
+      "end_cm": 1.0,
+      "peak_force_n": 0.2,
+      "sim_true_contact_cm": null,
+      "sim_true_end_cm": 0.9
+    },
+    {
+      "along": -0.12,
+      "side": "right",
+      "outcome": "end of travel",
+      "contact_cm": 0.8,
+      "end_cm": 0.4,
+      "peak_force_n": 6.8,
+      "sim_true_contact_cm": 0.9,
+      "sim_true_end_cm": 0.5
+    },
+    {
+      "along": -0.3,
+      "side": "right",
+      "outcome": "end of travel",
+      "contact_cm": null,
+      "end_cm": 0.9,
+      "peak_force_n": 0.2,
+      "sim_true_contact_cm": null,
+      "sim_true_end_cm": 0.6
+    }
+  ],
+  "stopped": null,
+  "sim": {
+    "slab_surface_after_cm": 0.5,
+    "peak_hand_force_on_slab_n": 13.0,
+    "touched_slab_with": [
+      "left_wrist_pitch_link",
+      "right_wrist_pitch_link"
+    ],
+    "height_error_cm": [],
+    "unwanted_contacts": []
+  }
+}
