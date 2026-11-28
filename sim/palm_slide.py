@@ -6,14 +6,18 @@ import numpy as np
 from .edge_approach import approach_face
 
 
-def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=None, audit_contact=False):
+def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=None, audit_contact=False, face_contact=False):
     # Keep the servo preload from the descent. Re-solving an absolute
     # wrist pose under load can rewind the shoulders before the palms advance.
     stalls = 0
+    directions = np.array(directions, copy=True)
     for _ in range(max_steps):
         positions = gym.data.site_xpos[gym.palms].copy()
         remaining = stroke - positions
-        if np.max(np.linalg.norm(remaining, axis=1)) < .004:
+        remaining_distance = np.linalg.norm(remaining, axis=1)
+        if face_contact:
+            remaining_distance = remaining_distance[directions.any(axis=1)]
+        if not np.any(remaining_distance >= .004):
             break
         command = gym.data.ctrl.copy()
         planned = []
@@ -39,7 +43,19 @@ def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=
             if fixture:
                 trace.append(dict(result="hand or arm near fixture", fixture=fixture))
                 break
-            if any(grid.gaps(gym.ik, side, protected_only=True)[1] < .008 for side in range(2) if directions[side].any()):
+            moving = np.flatnonzero(directions.any(axis=1))
+            if face_contact:
+                for side in moving:
+                    link = grid.face_obstruction(gym.ik, side)
+                    if link:
+                        command[gym.arm[side]] = gym.data.ctrl[gym.arm[side]]
+                        directions[side] = 0.
+                        planned[side] = 0.
+                        trace.append(dict(held_hand=("left", "right")[side], protected_link=link))
+                blocked = not directions.any()
+            else:
+                blocked = any(grid.gaps(gym.ik, side, protected_only=True)[1] < .008 for side in moving)
+            if blocked:
                 trace.append(dict(result="non-palm link near slab"))
                 break
         waypoints.append(gym.data.ctrl.copy())

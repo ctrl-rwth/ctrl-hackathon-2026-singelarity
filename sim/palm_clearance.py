@@ -46,6 +46,7 @@ class SlabClearance:
         index = np.floor((xy-self.origin)/self.cell).astype(int)
         self.height = np.full(index.max(axis=0)+2+pad_cells, -np.inf)
         np.maximum.at(self.height, tuple(index.T), z)
+        self.observed_height = self.height
         if pad_cells:
             padded = np.pad(self.height, pad_cells, constant_values=-np.inf)
             width = 2*pad_cells+1
@@ -69,6 +70,26 @@ class SlabClearance:
             geom, fixture = self.moving[pair], self.fixture[pair]
             if mujoco.mj_geomDistance(model, data, geom, fixture, .012, None) < .012:
                 return model.geom(fixture).name
+        return None
+
+    def face_obstruction(self, data, hand, margin=.018):
+        """Check all non-palm links against observed depth columns."""
+        offsets = np.arange(-int(np.ceil(margin/self.cell)), int(np.ceil(margin/self.cell))+1)
+        neighbors = np.array(list(itertools.product(offsets, repeat=2)))
+        for geom, name, hull in self.hands[hand]:
+            if name.endswith("hand_base_link"):
+                continue
+            points = hull @ data.geom_xmat[geom].reshape(3,3).T + data.geom_xpos[geom]
+            cell_xy = (points[:,:2] - self.origin) / self.cell
+            idx = np.floor(cell_xy).astype(int)[:,None,:] + neighbors
+            valid = ((idx >= 0) & (idx < self.observed_height.shape)).all(axis=2)
+            sample, n = np.nonzero(valid)
+            cells = idx[sample,n]
+            top = self.observed_height[cells[:,0],cells[:,1]]
+            dz = np.maximum(points[sample,2]-top, 0.)
+            dxy = self.cell*np.maximum(abs(cell_xy[sample] - cells - .5)-.5, 0.)
+            if np.any(np.sum(dxy*dxy, axis=1) + dz*dz < margin**2):
+                return name
         return None
 
     def gaps(self, data, hand, *, protected_only=False):

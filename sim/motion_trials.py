@@ -15,7 +15,7 @@ from .panel_scene import set_rim_test_solver
 
 MOTIONS = ("park", "press", "sweep", "pivot")
 PALM_MOTIONS = ("palm-sweep", "surface-drag", "palm-first", "palm-slide")
-FRONT_MOTIONS = (*PALM_MOTIONS, "front-edge-push", "front-edge-glide")
+FRONT_MOTIONS = (*PALM_MOTIONS, "front-edge-push", "front-edge-glide", "front-face-glide")
 END_GLIDES = ("end-edge-glide", "end-edge-steer")
 
 
@@ -81,8 +81,8 @@ def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False,
                                    plan_clearance=motion in ("palm-first", "palm-slide"), encoder_slide=motion=="palm-slide")
                 else:
                     front_edge_push(gym, renderer, decisions, row["actions"],
-                                    incremental_approach=motion in ("front-edge-glide", *END_GLIDES),
-                                    steer_laterally=motion=="end-edge-steer")
+                                    incremental_approach=motion in ("front-edge-glide", "front-face-glide", *END_GLIDES),
+                                    steer_laterally=motion=="end-edge-steer", plan_face=motion=="front-face-glide")
             elif motion in ("push-only", "push-or-pat", "push-and-tuck"):
                 row["actions"] = []
                 tuck = motion == "push-and-tuck"

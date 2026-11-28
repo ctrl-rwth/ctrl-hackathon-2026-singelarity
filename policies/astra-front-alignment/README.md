@@ -160,3 +160,11 @@ In four caught-end trials the G1 finished with both hands clear. Three trials sh
 Run `python -m sim.motion_trials --seed 108 --motions palm-slide --decisions 1 --front-distance .56 --matched-idle`. Repeat with seed 109 and two decisions, then seed 110 with one decision and `--wide-starts`.
 
 The controller uses depth to choose contact patches and joint feedback to measure each palm’s travel. Across the diagonal, toward, away and along starts, all 12 trials completed. The slab remained outside the cavity in all 12. On the first diagonal start both palms moved under load with zero thumb impulse during the stroke, yet the final horizontal slab position was within 0.1 mm of the hands-off comparison on each axis. [Standing palm-slide trials and matched comparisons](standing-palm-slide.jsonl)
+
+### Probing an exposed long face
+
+Run `python -m sim.motion_trials --seed 108 --seeds 2 --families toward --motions front-face-glide --decisions 2 --matched-idle --front-distance .635`. For the wide sweep use seed 110, one seed, all four families and `--wide-starts`.
+
+The standing G1 chooses patches along the visible near face and rejects apparent edges created by arm occlusion. After approaching, it observes the face again, corrects from joint encoders and probes with each available palm. Each arm holds independently if a finger, wrist or arm link approaches the depth surface. The trial records signed slab impulse and simulated palm clearance for evaluation.
+
+On seed 108 both hands corrected their approach to within 2 mm of the requested outside pose. The little fingers then approached the slab before the palms could bear load. Across three toward starts the active palms stopped 21–33 mm from the slab. The other three wide starts had no inward stroke to execute. All six runs ended hands clear with the same recorded slab pose and outcome as their matched hands-off controls. [Paired face trials](front-face-probe.jsonl)
