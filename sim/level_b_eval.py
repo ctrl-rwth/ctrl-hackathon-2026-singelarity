@@ -192,7 +192,8 @@ def run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--policy", type=Path, required=True, help="Trained .npz or .zip policy")
+    parser.add_argument("--policy", type=Path, help="Single trained .npz or .zip policy")
+    parser.add_argument("--policies", type=Path, nargs="+", help="Multiple policies to race side-by-side on full G1s in one Rerun scene")
     parser.add_argument("--model-dir", default=".build/palm-upload/inspire-hand-dfq")
     parser.add_argument("--along-cm", type=float, default=8.0, help="Initial slab along offset (cm)")
     parser.add_argument("--across-cm", type=float, default=-9.0, help="Initial slab across offset (cm)")
@@ -206,6 +207,8 @@ def main():
     parser.add_argument("--out", type=Path, default=REPO / "runs/rerun/level-b-g1.rrd")
     parser.add_argument("--spawn", action="store_true")
     args = parser.parse_args()
+    if not args.policy and not args.policies:
+        parser.error("pass either --policy or --policies")
 
     import g1_arms as g
     import press
@@ -220,6 +223,28 @@ def main():
     layout = press.plan(wrist, plan_checker, cfg)
     if layout is None:
         raise SystemExit("no clear transit layout")
+
+    if args.policies:
+        from viz import mjrr
+        import rerun as rr
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        mjrr.start(application="singelarity_g1_race", out=None if args.spawn else args.out, spawn=args.spawn)
+        recorder = mjrr.Recorder(fps=20).install()
+        for idx, ppath in enumerate(args.policies):
+            print(f"\n=== G1 #{idx + 1}: {ppath.stem} ===", flush=True)
+            rr.log(f"labels/{ppath.stem}",
+                   rr.Points3D([[0.0, 2.0 * idx, 1.75]], labels=[f"G1 #{idx + 1}: {ppath.stem}"], radii=[0.015]),
+                   static=True)
+            pol = slab_policy.load_policy(str(ppath))
+            run_episode(pol, cfg, directory, wrist, hand, plan_checker, layout,
+                        args.along_cm, args.across_cm, args.yaw_deg, args.sweeps,
+                        finish_press=not args.no_finish_press,
+                        press_passes=args.press_passes, press_force=args.press_force,
+                        friction=args.friction, record_out=None, spawn=False)
+        recorder.finish()
+        print(f"Recorded {len(args.policies)}-G1 side-by-side race -> {args.out}")
+        return 0
+
     policy = slab_policy.load_policy(str(args.policy))
 
     if args.suite:
