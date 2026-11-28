@@ -1,8 +1,9 @@
 """Two-palm corrections from the long side, using a calibrated depth survey."""
+import mujoco
 import numpy as np
 
 
-def palm_sweep(gym, renderer, budget, trace):
+def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False):
     if gym.stance != "front":
         raise ValueError("palm-sweep requires the long-side stance")
     gym.peak_hand = np.zeros(2)
@@ -27,6 +28,19 @@ def palm_sweep(gym, renderer, budget, trace):
         c, s = np.cos(yaw), np.sin(yaw)
         local = np.array([[-.25,-.19],[.25,-.19]])
         xy = center + local @ np.array([[c,s],[-s,c]])
+        if follow_surface:
+            # Choose visible patches nearest the parked hands. A centre-relative
+            # patch moves out of arm reach when the slab shifts away or yaws.
+            for hand in range(2):
+                desired = gym.target + [(-.20, .20)[hand], -.20]
+                candidates = points[abs(points[:, 0]-desired[0]) < .045]
+                if len(candidates) >= 30:
+                    low, high = np.percentile(candidates[:,1], [5,95])
+                    if high-low > .06:
+                        xy[hand] = [desired[0], np.clip(desired[1], low+.03, high-.03)]
+            # Preserve the location of each new patch in slab coordinates so a
+            # rotation about the observed centre commands the right correction.
+            local = (xy-center) @ np.array([[c,-s],[s,c]])
         patches = [z[np.linalg.norm(points-p, axis=1)<.045] for p in xy]
         if min(map(len,patches)) < 8:
             trace.append(dict(result="insufficient depth"))
@@ -35,16 +49,36 @@ def palm_sweep(gym, renderer, budget, trace):
         row = dict(offset_mm=((center-target)*1000).round(1).tolist(),
                    yaw_deg=round(np.degrees(yaw),1))
         trace.append(row)
+        if follow_surface:
+            wrist_errors = []
+            for hand in range(2):
+                best_error = float("inf")
+                base = gym.orientation[hand]
+                for angle in ((-.35,.35)[hand], 0., (.35,-.35)[hand], (-.7,.7)[hand]):
+                    c, s = np.cos(angle), np.sin(angle)
+                    rotation = np.array([[c,0,s],[0,1,0],[-s,0,c]]) @ base
+                    gym.ik.qpos[:] = gym.data.qpos
+                    errors = []
+                    for lift in (.105, .005):
+                        point = np.r_[xy[hand], surface[hand]+lift]
+                        gym.solve_palm(hand, point, rotation)
+                        mujoco.mj_kinematics(gym.model, gym.ik)
+                        errors.append(np.linalg.norm(gym.ik.site_xpos[gym.palms[hand]]-point))
+                    if max(errors) < best_error:
+                        best_error = max(errors)
+                        rotations[hand] = rotation
+                wrist_errors.append(round(best_error*1000,1))
+            row["planned_error_mm"] = wrist_errors
         approach = []
 
         def move(goals):
             gym.move(goals, ticks=400, orientation=rotations, increment=.18)
         hover = np.column_stack((xy,surface+.105))
         row["phase"] = "approach"
-        if across < -.05:
+        if across < -.05 or follow_surface:
             # Clear an overhanging edge before bringing the forearms over it.
             high = gym.data.site_xpos[gym.palms].copy()
-            high[:,2] = surface+.16
+            high[:,2] = np.maximum(high[:,2],surface+.16) if follow_surface else surface+.16
             for targets in (high, np.column_stack((xy,surface+.16))):
                 for _ in range(8):
                     approach.append(gym.data.ctrl.copy())
@@ -58,18 +92,38 @@ def palm_sweep(gym, renderer, budget, trace):
                 break
         else:
             row["result"] = "hover unreachable"
+            row["hover_error_mm"] = (1000*np.linalg.norm(
+                gym.data.site_xpos[gym.palms]-hover, axis=1)).round(1).tolist()
         if "result" not in row:
             row["phase"] = "descent"
             touch = np.column_stack((xy,surface+.005))
             gym.peak_hand[:] = 0
             before = gym.joint_guard.contact_impulse.copy()
-            move(touch)
+            if follow_surface:
+                # Move each reference down from its measured palm height. This
+                # keeps the first contact from driving the other palm down.
+                for _ in range(12):
+                    palms = gym.data.site_xpos[gym.palms]
+                    descent = touch.copy()
+                    descent[:,2] = np.maximum(touch[:,2], palms[:,2]-.012)
+                    move(descent)
+                    if np.max(abs(gym.data.site_xpos[gym.palms,2]-touch[:,2])) < .012:
+                        break
+            else:
+                move(touch)
             row["phase"] = "correct"
             goal = touch.copy()
             correction = target+local-xy
             scale = min(1., .045/max(.001,np.max(np.linalg.norm(correction,axis=1))))
             goal[:,:2] += correction*scale
-            move(goal)
+            if follow_surface:
+                # Slide in small increments at the height actually reached.
+                goal[:,2] = gym.data.site_xpos[gym.palms,2]
+                start = gym.data.site_xpos[gym.palms].copy()
+                for fraction in (.25, .5, .75, 1.):
+                    move(start + fraction*(goal-start))
+            else:
+                move(goal)
             impulse = gym.joint_guard.contact_impulse-before
             row["contact_peak_N"] = gym.peak_hand.round(2).tolist()
             row["palm_impulse_Ns"] = impulse[1].round(3).tolist()

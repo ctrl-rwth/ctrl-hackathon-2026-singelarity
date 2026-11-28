@@ -94,3 +94,26 @@ python -m sim.motion_trials --seed 72 --seeds 2 --wide-starts --motions palm-swe
 In the first trial, both palms contacted the slab during both sweeps with zero measured thumb impulse. The final transverse displacement was −86.8 mm, compared with −86.7 mm after the same 23,800 ticks at rest. The eight wide starts yielded five guarded returns to park and three protection stops. Zero reached the cavity or the verified on-rail stopping pose. [Trial records](palm-sweep.jsonl)
 
 The experimental `front-edge-push` skill surveys the exposed long face and targets two points below the top surface. Run `python -m sim.motion_trials --seed 71 --families toward --motions front-edge-push --decisions 1 --front-distance .80 --matched-idle` to reproduce the standing-distance trial. At 0.80 m the approach missed its waypoint and the 5 N right-thumb guard stopped withdrawal. This trial provides no successful displacement measurement. [Recorded trial](front-edge-push.jsonl)
+
+## Preshaped hands and incremental wrist rotation
+
+The standing G1 curls its fingers before approaching the long face. Each wrist uses its own RGB-D patch and checks four poses against the arm kinematics. The glide variant limits each approach segment to 45 mm translation and 0.25 rad rotation. A reachable endpoint can still be missed during motion.
+
+```sh
+python -m sim.motion_trials --seed 71 --families toward --motions front-edge-push --decisions 2 --front-distance .64 --matched-idle
+python -m sim.motion_trials --seed 83 --families toward --motions front-edge-glide --decisions 1 --front-distance .64 --matched-idle
+```
+
+On seed 71 the two strokes moved the slab 8.0 mm farther inward than the parked control after withdrawal. Both palms loaded on both strokes, with zero measured thumb impulse during the pushes. Seeds 81–84 exposed a finger tracking stop and three missed approach waypoints with the direct wrist approach. The incremental approach on seed 83 achieved 8.5 mm additional inward motion, all measured palm impulse on the right. The slab remained on top in both comparisons.
+
+[Two strokes alongside the parked control, at 4× speed](../../assets/previews/astra-edge-push-pair.mp4) · [Active, passive and protection-stop measurements](preshaped-edge.jsonl)
+
+## Surface drag and wrist clearance
+
+The experimental surface drag selects two visible patches near the shoulders' reach, compares wrist rolls at hover and contact height, then lowers each hand in small increments before translating the patches toward the aligned pose.
+
+```sh
+python -m sim.motion_trials --seed 92 --motions surface-drag --decisions 1 --front-distance .56 --matched-idle
+```
+
+On seed 92 the raised approach reached descent in all four configurations. The thumb-load guard stopped three descents and wrist contact stopped the fourth. On seed 91 at 0.64 m, the edge glide added 0.7 mm inward displacement on the toward start and declined an inward stroke on the other three. None entered the tray. [Four-family trial records](four-start-contact.jsonl)

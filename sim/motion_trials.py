@@ -1,6 +1,7 @@
 """Paired randomized G1 trials. Each strategy sees the same settled starts."""
 import argparse
 import json
+from contextlib import nullcontext
 
 import mujoco
 import numpy as np
@@ -8,7 +9,7 @@ import numpy as np
 from .edge_pat import push_or_pat
 from .front_alignment import FrontGym, KINDS
 from .joint_guard import JointStop
-from .front_edge_push import front_edge_push
+from .front_edge_push import front_edge_push, preshaped_hands
 from .palm_sweep import palm_sweep
 from .panel_scene import set_rim_test_solver
 
@@ -66,10 +67,15 @@ def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False,
         row["start"] = gym.score()
         start_time = gym.data.time
         with mujoco.Renderer(gym.model, height=360, width=540) as renderer:
-            if motion in ("palm-sweep", "front-edge-push"):
+            if motion in ("palm-sweep", "surface-drag", "front-edge-push", "front-edge-glide"):
                 row["actions"] = []
-                skill = palm_sweep if motion == "palm-sweep" else front_edge_push
-                skill(gym, renderer, decisions, row["actions"])
+                if motion in ("palm-sweep", "surface-drag"):
+                    drag = motion == "surface-drag"
+                    with preshaped_hands(gym) if drag else nullcontext():
+                        palm_sweep(gym, renderer, decisions, row["actions"], follow_surface=drag)
+                else:
+                    front_edge_push(gym, renderer, decisions, row["actions"],
+                                    incremental_approach=motion=="front-edge-glide")
             elif motion in ("push-only", "push-or-pat"):
                 row["actions"] = []
                 push_or_pat(gym, renderer, decisions, allow_pat=motion=="push-or-pat", trace=row["actions"])
@@ -117,7 +123,7 @@ def main():
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--seeds", type=int, default=1)
     parser.add_argument("--decisions", type=int, default=12)
-    parser.add_argument("--motions", choices=(*MOTIONS, "palm-sweep", "front-edge-push", "push-only", "push-or-pat"), nargs="+", default=MOTIONS)
+    parser.add_argument("--motions", choices=(*MOTIONS, "palm-sweep", "surface-drag", "front-edge-push", "front-edge-glide", "push-only", "push-or-pat"), nargs="+", default=MOTIONS)
     parser.add_argument("--families", choices=(*KINDS, "caught-end"), nargs="+", default=KINDS)
     parser.add_argument("--stance", choices=("front", "left-end", "right-end"))
     parser.add_argument("--matched-idle", action="store_true", help="Replay each start with hands parked for the same number of accepted physics ticks")
@@ -128,7 +134,7 @@ def main():
     if not np.isfinite(args.front_distance) or args.front_distance <= 0:
         parser.error("Front distance must be positive and finite")
     end_motion = any(m.startswith("push-") for m in args.motions)
-    if {"palm-sweep","front-edge-push"}.intersection(args.motions) and (end_motion or "caught-end" in args.families or args.stance in ("left-end","right-end")):
+    if {"palm-sweep","surface-drag","front-edge-push","front-edge-glide"}.intersection(args.motions) and (end_motion or "caught-end" in args.families or args.stance in ("left-end","right-end")):
         parser.error("Run long-side palm skills from the front stance")
     if args.stance == "front" and (end_motion or "caught-end" in args.families):
         parser.error("Short-end skills and fixtures require an end stance")
