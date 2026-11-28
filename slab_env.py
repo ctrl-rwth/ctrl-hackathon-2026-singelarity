@@ -122,25 +122,30 @@ def build_model(rim_height=0.798, slab="bends", hands=1, filled_tray=False):
     """The team's tray scene with fixed trays, a free slab and one or two force-limited hands
     ("hand", and with two: "hand" is the left one and "hand2" the right one).
 
-    slab: "bends" is slab_model.py, which bends along its length and across its width, so that a
-    slab spanning the cavity sags in the middle. The models of sim/flexible_slab.py can be chosen
-    by name for comparison: "legacy" (also "rigid": bends along its length only), "coupled-strips",
-    "biaxial", "biaxial-firm".
+    slab: "bends" is slab_model.py's strip slab, which bends along its length and across its
+    width, so that a slab spanning the cavity sags in the middle; "mix" is slab_model.py's softer
+    version of Derck's "biaxial". The models of sim/flexible_slab.py can be chosen by name for
+    comparison: "legacy" (also "rigid": bends along its length only), "coupled-strips", "biaxial",
+    "biaxial-firm".
     filled_tray: the second tray holds a seated slab, for the scenario where the slab to place
     lies on top of it.
     """
     theirs = {"rigid": "legacy", "legacy": "legacy", "coupled-strips": "coupled-strips", "biaxial": "biaxial",
               "biaxial-firm": "biaxial-firm"}
-    if slab != "bends" and slab not in theirs:
-        raise ValueError(f"slab {slab!r}: use bends, or one of {', '.join(theirs)}")
+    if slab not in ("bends", "mix") and slab not in theirs:
+        raise ValueError(f"slab {slab!r}: use bends, mix, or one of {', '.join(theirs)}")
     installed = panel_scene.add_flexible_slab
     if slab == "bends":
         import slab_model
         panel_scene.add_flexible_slab = lambda body, dims, deformable=None, **_: slab_model.add_flexible_slab(body, dims, deformable)
+    elif slab == "mix":                       # needs the scene's tendon section, which "biaxial" makes it create
+        import slab_model
+        panel_scene.add_flexible_slab = lambda body, dims, deformable=None, tendons=None, **_: \
+            slab_model.add_mixed_slab(body, dims, deformable, tendons=tendons)
     else:
         panel_scene.add_flexible_slab = rigid_slab
     try:
-        root = panel_scene.scene_xml(rim_height, slab_model=theirs.get(slab, "coupled-strips"))
+        root = panel_scene.scene_xml(rim_height, slab_model=theirs.get(slab, "biaxial" if slab == "mix" else "coupled-strips"))
     finally:
         panel_scene.add_flexible_slab = installed
     # The scene pairs slab and tray geoms with a fixed friction. Without the pairs the tray geoms'
@@ -227,11 +232,15 @@ class SlabEnv:
         model = self.model
         self.slab = model.body("slab").id
         self.ends = [model.body("section_0").id, model.body(f"section_{SEGMENTS - 1}").id]
-        self.sides = None                     # "bends": the strips along the two long edges, at both ends and the middle
-        if slab == "bends":
-            self.sides = [[model.body(f"section_{index}_side{column}").id for column in (0, 2)]
-                          for index in (0, SEGMENTS // 2, SEGMENTS - 1)]
-            self.strip = (DIMS["inner_width"] - 0.004) / 3
+        # Slabs that fold across their width: the strips along the two long edges, at both ends and the middle.
+        # They are called section_<i>_side<col> in slab_model.py's strip slab and section_<i>_<col> in the others.
+        self.sides, self.strip = None, (DIMS["inner_width"] - 0.004) / 3
+        every = {model.body(b).name for b in range(model.nbody)}
+        for pattern in ("section_{}_side{}", "section_{}_{}"):
+            wanted = [[pattern.format(index, column) for column in (0, 2)] for index in (0, SEGMENTS // 2, SEGMENTS - 1)]
+            if all(name in every for pair in wanted for name in pair):
+                self.sides = [[model.body(name).id for name in pair] for pair in wanted]
+                break
         self.slab_q = model.joint("slab_free").qposadr[0]
         self.hands, hand_names = hands, ("hand", "hand2")[:hands]
         self.hands_q = [np.array([model.joint(f"{name}_{a}").qposadr[0] for a in "xyz"]) for name in hand_names]
@@ -694,8 +703,8 @@ def main():
     parser.add_argument("--case", default="any", help="Kind of start: diagonal, toward, away, along, any of the four "
                         "(any), or several joined by commas, e.g. toward,diagonal,along")
     parser.add_argument("--no-drags", action="store_true", help="Push-only: a sweep that starts on top of the slab does nothing")
-    parser.add_argument("--slab", choices=("bends", "legacy", "rigid", "coupled-strips", "biaxial", "biaxial-firm"), default="bends",
-                        help="Slab model: bends (slab_model.py), or one of sim/flexible_slab.py's (rigid = legacy)")
+    parser.add_argument("--slab", choices=("bends", "mix", "legacy", "rigid", "coupled-strips", "biaxial", "biaxial-firm"), default="bends",
+                        help="Slab model: bends or mix (slab_model.py), or one of sim/flexible_slab.py's (rigid = legacy)")
     parser.add_argument("--filled-tray", action="store_true", help="The second tray holds a seated slab; use with --case seam")
     parser.add_argument("--hands", type=int, choices=(1, 2), default=1, help="Hands per sweep for the random and planner "
                         "baselines and for training; a policy brings its own (4 or 8 outputs)")
