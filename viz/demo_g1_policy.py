@@ -32,7 +32,7 @@ def main():
     from viz import mjrr
     args.out.parent.mkdir(parents=True, exist_ok=True)
     mjrr.start(application="singelarity_g1_policy", out=None if args.spawn else args.out, spawn=args.spawn)
-    recorder = mjrr.Recorder(fps=30).install()
+    recorder = mjrr.Recorder(fps=30)
 
     import g1_arms as g
     import press
@@ -61,6 +61,10 @@ def main():
                                                 np.cos(yaw / 2), 0, 0, np.sin(yaw / 2))
     import mujoco
     mujoco.mj_forward(sim.model, sim.data)
+
+    # Only record the full Unitree G1 TrayScene (not the internal SlabEnv state tracker).
+    recorder.install()
+    recorder.ignore = {id(sim.data)}
 
     player = g.Player(robot, wrist, speed=cfg.speed)
     rng = np.random.default_rng(0)
