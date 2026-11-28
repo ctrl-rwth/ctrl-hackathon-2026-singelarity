@@ -19,6 +19,9 @@ relative to the rim top. That gives a fill reading per point without any camera.
     python press.py ready --robot enp3s0      arms up over the tray and back, no contact
     python press.py touch 0.3 --robot enp3s0  hover a wrist over the near inner edge, TRAY EMPTY: shows
                                               where the tool thinks the tray is
+    python press.py stance --robot enp3s0     the same with each wrist in turn, 30 cm either side, TRAY
+                                              EMPTY: you type in how far off each is, it says how the
+                                              robot stands and refuses a stance that is too far off
     python press.py calibrate --robot enp3s0  the press motions in free air, TRAY EMPTY: records what
                                               the force estimate reads without contact
     python press.py probe --robot enp3s0      light touches only: measure, do not seat
@@ -53,6 +56,8 @@ import g1_arms as g
 TRAY = {"outer_length": 1.31, "outer_width": 0.6175, "outer_depth": 0.128, "inner_length": 1.21,
         "inner_width": 0.5175, "cavity_depth": 0.116, "rim_width": 0.05, "backing_thickness": 0.012}
 ARM_SIDE = np.array([0.0, 1.40, 0.0, 1.28, 0.0, 0.0, 0.0])    # left arm out sideways
+ARM_BACK = np.array([0.5, 0.20, 0.0, 1.28, 0.0, 0.0, 0.0])    # hanging, swung back from the shoulder
+ARM_BACK_SIDE = np.array([0.5, 1.40, 0.0, 1.28, 0.0, 0.0, 0.0])   # out sideways, still swung back
 ARM_FOLD = np.array([0.0, 1.40, 0.0, 0.00, 0.0, 0.0, 0.0])    # forearm swung forward at shoulder height
 ARM_FRONT = {"palm": np.array([-0.3, 0.25, 0.0, 0.3, 1.45, 0.0, 0.0]),    # hand in front, palm down
              "back": np.array([-0.3, 0.25, 0.0, 0.3, -1.45, 0.0, 0.0])}   # hand in front, palm up
@@ -77,6 +82,38 @@ def tray_point(cfg, along, inward, height):
     rotation = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
     x, y = np.array([cfg.standoff, cfg.shift]) + rotation @ np.array([TRAY["rim_width"] + inward, along])
     return np.array([x, y, cfg.rim_height + height + cfg.height_offset])
+
+
+STANCE_ALONG = 0.30                                           # where `stance` hovers the wrists, either side
+STANCE_OK = (0.015, 1.5)                                      # metres and degrees a stance may be off
+
+
+def stance_from_offsets(cfg, left, right, along=STANCE_ALONG):
+    """Where the tray really is, from what `stance` showed: (standoff, yaw in degrees).
+
+    The wrists were sent over the near inner edge at +along (left) and -along (right) as `cfg`
+    places the tray. `left` and `right` are how far each was seen from the real edge, metres,
+    positive further into the cavity. The answer is the standoff and yaw for which the two hover
+    points lie that far inside; a shift along the tray cannot be seen this way and is kept.
+    """
+    points = [tray_point(cfg, sign * along, 0.0, 0.0)[:2] for sign in (1, -1)]
+
+    def seen(standoff, yaw_deg):
+        real = copy.copy(cfg)
+        real.standoff, real.yaw_deg = standoff, yaw_deg
+        out = []
+        for sign, point in zip((1, -1), points):
+            edge = tray_point(real, sign * along, 0.0, 0.0)[:2]
+            inward = tray_point(real, sign * along, 1.0, 0.0)[:2] - edge
+            out.append((point - edge) @ inward)
+        return np.array(out)
+
+    guess, wanted = np.array([cfg.standoff, cfg.yaw_deg], float), np.array([left, right], float)
+    for _ in range(20):                                           # Newton steps on two numbers
+        now = seen(*guess)
+        slope = np.column_stack([(seen(*(guess + step)) - now) / 1e-4 for step in (np.array([1e-4, 0]), np.array([0, 1e-4]))])
+        guess = guess + np.linalg.solve(slope, wanted - now)
+    return float(guess[0]), float(guess[1])
 
 
 class Checker:
@@ -217,9 +254,14 @@ def plan(body, checker, cfg):
         reference[g.SIDES[side]] = found[0][g.SIDES[side]]
         ready[g.SIDES[side]] = found[1][-1][g.SIDES[side]]
 
-    transit = [both_arms(ARM_SIDE), both_arms(ARM_FOLD)]
+    # Out sideways, but swung back from the shoulder first: lifted straight out, the hanging hands
+    # pass the tray's near face with their thumbs forward. Measured on the mesh from the robot's
+    # real hanging pose (28 Nov), that way touched the tray at a 20 cm standoff, and on the robot the
+    # right hand caught it on the way back, twice. Swung back first the gap stays that of the hanging
+    # pose: 4.5 cm, and 2.1 cm or more with the robot 5 cm too close or turned 6 degrees.
+    transit = [both_arms(ARM_BACK), both_arms(ARM_BACK_SIDE), both_arms(ARM_SIDE), both_arms(ARM_FOLD)]
     last = checker.route(transit[-1], ready)
-    if last is None or not (checker.clear_line(g.PARK, transit[0], slab=True) and checker.clear_line(*transit, slab=True)):
+    if last is None or not all(checker.clear_line(a, b, slab=True) for a, b in zip([g.PARK] + transit, transit)):
         return None
     segments, solved = [], {}
     sideways = {along: float(tray_point(cfg, along, cfg.inward, 0.0)[1]) for along in cfg.segments}   # robot's left = +
@@ -711,7 +753,7 @@ class TrayScene(g.SimRobot):
         self.data.qpos[self.hinge] = self.data.ctrl[self.holder] = angle
         mujoco.mj_forward(self.model, self.data)
         self.unwanted, self.touched, self.slab_force, self.label = {}, set(), 0.0, ""
-        if cfg.command in ("calibrate", "touch", "sweep"):        # empty tray; a sweep is checked in free air here
+        if cfg.command in ("calibrate", "touch", "stance", "sweep"):   # empty tray; a sweep is checked in free air here
             self.model.geom_conaffinity[self.model.geom("slab").id] = 0
             self.model.geom_rgba[self.model.geom("slab").id, 3] = 0
         waist = self.model.body("waist_yaw_link").id
@@ -770,7 +812,7 @@ def read_state(robot):
 
 def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("command", choices=("preview", "pass", "probe", "calibrate", "ready", "touch", "sweep", "state"))
+    parser.add_argument("command", choices=("preview", "pass", "probe", "calibrate", "ready", "touch", "stance", "sweep", "state"))
     parser.add_argument("along", nargs="?", type=float, default=0.3, help="touch: where along the edge, metres from the tray centre")
     parser.add_argument("--config", type=Path, help="JSON file with any of the options below")
     parser.add_argument("--robot", metavar="INTERFACE", help="Run on the robot through this network interface")
@@ -857,6 +899,8 @@ def main(argv=None):
     body = g.Body(directory, cfg.face)
     if cfg.command == "touch":
         cfg.segments = [cfg.along]
+    if cfg.command == "stance":
+        cfg.segments = [STANCE_ALONG, -STANCE_ALONG]
     scene = TrayScene(directory, cfg, viewer=cfg.viewer and not on_robot)
     layout = plan(body, Checker(scene, cfg), cfg)
     if layout is None:
@@ -911,6 +955,46 @@ def main(argv=None):
             pause(f"The {cfg.face} of the {segment['side']} hand should be over the near inner edge, {100 * cfg.above:.0f} cm "
                   f"above the rim, {100 * cfg.along:+.0f} cm along it. Measure the offsets.")
             player.hold(2.0)
+        elif cfg.command == "stance":
+            hovers = []
+            for segment in layout["segments"]:
+                if not segment["ok"]:
+                    raise g.Abort(f"the point at {segment['along']:+.2f} m is out of reach")
+                above = segment["there"][-1]
+                edge, error, _ = body.solve(segment["side"], tray_point(cfg, segment["along"], 0.0, cfg.above), above,
+                                            fingers_up=np.radians(cfg.fingers_up_deg), bank=np.radians(8), posture=above)
+                if error > REACHED:
+                    raise g.Abort("a hover point over the near inner edge is out of reach")
+                hovers.append((segment, edge))
+            pause("Each wrist will go down to just above the rim in turn. Is the tray EMPTY?")
+            player.move(transit, label="transit")
+            offsets = {}
+            for segment, edge in hovers:
+                side = segment["side"]
+                player.move(segment["there"] + [edge], label=f"stance {side}", speed=0.25)
+                if on_robot and not cfg.yes:
+                    while side not in offsets:
+                        typed = input(f"The underside of the {side} wrist should be over the near INNER edge, {100 * cfg.above:.0f} cm above "
+                                      f"the rim. How far is it from that edge, in cm? (+ further into the tray, - towards the robot) ")
+                        try:
+                            offsets[side] = float(typed.replace(",", ".")) / 100
+                        except ValueError:
+                            print("A number, please: for example 0, 1.5 or -2")
+                else:
+                    player.hold(1.0)
+                player.back_to(transit[-1], label=f"stance {side} back")
+            if len(offsets) == 2:
+                standoff, yaw = stance_from_offsets(cfg, offsets["left"], offsets["right"])
+                off = (standoff - cfg.standoff, yaw - cfg.yaw_deg)
+                results.append({"left_cm": 100 * offsets["left"], "right_cm": 100 * offsets["right"],
+                                "standoff": round(standoff, 3), "yaw_deg": round(yaw, 1)})
+                print(f"\nThe robot stands {100 * abs(off[0]):.1f} cm {'closer to' if off[0] < 0 else 'further from'} the tray than "
+                      f"assumed and is turned {abs(off[1]):.1f} degrees {'to its left' if off[1] < 0 else 'to its right'} of square.")
+                if abs(off[0]) > STANCE_OK[0] or abs(off[1]) > STANCE_OK[1]:
+                    problem = (f"the stance is off by more than {100 * STANCE_OK[0]:.1f} cm or {STANCE_OK[1]:.1f} degrees: stand the robot "
+                               f"again and repeat, or run everything with --standoff {standoff:.3f} --yaw-deg {yaw:.1f}")
+                else:
+                    print("That is within what the plan allows for. Do not move the robot's feet from here on.")
         elif cfg.command == "sweep":
             sweep = (cfg.x, cfg.y, cfg.height, np.radians(cfg.heading_deg), cfg.length)
             hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)      # sweeps lead with the hand, not the wrist
@@ -941,11 +1025,13 @@ def main(argv=None):
         base = g.REPO / "runs" / f"{stamp}-{cfg.command}-{'robot' if on_robot else 'sim'}"
         player.save(base.with_suffix(".npz"))
 
-    if cfg.command != "calibrate":
+    if cfg.command == "stance" and problem and "stance is off" in problem:
+        print(f"\nNOT READY: {problem}")
+    if cfg.command not in ("calibrate", "stance"):
         report(results)
     summary = {"settings": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(cfg).items()},
                "results": results, "stopped": problem}
-    failed = problem is not None or any(r["outcome"] == "out of reach" for r in results)
+    failed = problem is not None or any(r.get("outcome") == "out of reach" for r in results)
     if not on_robot:
         errors = [abs(r[a] - r[b]) for r in results if "sim_true_end_cm" in r
                   for a, b in (("contact_cm", "sim_true_contact_cm"), ("end_cm", "sim_true_end_cm"))
