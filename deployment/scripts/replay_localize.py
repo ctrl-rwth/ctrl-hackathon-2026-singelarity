@@ -78,7 +78,7 @@ def main():
             T_l = T_rpy(MID360_XYZ, MID360_RPY)
             ld = ds.filter_contents("obs/lidar").reader(index="t").to_arrow_table()
             lts = ld.column("t").to_pylist(); lpos = ld.column("/obs/lidar:Points3D:positions").to_pylist()
-            n_scan = n_hit = 0; fits = []
+            n_scan = n_hit = 0; fits = []; t_last_fit = -1e9
             for t_, P in zip(lts, lpos):
                 if P is None:
                     continue
@@ -91,12 +91,12 @@ def main():
                 tsec = t_.total_seconds() if hasattr(t_, "total_seconds") else float(t_)
                 rr.set_time("t", duration=tsec)
                 if f is not None and f.quality > 0.3:
-                    n_hit += 1; fits.append((f.x, f.y, f.yaw))
-                    rr.log("replay/obs/box", rr.Transform3D(translation=[f.x, f.y, f.z_rim - BOX_H / 2], rotation=rr.RotationAxisAngle(axis=[0, 0, 1], radians=f.yaw)))
-                    rr.log("replay/obs/box/outline", rr.Boxes3D(half_sizes=[[BOX_L / 2, BOX_W / 2, BOX_H / 2]], colors=[[255, 180, 60]], labels=[f"q{f.quality:.2f} {f.size[0]:.2f}x{f.size[1]:.2f} z{f.z_rim:+.2f}"]))
-                    rr.log("replay/obs/box/fit", rr.Scalars([f.x, f.y, f.yaw, f.quality]))
-                else:
-                    rr.log("replay/obs/box/outline", rr.Clear(recursive=True))
+                    n_hit += 1; fits.append((f.x, f.y, f.yaw)); t_last_fit = tsec
+                    rr.log("obs/box", rr.Transform3D(translation=[f.x, f.y, f.z_rim - BOX_H / 2], rotation=rr.RotationAxisAngle(axis=[0, 0, 1], radians=f.yaw)))
+                    rr.log("obs/box/outline", rr.Boxes3D(half_sizes=[[BOX_L / 2, BOX_W / 2, BOX_H / 2]], colors=[[255, 180, 60]], labels=[f"lidar box q{f.quality:.2f} {f.size[0]:.2f}x{f.size[1]:.2f}"]))
+                    rr.log("obs/box/fit", rr.Scalars([f.x, f.y, f.yaw, f.quality]))
+                elif tsec - t_last_fit > 1.0:
+                    rr.log("obs/box/outline", rr.Clear(recursive=False))   # keep the last fit visible for 1 s
             print(f"lidar: {n_hit} box fits (q>0.3) in {n_scan} scans" + (f", centre spread x {np.std([f[0] for f in fits]):.2f} y {np.std([f[1] for f in fits]):.2f} m" if fits else ""))
         if a.no_tags:
             print(f"wrote {out}  ->  uv run rerun {src} {out}")
