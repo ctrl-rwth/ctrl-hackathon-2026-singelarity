@@ -73,7 +73,7 @@ def _level_frame(n):
     return np.eye(3) + vx + vx @ vx * ((1 - c) / (s * s))
 
 
-def _planes(P, k=5, rng=None, thresh=0.012):
+def _planes(P, k=5, rng=None, thresh=0.006):   # 6 mm: the cavity base sits only 12 mm above the table top
     """Up to k near-horizontal planes by sequential RANSAC: list of (n, d, inlier_mask_on_P)."""
     out = []
     rest_mask = np.ones(len(P), bool)
@@ -81,7 +81,7 @@ def _planes(P, k=5, rng=None, thresh=0.012):
         rest = P[rest_mask]
         if len(rest) < 400:
             break
-        pl = _ransac_plane(rest, rng=rng, thresh=thresh)
+        pl = _ransac_plane(rest, rng=rng, thresh=thresh, iters=250)
         if pl is None or pl[0] < 300:
             break
         _, n, d = pl
@@ -91,80 +91,67 @@ def _planes(P, k=5, rng=None, thresh=0.012):
     return out
 
 
-def fit_box_depth(depth_mm, intr, rpy=(0.0, 0.0, 0.0), step: int = 2, size_tol: float = 0.12,
-                  z_min: float = -0.6, z_max: float = 0.3, max_tilt_deg: float = 15.0) -> BoxDepthFit | None:
-    """Prefer the rim/base PAIR: two parallel planes CAV_D apart. That is unique to the box; a batt top or a
-    table never pairs like that. Fall back to a single plane whose rectangle matches the cavity or the rim."""
+def fit_box_depth(depth_mm, intr, rpy=(0.0, 0.0, 0.0), step: int = 2, z_min: float = -0.6, z_max: float = 0.3,
+                  max_tilt_deg: float = 15.0, pair_angle_deg: float = 12.0, pair_dz_tol: float = 0.03,
+                  x_prior: float | None = None) -> BoxDepthFit | None:
+    """Close-range box pose. With a batt in the cavity the base is partly covered, so sizes cannot be matched
+    exactly. What is reliable: the rim/base plane PAIR (height + tilt), the yaw of the long edges, and the
+    position ACROSS the box from the base's near edge. The position ALONG the box (x) is only reliable when
+    both ends are in view (rectangle length > 1.1 m); otherwise `x_prior` (lidar / EKF) is used if given.
+    """
     pts = backproject(depth_mm, intr, step=step, z_min=0.2, z_max=2.5)
     M = T(rpy_to_R(rpy[0], rpy[1], 0.0)) @ T_TORSO_OPT
     P = (M[:3, :3] @ pts.T).T + M[:3, 3]
     P = P[(P[:, 2] > z_min) & (P[:, 2] < z_max)]
     if len(P) < 500:
         return None
-    planes = [pl for pl in _planes(P, rng=np.random.default_rng(0)) if math.degrees(math.acos(min(1.0, float(pl[0][2])))) <= max_tilt_deg]
+    planes = [pl for pl in _planes(P, k=6, rng=np.random.default_rng(0))
+              if math.degrees(math.acos(min(1.0, float(pl[0][2])))) <= max_tilt_deg]
     if not planes:
         return None
-
-    def rect_of(n, inl):
-        R = _level_frame(n)
-        L = (R @ P[inl].T).T
-        yaw, (cx, cy), (Lr, Wr) = min_area_rect(L[:, :2])
-        return R, L, yaw, cx, cy, Lr, Wr
-
+    # ---- pair: lower = base (largest), upper = rim, CAV_D apart along the base normal
     best = None
-    # 1) pairs: base (lower) + rim (upper), parallel, CAV_D apart
     for i, (n1, d1, in1) in enumerate(planes):
         for j, (n2, d2, in2) in enumerate(planes):
-            if i == j or float(n1 @ n2) < math.cos(math.radians(4)):
+            if i == j or float(n1 @ n2) < math.cos(math.radians(pair_angle_deg)):
                 continue
-            # signed height of plane j above plane i along n1
-            h = float(-(d2 - d1))        # planes n.x + d = 0 share the normal up to small angle
-            if abs(h - CAV_D) > 0.02:
+            h = float(np.median(P[in2] @ n1 + d1))               # height of plane j's points above plane i
+            if abs(h - CAV_D) > pair_dz_tol:
                 continue
-            base_n, base_inl, rim_inl = n1, in1, in2
-            R, L, yaw, cx, cy, Lr, Wr = rect_of(base_n, base_inl | rim_inl)
-            # union of base + rim inliers spans the OUTER rectangle
-            dL, dW = Lr - BOX_L, Wr - BOX_W
-            q = max(0.0, 1.0 - math.hypot(dL, dW) / size_tol) if abs(dL) <= size_tol and abs(dW) <= size_tol else 0.0
-            if q == 0.0:
-                R, L, yaw, cx, cy, Lr, Wr = rect_of(base_n, base_inl)       # base alone: inner rectangle
-                dL, dW = Lr - CAV_L, Wr - CAV_W
-                if abs(dL) > size_tol or abs(dW) > size_tol:
-                    continue
-                q = max(0.0, 1.0 - math.hypot(dL, dW) / size_tol); surface = "base"
-            else:
-                surface = "rim"
-            q = 0.5 + 0.5 * q                                               # pair evidence counts for half
-            z_rim = float((R @ P[rim_inl].T).T[:, 2].mean())
-            if best is None or q > best[0]:
-                best = (q, surface, yaw, cx, cy, Lr, Wr, R, base_n, int(base_inl.sum() + rim_inl.sum()), z_rim)
-    # 2) single plane fallback
-    if best is None:
-        for n, d, inl in planes:
-            R, L, yaw, cx, cy, Lr, Wr = rect_of(n, inl)
-            zp = float(L[:, 2].mean())
-            for surface, (sL, sW), zr in (("base", (CAV_L, CAV_W), zp + CAV_D), ("rim", (BOX_L, BOX_W), zp)):
-                dL, dW = Lr - sL, Wr - sW
-                if abs(dL) > size_tol or abs(dW) > size_tol:
-                    continue
-                q = 0.5 * max(0.0, 1.0 - math.hypot(dL, dW) / size_tol)
-                if best is None or q > best[0]:
-                    best = (q, surface, yaw, cx, cy, Lr, Wr, R, n, int(inl.sum()), zr)
-    if best is None:
-        return None
-    q, surface, yaw, cx, cy, Lr, Wr, R, n, ninl, z_rim = best
-    sL, sW = (CAV_L, CAV_W) if surface == "base" else (BOX_L, BOX_W)
-    off = RIM if surface == "base" else 0.0
-
-    def origin_for(yaw):
-        c, s = math.cos(yaw), math.sin(yaw)
-        ox = cx - c * sL / 2 + s * sW / 2 - (c * off - s * off)
-        oy = cy - s * sL / 2 - c * sW / 2 - (s * off + c * off)
-        return ox, oy
-    c, s = math.cos(yaw), math.sin(yaw)
-    if np.array([-s, c]) @ np.array([cx, cy]) < 0:         # box +y must point away from the torso
-        yaw += math.pi
-    ox, oy = origin_for(yaw)
+            score = in1.sum() + in2.sum()
+            if best is None or score > best[0]:
+                best = (score, i, j, h)
+    if best is not None:
+        _, i, j, h = best
+        n, d, base_inl = planes[i]; rim_inl = planes[j][2]
+        q = 0.6
+        surface = "pair"
+    else:
+        n, d, base_inl = planes[0]                                   # largest plane, assume base
+        rim_inl = np.zeros(len(P), bool); h = CAV_D; q = 0.2; surface = "base"
+    R = _level_frame(n)
+    Lb = (R @ P[base_inl].T).T
+    yaw, (cx, cy), (Lr, Wr) = min_area_rect(Lb[:, :2])
+    z_base = float(np.median(Lb[:, 2]))
+    z_rim = z_base + h
+    # yaw branch: box +y away from the torso (robot stands at the near long side)
+    c, s_ = math.cos(yaw), math.sin(yaw)
+    if np.array([-s_, c]) @ np.array([cx, cy]) < 0:
+        yaw += math.pi; c, s_ = math.cos(yaw), math.sin(yaw)
+    # near edge of the base (its lowest v in the box frame) -> box y origin: that edge is at y = RIM
+    v = -Lb[:, 0] * s_ + Lb[:, 1] * c
+    u = Lb[:, 0] * c + Lb[:, 1] * s_
+    v_near = float(np.percentile(v, 2)); u_lo, u_hi = float(np.percentile(u, 2)), float(np.percentile(u, 98))
+    x_reliable = (u_hi - u_lo) > 1.10
+    if x_reliable:
+        u0 = u_lo - RIM                                               # left end visible: base starts at x = RIM
+        q += 0.3
+    elif x_prior is not None:
+        u0 = x_prior
+    else:
+        u0 = (u_lo + u_hi) / 2 - BOX_L / 2                            # centre the box on what is visible
+    v0 = v_near - RIM
+    ox, oy = u0 * c - v0 * s_, u0 * s_ + v0 * c
     T_torso_box = T(R.T) @ T(rpy_to_R(0, 0, yaw), (ox, oy, z_rim))
     tilt = math.degrees(math.acos(min(1.0, float(n[2]))))
-    return BoxDepthFit(T_torso_box, surface, (float(Lr), float(Wr)), tilt, ninl, float(q))
+    return BoxDepthFit(T_torso_box, surface, (float(u_hi - u_lo), float(Wr)), tilt, int(base_inl.sum() + rim_inl.sum()), float(q))
