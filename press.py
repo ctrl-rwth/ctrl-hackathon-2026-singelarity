@@ -243,12 +243,13 @@ def plan(body, checker, cfg):
 BLOCK_HALF_WIDTH = 0.33375 + TRAY["outer_width"] / 2     # slab_env's frame: half the two-tray block, across
 
 
-def plan_sweep(body, checker, cfg, layout, sweep, rng):
+def plan_sweep(body, checker, cfg, layout, sweep, rng, twist=None):
     """Arm poses for one sweep from slab_env.py: wrist down at a point, then along a line.
 
     `sweep` is (x, y, height above the rim, heading, length) in slab_env's tray-block frame, for
     the robot standing centred at the outer long side of the target tray. Returns the poses and
     the length the arm can actually cover, or raises Abort saying what is out of reach.
+    `twist`: how far the waist may turn towards the working arm, radians (default: cfg's).
     """
     x, y, height, heading, length = sweep
     along, inward = -x, y + BLOCK_HALF_WIDTH - TRAY["rim_width"]          # facing +y, the robot's left is -x
@@ -269,7 +270,7 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng):
             poses.append(with_arm(ready, pose, side))
         return poses
 
-    twist = np.radians(cfg.sweep_twist_deg)                          # the waist may turn towards the working arm
+    twist = np.radians(cfg.sweep_twist_deg) if twist is None else twist    # the waist may turn towards the working arm
     def way_in(pose, travelled):
         """Knots from the waiting pose down to `pose`: straight down from above if the arm can do
         that, otherwise any clear path (the slab is not in the way of a path that ends on it)."""
@@ -335,6 +336,120 @@ def run_sweep(player, body, cfg, plan_):
         player.back_to(waiting, label="sweep retreat", gain=soft)   # back the way it came
     else:
         player.move(plan_["leave"], label="sweep back", gain=soft)
+    return result
+
+
+def together(base, paths):
+    """Knots for several arms moving at once. Knot i takes each arm's i-th pose; an arm whose path
+    is shorter stays at its last pose, and one with no path stays as it is in `base`, which also
+    gives every other joint. `paths` is a list of (side, knots)."""
+    knots = []
+    for index in range(max((len(path) for _, path in paths), default=0)):
+        knot = np.array(base, float)
+        for side, path in paths:
+            if path:
+                knot[g.SIDES[side]] = path[min(index, len(path) - 1)][g.SIDES[side]]
+        knots.append(knot)
+    return knots
+
+
+def plan_sweeps(body, checker, cfg, layout, sweeps, roles, rng):
+    """Arm poses for both hands sweeping at once, as slab_env.py does it with two hands.
+
+    `sweeps` holds each hand's (x, y, height above the rim, heading, length), the left hand's
+    first. `roles` says what each does: "move" (push or drag), "hold" (come down on the slab and
+    press there while the other hand moves) or None (stay up). Each arm is planned on its own with
+    the waist kept still, because the two cannot both have it turn their way; then the two arms'
+    poses are checked together. Returns the two plans (None for a hand that stays up), each as
+    plan_sweep gives it plus "role", or raises Abort.
+    """
+    plans = []
+    for sweep, role in zip(sweeps, roles):
+        if role is None:
+            plans.append(None)
+            continue
+        x, y, height, heading, length = sweep
+        plan = plan_sweep(body, checker, cfg, layout, (x, y, height, heading, length if role == "move" else 0.0), rng, twist=0.0)
+        plan["role"] = role
+        plans.append(plan)
+    acting = [plan for plan in plans if plan]
+    if not any(plan["role"] == "move" for plan in acting):
+        raise g.Abort("neither hand moves in this sweep")
+    if len({plan["side"] for plan in acting}) < len(acting):
+        raise g.Abort("both sweeps fall to the same hand")
+    ready = layout["ready"]
+    down = together(ready, [(plan["side"], plan["enter"]) for plan in acting])
+    along = together(down[-1], [(plan["side"], plan["along"]) for plan in acting])
+    up = together((along or down)[-1], [(plan["side"], plan["leave"]) for plan in acting])
+    for knot in down + along + up:
+        if not checker.clear(knot):
+            raise g.Abort("the two arms get in each other's way in this sweep")
+    return plans
+
+
+def run_sweeps(player, body, cfg, plans):
+    """Play a planned two-hand sweep from the waiting pose and come back to it. Returns what happened.
+
+    A holding hand comes down first and stops when it presses on the slab. The moving hands then
+    come down together and sweep at the same pace; one that is done first stays where it is until
+    the other has finished. They lift, and the holding hand lifts last. If a moving hand meets
+    resistance on its way down, or the push on a hand passes cfg.push_force, both arms go back the
+    way they came.
+    """
+    acting = [plan for plan in plans if plan]
+    holds, movers = [p for p in acting if p["role"] == "hold"], [p for p in acting if p["role"] == "move"]
+    soft = np.ones(17)
+    for plan in acting:
+        soft[g.SIDES[plan["side"]]] = cfg.press_gain
+    waiting = player.target.copy()
+    result = {"hands": {plan["side"]: {"role": plan["role"], "covered_cm": 0.0} for plan in acting}, "stopped": None}
+    paths = lambda chosen, part: [(plan["side"], plan[part]) for plan in chosen]
+
+    for plan in holds:                                            # meeting the slab is what a hold is for
+        touch = Touch(body, cfg, plan["side"], cfg.force)
+        met = player.move(together(player.target, paths([plan], "enter")), label="hold down", speed=cfg.press_speed,
+                          gain=soft, guard=touch, settle=0.3) == "guard"
+        result["hands"][plan["side"]]["pressing"] = met
+
+    touches = [Touch(body, cfg, plan["side"], cfg.force) for plan in movers]
+
+    def obstacle(q, q_des, kp):
+        seen = [touch(q, q_des, kp) for touch in touches]
+        return max(value for value, _ in seen), any(stop for _, stop in seen)
+
+    if player.move(together(player.target, paths(movers, "enter")), label="sweep down", speed=cfg.press_speed, gain=soft,
+                   guard=obstacle, settle=0.3) == "guard":
+        result["stopped"] = "met resistance on the way down"
+    elif any(plan["along"] for plan in movers):
+        zero, peak = {plan["side"]: [] for plan in movers}, {plan["side"]: 0.0 for plan in movers}
+
+        def pushing(q, q_des, kp):                                 # stop if the slab pushes back too hard on either hand
+            worst, stop = 0.0, False
+            for plan in movers:
+                side = plan["side"]
+                force = -body.push_force(side, q, (kp * (q_des - q))[g.SIDES[side]], plan["direction"])
+                if len(zero[side]) < 10:
+                    zero[side].append(force)
+                    continue
+                net = force - np.median(zero[side])
+                peak[side], worst, stop = max(peak[side], net), max(worst, net), stop or net > cfg.push_force
+            return worst, stop
+
+        starts = {plan["side"]: body.contact(plan["side"], player.robot.state()[0])[0] for plan in movers}
+        if player.move(together(player.target, paths(movers, "along")), label="sweep", speed=cfg.press_speed, gain=soft,
+                       guard=pushing, settle=0.3) == "guard":
+            result["stopped"] = "push force limit"
+        now = player.robot.state()[0]
+        for plan in movers:
+            side = plan["side"]
+            result["hands"][side]["covered_cm"] = round(100 * float(np.linalg.norm((body.contact(side, now)[0] - starts[side])[:2])), 1)
+            result["hands"][side]["peak_push_n"] = round(peak[side], 1)
+    if result["stopped"]:
+        player.back_to(waiting, label="sweep retreat", gain=soft)   # back the way they came
+    else:
+        player.move(together(player.target, paths(movers, "leave")), label="sweep back", gain=soft)
+        if holds:
+            player.move(together(player.target, paths(holds, "leave")), label="hold back", gain=soft)
     return result
 
 
