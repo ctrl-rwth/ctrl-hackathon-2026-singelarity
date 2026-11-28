@@ -547,8 +547,21 @@ def run_curriculum_setting(
             use_bimanual = bool(choice.get("bimanual", False))
             on_top = bool(choice.get("on_top", False))
         else:
-            best = max(choice["sweeps"], key=lambda s: float(s.get("length", 0.0)))
-            sweep = (best["x"], best["y"], best["height_above_rim"], best["heading"], best["length"])
+            best = max(
+                choice["sweeps"],
+                key=lambda s: float(np.hypot(s.get("length", 0.0), float(s.get("z_end", s["height_above_rim"])) - float(s.get("z_start", s["height_above_rim"])))),
+            )
+            if "z_end" in best:
+                sweep = (
+                    best["x"],
+                    best["y"],
+                    best["height_above_rim"],
+                    best["heading"],
+                    best["length"],
+                    float(np.clip(best["z_end"], -0.02, 0.14)),
+                )
+            else:
+                sweep = (best["x"], best["y"], best["height_above_rim"], best["heading"], best["length"])
             use_bimanual = False
             on_top = bool(best.get("on_top", False))
 

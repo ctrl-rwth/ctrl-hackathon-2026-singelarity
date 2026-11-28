@@ -319,20 +319,32 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng, twist=None, on_top=None):
     track for BACK_OFF, straight up from there, then to the waiting pose. If it cannot go
     straight up there, it goes back along the whole sweep and out the way it came in.
     """
-    x, y, height, heading, length = sweep
-    on_top = height > 0.06 if on_top is None else on_top
+    if len(sweep) == 6:
+        x, y, height, heading, length, height_end = sweep
+    else:
+        x, y, height, heading, length = sweep
+        height_end = height
+    on_top = max(height, height_end) > 0.06 if on_top is None else on_top
     body = lead(body, cfg, on_top)
     along, inward = -x, y + BLOCK_HALF_WIDTH - TRAY["rim_width"]          # facing +y, the robot's left is -x
     step = np.array([np.sin(heading), -np.cos(heading)])                   # per metre: (inward, along)
     yaw = np.radians(cfg.yaw_deg)
-    direction = np.array([np.cos(yaw) * step[0] - np.sin(yaw) * step[1], np.sin(yaw) * step[0] + np.cos(yaw) * step[1], 0.0])
+    dist_3d = float(np.hypot(length, height_end - height))
+    dz_unit = (height_end - height) / dist_3d if dist_3d > 1e-6 else 0.0
+    xy_unit = length / dist_3d if dist_3d > 1e-6 else 1.0
+    direction = np.array([
+        xy_unit * (np.cos(yaw) * step[0] - np.sin(yaw) * step[1]),
+        xy_unit * (np.sin(yaw) * step[0] + np.cos(yaw) * step[1]),
+        dz_unit,
+    ])
     side = "left" if tray_point(cfg, along, inward, 0.0)[1] >= 0 else "right"
     ready, band = layout["ready"], np.radians(cfg.fingers_up_deg)
     point = lambda travelled, above: tray_point(cfg, along + travelled * step[1], inward + travelled * step[0], above)
 
-    def climb(pose, travelled):
+    def climb(pose, travelled, h_from=None):
+        h0 = height if h_from is None else h_from
         poses = []
-        for above in np.arange(height + 0.01, cfg.sweep_approach + 1e-9, 0.01):
+        for above in np.arange(h0 + 0.01, cfg.sweep_approach + 1e-9, 0.01):
             pose, error, violation = body.solve(side, point(travelled, above), pose, fingers_up=band, bank=np.radians(8),
                                                 posture=pose, iterations=60)
             if error > REACHED or violation > 0.02 or not checker.clear(pose):
@@ -341,10 +353,10 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng, twist=None, on_top=None):
         return poses
 
     twist = np.radians(cfg.sweep_twist_deg) if twist is None else twist    # the waist may turn towards the working arm
-    def way_in(pose, travelled):
+    def way_in(pose, travelled, h_from=None):
         """Knots from the waiting pose down to `pose`: straight down from above if the arm can do
         that, otherwise any clear path (the slab is not in the way of a path that ends on it)."""
-        column = climb(pose, travelled)
+        column = climb(pose, travelled, h_from=h_from)
         if column:
             above = checker.route(ready, column[-1])
             if above is not None:
@@ -353,23 +365,27 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng, twist=None, on_top=None):
 
     best = None
     for start in candidates(body, checker, cfg, side, point(0.0, height), ready, ready, rng, starts=32, twist=twist)[:6]:
-        enter = way_in(start, 0.0)
+        enter = way_in(start, 0.0, h_from=height)
         if enter is None:
             continue
-        path, pose, covered = [], start, 0.0
-        for travelled in np.arange(0.01, length + 1e-9, 0.01):
-            pose_next, error, violation = body.solve(side, point(travelled, height), pose, fingers_up=band, bank=np.radians(8),
+        path, pose, covered, h_cur, trav_cur = [], start, 0.0, height, 0.0
+        for s in np.arange(0.01, dist_3d + 1e-9, 0.01):
+            frac = min(1.0, float(s) / max(dist_3d, 1e-6))
+            trav = length * frac
+            h_target = height + (height_end - height) * frac
+            pose_next, error, violation = body.solve(side, point(trav, h_target), pose, fingers_up=band, bank=np.radians(8),
                                                      posture=pose, iterations=60)
             if error > REACHED or violation > 0.02 or not checker.clear(pose_next):
                 break
-            pose, covered = pose_next, float(travelled)
+            pose, covered, h_cur, trav_cur = pose_next, float(s), h_target, trav
             path.append(with_arm(ready, pose, side))
         if on_top or not path:
-            leave = way_in(pose, covered)                         # on top of the slab: straight up, as it came down
+            leave = way_in(pose, trav_cur, h_from=h_cur)          # on top of the slab: straight up, as it came down
             leave = None if leave is None else leave[-2::-1] + [ready]
         else:
             kept = max(len(path) - 1 - int(round(BACK_OFF / 0.01)), 0)          # the track pose to back off to
-            column = climb(path[kept], 0.01 * (kept + 1))
+            kept_frac = min(1.0, (0.01 * (kept + 1)) / max(dist_3d, 1e-6))
+            column = climb(path[kept], length * kept_frac, h_from=height + (height_end - height) * kept_frac)
             above = checker.route(ready, column[-1]) if column else None
             if above is not None:
                 leave = path[-2:kept:-1] + [path[kept]] + column + above[-2::-1] + [ready]
@@ -378,7 +394,7 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng, twist=None, on_top=None):
         if leave is not None and (best is None or covered > best["covered"]):
             best = {"side": side, "enter": enter, "along": path, "leave": leave, "covered": covered,
                     "direction": direction, "body": body}
-        if best and best["covered"] >= length - 0.011:
+        if best and best["covered"] >= dist_3d - 0.011:
             break
     if best is None:
         raise g.Abort(f"the {side} hand cannot get to the start of this sweep and away again")
