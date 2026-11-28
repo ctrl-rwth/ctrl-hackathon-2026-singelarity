@@ -105,16 +105,18 @@ def end_push(gym, renderer, budget):
     from .g1_scene import RIM
 
     sign = -1 if gym.stance == "left-end" else 1
+    max_travel = .055 if gym.gentle else .14
+    contact_height = .09 if gym.gentle else .062
     contacts = np.array([[sign*.596, -sign*.095], [sign*.596, sign*.095]])
     history = []
     for _ in range(budget):
         center, yaw, _, _ = gym.survey(renderer)
         c, s = np.cos(yaw), np.sin(yaw)
         start = center + contacts @ np.array([[c, s], [-s, c]])
-        travel = np.clip(1.6*(gym.target + contacts + [0, -.012] - start), -.14, .14)
+        travel = np.clip(1.6*(gym.target + contacts + [0, -.012] - start), -max_travel, max_travel)
         gym.peak_hand = np.zeros(2)
         gym.peak_tray = 0.
-        for fraction, height in ((0., .18), (0., .062), (1., .062), (1., .17)):
+        for fraction, height in ((0., .18), (0., contact_height), (1., contact_height), (1., .17)):
             gym.move([np.r_[p, RIM+height] for p in start + fraction*travel])
         gym.move([None, None])
         history.append(dict(camera_offset_mm=((center-gym.target)*1000).round(1).tolist(),

@@ -42,3 +42,9 @@ python -m sim.front_alignment --stance left-end --case along --skill end-push --
 Eight sweeps aligned two of four sideways starts. The left-end trial on seed 3 began 71 mm out along the tray. The right-end trial on seed 4 began 143 mm out. Both finished within 1 mm in plan after five seconds with hands withdrawn. Both retained one raised end. On seeds 2 and 7 the lateral errors exceeded the alignment band. The stance for each trial faced the initially protruding end. Peak forces are simulation diagnostics.
 
 [Short-end replay](../../assets/previews/astra-short-end-alignment.mp4) and [all four trial records](short-end.jsonl)
+
+Add `--gentle` to compare a softer short-end motion. Each waypoint takes 0.66 s with a smooth ramp. The sweep is limited to 55 mm on each axis. Arm position gains are 30% of baseline, and slab joint damping is 2.5 times baseline. The damping factor is an estimate. On the 30, 40 and 50 cm overhang tests the tip dropped 24, 67 and 147 mm after five seconds. The centre bottle indented 16 mm.
+
+On the left-end seed 3 trial, the sampled peak per hand fell from 224 to 92 N. The centre stayed within 1 mm and the end remained caught after withdrawal. On the right-end seed 4 trial, the gentler profile reached 272 N and missed the alignment band. The profile changes the joint targets and impedance. It does not enforce a contact-force limit.
+
+[Gentler left-end replay](../../assets/previews/astra-gentle-short-end.mp4)

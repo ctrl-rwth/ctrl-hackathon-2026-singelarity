@@ -33,7 +33,8 @@ def sample_pose(rng, kind):
 
 
 class FrontGym(G1Scene):
-    def __init__(self, friction, *, camera_background=False, stance="front"):
+    def __init__(self, friction, *, camera_background=False, stance="front", gentle=False):
+        self.gentle = gentle
         self.stance = stance
         self.camera_background = camera_background
         self.background_depth = None
@@ -55,6 +56,14 @@ class FrontGym(G1Scene):
         ET.SubElement(xml.find("worldbody"), "camera", name="survey", pos="0 -.33 2.5",
                       xyaxes="1 0 0 0 1 0", fovy="51")
         super().__init__(mujoco.MjModel.from_xml_string(ET.tostring(xml, encoding="unicode")))
+        if gentle:
+            arms = np.concatenate(self.arm)
+            self.model.actuator_gainprm[arms, 0] *= .3
+            self.model.actuator_biasprm[arms, 1] *= .3
+            self.model.actuator_biasprm[arms, 2] *= np.sqrt(.3)
+            for joint, body in enumerate(self.model.jnt_bodyid):
+                if self.model.body(body).name.startswith(("section_", "pad_")):
+                    self.model.dof_damping[self.model.jnt_dofadr[joint]] *= 2.5
         self.robot_geoms = set(np.flatnonzero(self.model.geom_bodyid >= self.model.body("pelvis").id))
         self.tray_geoms = {g for g in range(self.model.ngeom) if self.model.geom(g).name.startswith("panel_")}
         self.target = self.model.body("panel_1").pos[:2].copy()
@@ -134,7 +143,9 @@ class FrontGym(G1Scene):
         yaw = (np.arctan2(axes[1,0], axes[0,0]) + np.pi/2) % np.pi - np.pi/2
         return center, yaw, points, z[mask]
 
-    def move(self, goals, ticks=180, *, orientation=None):
+    def move(self, goals, ticks=None, *, orientation=None):
+        if ticks is None:
+            ticks = 330 if self.gentle else 180
         self.ik.qpos[:] = self.data.qpos
         command = self.park.copy()
         for side, goal in enumerate(goals):
@@ -145,7 +156,12 @@ class FrontGym(G1Scene):
                 command[arm] = self.ik.qpos[self.qpos_addresses[arm]]
         start = self.data.ctrl.copy()
         for t in range(ticks):
-            self.data.ctrl[:] = start + min(1., (t+1)/(ticks*.8))*(command-start)
+            if self.gentle:
+                u = min(1., (t+1)/(.9*ticks))
+                blend = u*u*(3-2*u)
+            else:
+                blend = min(1., (t+1)/(ticks*.8))
+            self.data.ctrl[:] = start + blend*(command-start)
             self.advance(1)
             if t % 5 == 0:
                 load = np.zeros(2)
@@ -243,14 +259,17 @@ def main():
     parser.add_argument("--camera-background", action="store_true", help="Segment against a calibrated empty-tray depth image")
     parser.add_argument("--stance", choices=("front", "left-end", "right-end"), default="front")
     parser.add_argument("--case", choices=KINDS, help="Run just one of the four start families")
+    parser.add_argument("--gentle", action="store_true", help="Use softer arm drives, shorter sweeps and more slab damping from a short end")
     args = parser.parse_args()
+    if args.gentle and args.stance == "front":
+        parser.error("The gentle profile is calibrated for the end-push skill")
     if not args.idle and (args.stance != "front") != (args.skill == "end-push"):
         parser.error("Use end-push from the left-end or right-end stance")
     if args.finish_presses and args.stance != "front":
         parser.error("Finishing presses require the front stance")
     if min(args.sweeps, args.finish_presses) < 0 or not np.isfinite(args.friction) or args.friction <= 0:
         parser.error("Require nonnegative sweeps and finite positive friction")
-    sim = FrontGym(args.friction, camera_background=args.camera_background, stance=args.stance)
+    sim = FrontGym(args.friction, camera_background=args.camera_background, stance=args.stance, gentle=args.gentle)
     if args.elliptic:
         set_rim_test_solver(sim.model)
     for kind in (KINDS if args.case is None else (args.case,)):
@@ -259,13 +278,13 @@ def main():
         reads = []
         presses = []
         if args.idle:
-            sim.advance((args.sweeps + args.finish_presses) * 5 * 180)
+            sim.advance((args.sweeps + args.finish_presses) * 5 * (330 if args.gentle else 180))
         elif args.sweeps or args.finish_presses:
             with mujoco.Renderer(sim.model, height=360, width=540) as renderer:
                 reads = SKILLS[args.skill](sim, renderer, args.sweeps)
                 presses = press_high_patches(sim, renderer, args.finish_presses, roll=args.press_roll)
         sim.advance(2500)
-        print(json.dumps(dict(kind=kind, stance=args.stance, skill=args.skill, seed=args.seed, friction=args.friction, elliptic=args.elliptic, camera_background=args.camera_background, idle=args.idle, start=start, camera=reads, presses=presses, final=sim.score())),flush=True)
+        print(json.dumps(dict(kind=kind, gentle=args.gentle, stance=args.stance, skill=args.skill, seed=args.seed, friction=args.friction, elliptic=args.elliptic, camera_background=args.camera_background, idle=args.idle, start=start, camera=reads, presses=presses, final=sim.score())),flush=True)
 
 
 if __name__=="__main__":
