@@ -99,7 +99,7 @@ class SlabBatch:
 
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
                  seed=0, pool_size=None, nconmax=256, njmax=1024, solver=None, arm_cut=True, cases=None,
-                 drags=True, noise_model="fixed", stop_rule=False):
+                 drags=True, noise_model="fixed", stop_rule=False, ranges=None, stop_tolerance=None):
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise)   # the model (with priorities) and its ids
@@ -117,12 +117,18 @@ class SlabBatch:
         # input saying how good the pose is. stop_rule: an episode also ends when
         # slab_policy.ready_to_press holds for the pose the actor sees, as the robot decides to stop.
         self.cases = tuple(cases or CASES)
+        # ranges: overrides of slab_env.RANGES, e.g. {"timber_friction": (0.6, 1.4)}.
+        # stop_tolerance: (along m, yaw rad, across low m, across high m) for the stop rule and for
+        # "lined up"; default slab_policy.ready_to_press's (0.02, 3 deg, -0.04, 0.005).
+        self.ranges = dict(se.RANGES) | dict(ranges or {})
+        self.stop_tolerance = tuple(stop_tolerance or (0.02, math.radians(3), -0.04, 0.005))
         self.drags, self.noise_model, self.stop_rule = drags, noise_model, stop_rule
         if noise_model not in ("fixed", "confidence"):
             raise SystemExit(f"noise_model {noise_model!r}: use fixed or confidence")
         self.cfg = {"task": "slab", "stance": stance, "horizon": horizon, "noise": noise, "rim_height": rim_height,
                     "arm_cut": self.arm_cut, "cases": self.cases,
-                    "drags": drags, "noise_model": noise_model, "stop_rule": stop_rule}
+                    "drags": drags, "noise_model": noise_model, "stop_rule": stop_rule,
+                    "ranges": self.ranges, "stop_tolerance": self.stop_tolerance}
         self.rng = np.random.default_rng(seed)
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
         # MujocoCfg.apply overwrites these options with its own defaults, so start from slab_env's
@@ -228,10 +234,14 @@ class SlabBatch:
             yaw = yaw + randn(n) * se.NOISE[1]
         self.seen_offset[worlds], self.seen_yaw[worlds] = offset, yaw
 
+    def _lined_up(self, offset, yaw):
+        """slab_policy.ready_to_press, with this env's stop_tolerance."""
+        along, turn, low, high = self.stop_tolerance
+        return (offset[:, 0].abs() <= along) & (wrap(yaw).abs() <= turn) & (offset[:, 1] >= low) & (offset[:, 1] <= high)
+
     def _ready(self):
-        """slab_policy.ready_to_press on the pose the actor sees."""
-        offset, yaw = self.seen_offset, self.seen_yaw
-        return (offset[:, 0].abs() <= 0.02) & (wrap(yaw).abs() <= math.radians(3)) & (offset[:, 1] >= -0.04) & (offset[:, 1] <= 0.005)
+        """The stop rule on the pose the actor sees."""
+        return self._lined_up(self.seen_offset, self.seen_yaw)
 
     def _observations(self):
         offset, yaw = self._pose()
@@ -246,7 +256,7 @@ class SlabBatch:
     # ---- physics per world
     def _draw(self, count):
         return {key: torch.as_tensor(self.rng.uniform(*span, count), dtype=torch.float32, device=self.device)
-                for key, span in se.RANGES.items()}
+                for key, span in self.ranges.items()}
 
     def _apply(self, worlds, drawn):
         m, w = self.sim.model, worlds[:, None]
@@ -413,7 +423,7 @@ class SlabBatch:
         aligned = torch.zeros_like(broken)
         if self.stop_rule:                                           # the robot stops sweeping on what it sees
             stopped = self._ready() & (outcome == 0) & ~broken
-            truly = (offset[:, 0].abs() <= 0.02) & (wrap(yaw).abs() <= math.radians(3)) & (offset[:, 1] >= -0.04) & (offset[:, 1] <= 0.005)
+            truly = self._lined_up(offset, yaw)
             aligned = stopped & truly                                # lined up on the rails: ready for the press
             reward = reward + torch.where(aligned, se.REWARD["near edge up"], torch.where(stopped, -1.0, 0.0))
         reward = torch.where(broken, 0.0, reward)
@@ -532,7 +542,8 @@ def train(args):
     from rsl_rl.runners import OnPolicyRunner
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed, solver=args.solver,
                       arm_cut=not args.no_arm_cut, cases=args.cases,
-                      drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule)
+                      drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
+                      ranges=args.ranges, stop_tolerance=args.stop_tolerance)
     log_dir = Path(args.out) / time.strftime("%Y%m%d-%H%M%S")
     runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
@@ -545,7 +556,8 @@ def evaluate(args):
     """One episode per world with a trained policy, or with random sweeps when no checkpoint is given."""
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed + 7, solver=args.solver,
                       arm_cut=not args.no_arm_cut, cases=args.cases,
-                      drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule)
+                      drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
+                      ranges=args.ranges, stop_tolerance=args.stop_tolerance)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -660,6 +672,10 @@ def main():
     parser.add_argument("--no-drags", action="store_true", help="Push-only: sweeps that start on the top do nothing")
     parser.add_argument("--noise-model", choices=("fixed", "confidence"), default="fixed",
                         help="confidence: per-episode camera quality, bias, and a 6th actor input")
+    parser.add_argument("--range", dest="ranges", action="append", default=[], metavar="KEY=LOW,HIGH",
+                        help="Override a slab_env.RANGES entry, e.g. timber_friction=0.6,1.4 (repeatable)")
+    parser.add_argument("--stop-tolerance", metavar="ALONG_CM,YAW_DEG,ACROSS_LOW_CM,ACROSS_HIGH_CM",
+                        help="Stop rule and 'lined up' tolerances (default 2,3,-4,0.5 as ready_to_press)")
     parser.add_argument("--stop-rule", action="store_true",
                         help="End an episode when ready_to_press holds for the seen pose (rewarded by the truth)")
     parser.add_argument("--solver", default="", help='MujocoCfg overrides of slab_env\'s options, e.g. "cone=elliptic,impratio=10,iterations=20"')
@@ -669,6 +685,10 @@ def main():
             return value
         return int(value) if key.endswith("iterations") else float(value)
     args.solver = {k: option(k, v) for k, v in (item.split("=") for item in args.solver.split(",") if item)}
+    args.ranges = {key: tuple(float(v) for v in span.split(",")) for key, span in (item.split("=") for item in args.ranges)}
+    if args.stop_tolerance:
+        along, yaw, low, high = (float(v) for v in args.stop_tolerance.split(","))
+        args.stop_tolerance = (along / 100, math.radians(yaw), low / 100, high / 100)
     {"check": check, "speed": speed, "train": train, "evaluate": evaluate, "export": export,
      "cpu-evaluate": cpu_evaluate}[args.command](args)
 
