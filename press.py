@@ -246,6 +246,24 @@ def plan(body, checker, cfg):
 BLOCK_HALF_WIDTH = 0.33375 + TRAY["outer_width"] / 2     # slab_env's frame: half the two-tray block, across
 
 
+_LEADS = {}
+
+
+def lead(body, cfg, on_top):
+    """The arm model whose contact point leads this kind of sweep: the middle of the hand
+    (cfg.sweep_contact) on top of the slab, where it reaches furthest; the wrist's underside
+    (cfg.push_contact) for a push on a side face, which keeps the load off the fingers. In the
+    robot-and-slab scene a push led by the middle of the hand put 30 N on the fingers and 46 N on
+    the hand base; led by the wrist, nothing on the fingers and 24 N on the hand base."""
+    want = cfg.sweep_contact if on_top else cfg.push_contact
+    if want is None or abs(body.along - want) < 1e-9:
+        return body
+    key = (str(body.directory), body.face, round(want, 4))
+    if key not in _LEADS:
+        _LEADS[key] = g.Body(body.directory, body.face, along=want)
+    return _LEADS[key]
+
+
 def plan_sweep(body, checker, cfg, layout, sweep, rng, twist=None, on_top=None):
     """Arm poses for one sweep from slab_env.py: wrist down at a point, then along a line.
 
@@ -260,6 +278,8 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng, twist=None, on_top=None):
     straight up there, it goes back along the whole sweep and out the way it came in.
     """
     x, y, height, heading, length = sweep
+    on_top = height > 0.06 if on_top is None else on_top
+    body = lead(body, cfg, on_top)
     along, inward = -x, y + BLOCK_HALF_WIDTH - TRAY["rim_width"]          # facing +y, the robot's left is -x
     step = np.array([np.sin(heading), -np.cos(heading)])                   # per metre: (inward, along)
     yaw = np.radians(cfg.yaw_deg)
@@ -302,7 +322,7 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng, twist=None, on_top=None):
                 break
             pose, covered = pose_next, float(travelled)
             path.append(with_arm(ready, pose, side))
-        if (height > 0.06 if on_top is None else on_top) or not path:
+        if on_top or not path:
             leave = way_in(pose, covered)                         # on top of the slab: straight up, as it came down
             leave = None if leave is None else leave[-2::-1] + [ready]
         else:
@@ -315,7 +335,7 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng, twist=None, on_top=None):
                 leave = path[-2::-1] + enter[-2::-1] + [ready]
         if leave is not None and (best is None or covered > best["covered"]):
             best = {"side": side, "enter": enter, "along": path, "leave": leave, "covered": covered,
-                    "direction": direction}
+                    "direction": direction, "body": body}
         if best and best["covered"] >= length - 0.011:
             break
     if best is None:
@@ -359,11 +379,13 @@ def plan_bimanual_sweep(body, checker, cfg, layout, sweep, rng):
         "leave": combine(left["leave"], right["leave"]),
         "covered": covered,
         "direction": left["direction"],
+        "body": left["body"],
     }
 
 
 def run_sweep(player, body, cfg, plan_):
     """Play one planned sweep (single-arm or bimanual) from the waiting pose and come back to it."""
+    body = plan_.get("body", body)                            # the arm model this sweep was planned with
     side = plan_["side"]
     sides = ("left", "right") if side == "both" else (side,)
     soft = np.ones(17)
@@ -472,12 +494,12 @@ def run_sweeps(player, body, cfg, plans):
     paths = lambda chosen, part: [(plan["side"], plan[part]) for plan in chosen]
 
     for plan in holds:                                            # meeting the slab is what a hold is for
-        touch = Touch(body, cfg, plan["side"], cfg.force)
+        touch = Touch(plan.get("body", body), cfg, plan["side"], cfg.force)
         met = player.move(together(player.target, paths([plan], "enter")), label="hold down", speed=cfg.press_speed,
                           gain=soft, guard=touch, settle=0.3) == "guard"
         result["hands"][plan["side"]]["pressing"] = met
 
-    touches = [Touch(body, cfg, plan["side"], cfg.force) for plan in movers]
+    touches = [Touch(plan.get("body", body), cfg, plan["side"], cfg.force) for plan in movers]
 
     def obstacle(q, q_des, kp):
         seen = [touch(q, q_des, kp) for touch in touches]
@@ -493,7 +515,7 @@ def run_sweeps(player, body, cfg, plans):
             worst, stop = 0.0, False
             for plan in movers:
                 side = plan["side"]
-                force = -body.push_force(side, q, (kp * (q_des - q))[g.SIDES[side]], plan["direction"])
+                force = -plan.get("body", body).push_force(side, q, (kp * (q_des - q))[g.SIDES[side]], plan["direction"])
                 if len(zero[side]) < 10:
                     zero[side].append(force)
                     continue
@@ -501,14 +523,14 @@ def run_sweeps(player, body, cfg, plans):
                 peak[side], worst, stop = max(peak[side], net), max(worst, net), stop or net > cfg.push_force
             return worst, stop
 
-        starts = {plan["side"]: body.contact(plan["side"], player.robot.state()[0])[0] for plan in movers}
+        starts = {plan["side"]: plan.get("body", body).contact(plan["side"], player.robot.state()[0])[0] for plan in movers}
         if player.move(together(player.target, paths(movers, "along")), label="sweep", speed=cfg.press_speed, gain=soft,
                        guard=pushing, settle=0.3) == "guard":
             result["stopped"] = "push force limit"
         now = player.robot.state()[0]
         for plan in movers:
             side = plan["side"]
-            result["hands"][side]["covered_cm"] = round(100 * float(np.linalg.norm((body.contact(side, now)[0] - starts[side])[:2])), 1)
+            result["hands"][side]["covered_cm"] = round(100 * float(np.linalg.norm((plan.get("body", body).contact(side, now)[0] - starts[side])[:2])), 1)
             result["hands"][side]["peak_push_n"] = round(peak[side], 1)
     if result["stopped"]:
         player.back_to(waiting, label="sweep retreat", gain=soft)   # back the way they came
@@ -783,8 +805,10 @@ def parse(argv):
     move.add_argument("--push-force", type=float, default=25.0, help="Force along the move at which it stops, newtons")
     move.add_argument("--sweep-approach", type=float, default=0.18, help="Height above the rim before and after, metres")
     move.add_argument("--sweep-twist-deg", type=float, default=30.0, help="Waist twist allowed to reach a sweep")
-    move.add_argument("--sweep-contact", type=float, default=0.07, help="Part of the hand that leads a sweep: metres from "
-                      "the hand base towards the fingers (0.07 is the middle of the hand; presses use the wrist)")
+    move.add_argument("--sweep-contact", type=float, default=0.07, help="Part of the hand that leads a sweep on top of the "
+                      "slab: metres from the hand base towards the fingers (0.07 is the middle of the hand; presses use the wrist)")
+    move.add_argument("--push-contact", type=float, default=-0.02, help="The same for a push on a side face (-0.02 is the "
+                      "underside of the wrist, which keeps the load off the fingers)")
     sim = parser.add_argument_group("simulation only")
     sim.add_argument("--tray-gap", type=float, default=0.05, help="Gap between the two trays, metres")
     sim.add_argument("--sim-proud", type=float, default=0.06, help="How high the slab's near edge starts, metres")

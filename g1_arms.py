@@ -121,6 +121,7 @@ class Body:
     """Kinematics and statics of the waist and arms, on a robot-only copy of the model."""
 
     def __init__(self, directory, face="back", along=None):
+        self.directory, self.face, self.along = directory, face, CONTACT_ALONG_FINGERS if along is None else along
         self.model = build_model(directory, face=face, along=along)
         self.data = mujoco.MjData(self.model)
         joints = [self.model.joint(f"{name}_joint") for name in JOINTS]
