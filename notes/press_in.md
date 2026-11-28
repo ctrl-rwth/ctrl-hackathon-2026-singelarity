@@ -217,3 +217,89 @@ Reviewed all 32 local takes (`demo1`, `booth_01`–`booth_31`, standing `01–21
   2. Unlike the earlier summary, **side-face pushes do occur and work cleanly**, whereas **top palm drags grip 1:1 on real wool** (opposite of our smooth-box sim).
   3. Even while kneeling at G1 height (`booth_21` `034–044`, `booth_24` `023–045`, `booth_25` `032–036`, `booth_28` `032–036`), the person routinely sweeps/pats out to **both ends (`±50–55 cm`)** to tuck corners flush—confirming that the G1's single-stance `±32 cm` reach is the main physical bottleneck for `along` errors.
 
+
+---
+
+## 8. Recalibrated Slab Seating Map (`js/slab-calib e0b03fc`), Stance Study (G1), & Stance-Switch E2E (G2)
+
+All runs below use **`slab_model.py` from `js/slab-calib` (`e0b03fc`)**: crosswise hinge stiffness `×2.0`, edge squeeze `250 N/m` (1.5 cm range), `+6 mm` oversize relative to cavity width, elliptic friction cones (`impratio = 10`), timber `μ = 1.3`, soft tray give (`solimp=(0.3, 0.95, 0.02, 0.5, 2)`), `wrist_underside` pressing (`0 N` on fingers), and `press_force = 20 N` (`sim/stance_study.py` + `sim/press_in.py`). *(Note: `js/slab-calib` has since been bumped further to `+10 mm` oversize / `~35 N` press; rerun commands are identical after re-checking out `slab_model.py` and passing `--press-force 35`.)*
+
+### 8.1 Full-G1 Seating Map on Recalibrated `mix` (`e0b03fc`, `default_2pass`, `20 N`, `μ = 1.3`)
+
+- **0/70 pre-seated** (vs 34/70 on old `0c1913c` `mix`): confirms rig calibration—even `(0, 0, 0°)` stays up on the rails at `+10.5 cm` until pressed.
+- **45/70 seated (64.3%), 0 aborts** (`runs/press_in/map_mix_calib_1.3_20n.json`):
+  - **`along = 0 cm, across ∈ [-4.0, +0.5] cm, yaw ∈ {0, 1, 2, 4}°`:** **27/28 seated** (100% for `across ∈ [-4.0, 0.0] cm` at all yaws up to `4°`; only `(+0.5 cm, 4°)` left the far edge up at `+11.3 cm`).
+  - **`along = 1.0 cm, across ∈ [-4.0, 0.0] cm, yaw ∈ {0, 1, 2, 4}°`:** **9/9 seated (100%)**. Full-G1 `default_2pass` (`[±12, ±30] cm`, 4 points) still seats `1.0 cm` along at `20 N` (unlike block-hand 2-point `±25 cm`).
+  - **`across = +1.0 cm`:** **0/5 seated** (`far edge up` `+11.3 cm`).
+  - **`along ≥ 2.0 cm` (`on_rails`):** **1/20 seated** (`0/19` for `across ≤ 0 cm`; raised end remains at `+10.1..+11.9 cm`).
+  - **`near_edge_up`:** **8/8 seated (100%)** (though `along = 4 cm` spiked `F_con = 132 N`).
+- **`±12 cm` reach check (vs `slab_policy.front_span`):** In full-G1 `press.plan(front_0)` at `standoff = 0.20 m, inward = 6 cm`, **`±12 cm` IS 100% reachable** down to **`-1.0 cm` below rim (`87 N` capacity)** on both arms (`±30 cm` reaches `+1..+2 cm`, `90–91 N`).
+- **Front-only stop rule stays unchanged:** `|along| ≤ 1.0 cm, |yaw| ≤ 2.0°, across ∈ [-2.5, +0.5] cm` → **100% seated, 0 aborts** on `e0b03fc`.
+
+### 8.2 G1a: Stance Reachability (`standoff = 0.20 m`, collision-checked against both trays)
+
+| Stance | Tray 1 press OK (`inward=6cm`) | Deep `≤ 0 cm` | At `±55 cm` end | At `±60 cm` tip | Max `x_local` (`wrist t0` / `hand t30` / `top h13`) | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| `front_0` | `-35..+35 cm` | `-25..+25 cm` | out | out | `17 / 29 / 33 cm` | `±12 cm` hits `-1 cm / 87 N`; ends & Tray 2 unreachable |
+| `front_±20` | `-15..+55 cm` | `-5..+45 cm` | `+5 cm / 92 N` | out | `17 / 29 / 33 cm` | Too shallow at `±55 cm` |
+| `front_±30` | `-5..+60 cm` | `+5..+55 cm` | **`-1..0 cm / 90 N`** | `+4 cm / 92 N` | `17 / 29 / 33 cm` | Clean ready pose in stock `press.plan`; reaches `inward=12 cm` (`+4 cm`) |
+| `front_±40` | `+5..+60 cm` | `+15..+55 cm` | **`-1..0 cm / 89 N`** | **`+1 cm / 90 N`** | `17 / 29 / 33 cm` | Reaches tip `+60 cm`! Needs `ARM_FOLD` idle-arm fix for `shift=+0.40` (see below) |
+| `end_right_tray1` (`yaw=-90°`) | **5/5 width pts at `+55 cm`** | **`4/5` (`x=8,19,43,54 cm`) to `0..+1 cm`** | full width! | — | `10–20 cm` deep into Tray 1 | Reaches BOTH near & far corners of Tray 1 end; `0/5` on Tray 2 |
+| `end_right_gap` (`yaw=-90°`) | `3/5` Tray 1 + `2/5` Tray 2 | `x=43,54` & `x=75` | split | — | `10–30 cm` deep | Bridges divider between Tray 1 & Tray 2 ends |
+| `end_right_tray2` (`yaw=-90°`) | `0/5` Tray 1 | **`4/5` Tray 2 (`x=75,86,109,121 cm`) to `0 cm`** | Tray 2 end | — | `10–30 cm` deep into Tray 2 | End access only on Tray 2 (middle at `60.5 cm` out of reach) |
+| `far_tray2_center` (`yaw=180°`) | mirror of `front_0` on Tray 2 | mirror | out | out | `17 / 29 / 33 cm` into Tray 2 | Full Tray 2 alignment + press if far long side is walkable |
+
+- **Tray 2 (Scenario 2) reach verdict:** Tray 2 outer near rail starts at `x_local = 66.8 cm` (inner near face `71.8 cm`, cavity center `97.6 cm`). From Tray 1's front side, max reach is `29 cm` (`h=3 cm`) to `33 cm` (`h=13 cm`, top of slab) — **34–65 cm short of Tray 2**. Reaching Scenario 2 requires either walking to `far_tray2_center` (full long-side access) or `end_tray2` (end access only, up to `10–30 cm` deep).
+- **`press.py` bug found at `shift = +0.40 m`:** Stock `press.plan()` returns `None` at `shift = +0.40 m` even though `shift = -0.40 m` succeeds, because `base = both_arms(ARM_FRONT["back"])` puts the unmoved right hand on the right end rail (`('R_hand_base_link', 'trays')`) while `plan()` solves the left arm first. Initializing the idle arm to `ARM_FOLD` while solving ready poses (used in `sim/stance_study.py`) makes `±40 cm` symmetric.
+
+### 8.3 G1b: Full-G1 End-Press Seating Map on `along ∈ {2, 3, 4} cm` (`e0b03fc`, `μ = 1.3`, `F = 20 N`)
+
+18 `on_rails` starts (`along ∈ {2, 3, 4} cm × across ∈ {-2, -1, 0} cm × yaw ∈ {0, 2}°`, `runs/press_in/g1b_end_press_calib_20n.json`):
+
+| Strategy | Seated | `2 cm` | `3 cm` | `4 cm` | Med end height | Aborts | Peak `F_con` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `front_only` (`shift=0`) | `1/18` | `1/6` | `0/6` | `0/6` | `+11.8 cm` | `0` | `27.6 N` |
+| `front_then_side30` (`+30 cm`: `+45, +55`) | `5/18` | `5/6` | `0/6` | `0/6` | `+11.0 cm` | `0` | `40.8 N` |
+| `side30_then_front` (end first, then front) | `7/18` | `5/6` | `2/6` | `0/6` | `+11.0 cm` | `0` | `41.7 N` |
+| `front_then_side40` (`+40 cm`: `+55, +60` tip) | `8/18` | **`6/6`** | `2/6`* | `0/6` | **`+2.3 cm`** | `0` | `34.7 N` |
+| **`front_then_tray_end`** (`end_right_tray1`, 4 width pts) | **`18/18`** | **`6/6`** | **`6/6`** | **`6/6`** | **`-0.4 cm`** | **`0`** | `95.6 N` |
+| **`tray_end_then_front`** (end first, then front) | **`18/18`** | **`6/6`** | **`6/6`** | **`6/6`** | **`-0.5 cm`** | **`0`** | `95.6 N` |
+
+*\*At `3 cm`, `front_then_side40` seated `2/6` and drove 3 more down to `+2.1..+2.6 cm` (just above the `2.0 cm` threshold).*
+
+**Why `tray_end` hits 18/18 while sidesteps plateau at `2–3 cm`:** Front sidesteps can only press `inward = 6–12 cm` (near corner of the raised end), leaving the far corner perched on the end rail at `3–4 cm` along. Standing at `end_right_tray1` presses all 4 width points (`x_local = 9, 20, 42, 53 cm` at `+55 cm`), driving both near and far corners straight off the end rail (`18/18` seated, `0` aborts, even without lengthwise compression `A1`).
+
+### 8.4 G2: End-to-End with Stance Switch (`e0b03fc`, `μ = 1.3`, `F = 20 N`, `seed = 200`, 18 capped starts)
+
+| Policy & Stance Mode | Stop `along` | Aligned | Seated (Front) | **Seated (Total)** | `toward` | `diagonal` | `along` | Switches | Aborts (al/pr) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `v3` front-only (`default_2pass`) | `1.0 cm` | `10/18` | `8/18` | `8/18` (44%) | `5/6` | `3/6` | `0/6` | `0` | `6/0` |
+| `v2` front-only (`default_2pass`) | `1.0 cm` | `9/18` | `7/18` | `7/18` (39%) | `4/6` | `3/6` | `0/6` | `0` | `2/0` |
+| `v3` + `±40 cm` sidestep tuck | `3.0 cm` | `11/18` | `6/18` | `6/18` (33%) | `4/6` | `2/6` | `0/6` | `6` | `0/0` |
+| `v2` + `±40 cm` sidestep tuck | `3.0 cm` | `11/18` | `6/18` | `9/18` (50%) | **`6/6`** | `3/6` | `0/6` | `6` | `4/0` |
+| **`v3` + `tray_end` tuck** | `4.0 cm` | `12/18` | `6/18` | **`12/18` (67%)** | **`6/6`** | **`5/6`** | **`1/6`** | `6` | **`0/0`** |
+| **`v2` + `tray_end` tuck** | `4.0 cm` | `11/18` | `6/18` | **`11/18` (61%)** | **`6/6`** | **`5/6`** | `0/6` | `6` | `4/0` |
+
+**Key takeaways from G2:**
+1. On the recalibrated `e0b03fc` slab, policies trained on the old softer slab overshoot `across` slightly on `diagonal` starts (leaving 2–3/6 `far edge up` after front press). Switching to **`end_tray1`** fixes **100% of aligned cases (`12/12` for `v3`, `11/11` for `v2`, `0` press aborts)** because the 4-point full-width end press seats both proud ends AND `far edge up` residuals!
+2. Widening `ready_along` to `3.0 cm` with only a `±40 cm` sidestep tuck hurts `v3` (`8/18 → 6/18`) because sidestep cannot fix `3 cm` ends or `far edge up`—keep `ready_along ≤ 2.0 cm` if using sidestep only, or up to `4.0 cm` when using the `end_tray1` tuck.
+3. Large `along` starts (`6–20 cm` off, `5/6` of the `along` bucket) still stall around `|along| = 10–14 cm` during front alignment; recovering those requires either an end-stance lengthwise push (cleared above the end rail) or a policy trained on the recalibrated slab/reach tables.
+
+### 8.5 Recommended Stance Sequence
+
+1. **Stance 1 — `front_0` (`shift = 0, standoff = 0.20 m`):** Align with RL policy (`|yaw| ≤ 2°`, `across ∈ [-2.5, +0.5] cm`, `|along| ≤ 1.0 cm` front-only / `≤ 2.0 cm` with `±40 cm` sidestep / `≤ 4.0 cm` with `end_tray1`), then run `press.py` finishing pass (`[±12, ±30] cm`, wrist underside).
+2. **Stance 2 (conditional, if an end or far corner stays proud `> 2 cm`):**
+   - **Best seating (`18/18` up to `4 cm` along + fixes `far edge up`):** Move to **`end_right/left_tray1`** (`yaw = ±90°`, `standoff = 0.20 m` from proud end rail) and press across all 4 width points (`x_local = 9, 20, 42, 53 cm` at `±55 cm`).
+   - **Minimal footwork alternative (lateral shuffle only, `6/6` up to `2 cm` along):** Sidestep **`±40 cm`** (`shift = ±0.40 m`, with `ARM_FOLD` idle-arm fix in `press.plan`) and press `[±55, ±60 cm]`.
+3. **Scenario 2 (Tray 2):** Walk to **`far_tray2_center`** if the far side is open, otherwise **`end_right/left_tray2`** for end-region access only (`≤ 30 cm` deep).
+
+### 8.6 Reproducible Commands (`sim/stance_study.py`)
+
+```bash
+UV="uv run --python 3.12 --with mujoco==3.2.7 --with numpy>=1.26,<3 --with pillow -- python -m"
+$UV sim.stance_study reach --workers 8 --out runs/press_in/g1a_reach.json
+$UV sim.press_in seating-map --slab-model mix --friction 1.3 --pattern default_2pass --press-force 20 --workers 8
+$UV sim.stance_study end-press-map --slab-model mix --friction 1.3 --press-force 20 --workers 8
+$UV sim.stance_study e2e-stance --policies runs/5090_live/v3_single_tight_pull_iter125.npz runs/5090_live/v2_single_ready_iter75.npz \
+  --slab-model mix --friction 1.3 --sidestep 40 --press-force 20 --ready-along 4.0 --modes front_tray_end_tuck --workers 8
+```
