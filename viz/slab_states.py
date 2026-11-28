@@ -1,10 +1,10 @@
 """The slab model in the situations that matter, side by side in the browser player.
 
-Each scene is its own slab_env world (mix slab, tray give, timber friction 1.3, two block hands):
+Each scene is its own slab_env world (mix slab, tray give, timber friction 2.0 by default, two block hands):
 the slab is dropped at a start pose, settles, and in some scenes the hands then act. Scene names
 say what to look for.
 
-    python -m viz.slab_states runs/web/slab-states
+    python -m viz.slab_states runs/web/slab-states [--friction 1.3]
     python -m viz.web serve runs/web/slab-states
 """
 
@@ -21,6 +21,7 @@ import slab_env as se          # noqa: E402  (after install, so every step is re
 import slab_policy as sp       # noqa: E402
 
 PRESS, PUSH = 20.0, 25.0
+FRICTION = float(sys.argv[sys.argv.index("--friction") + 1]) if "--friction" in sys.argv else 2.0   # timber
 STILLS = []                    # (label, image) of each reported state, for a contact sheet next to the recording
 
 
@@ -28,7 +29,7 @@ def world(name, along=0.0, across=0.0, yaw_deg=0.0, filled=False):
     env = se.SlabEnv("front", noise=False, slab="mix", hands=2, filled_tray=filled)
     env.reset(seed=0, case="toward")
     m, d = env.model, env.data
-    m.geom_friction[env.tray_geoms, 0] = 1.3
+    m.geom_friction[env.tray_geoms, 0] = FRICTION
     if filled:
         m.geom_friction[env.installed_geoms, 0] = 0.9
     for u in env.hands_u:
@@ -100,7 +101,7 @@ env, s = world("7 turned 8 deg", yaw_deg=8); report(env, s, "settled")
 env, s = world("8 on the filled second tray (scenario 2)", across=0.30, filled=True); report(env, s, "settled")
 env, s = world("9 halfway between the trays", across=0.26, filled=True); report(env, s, "settled")
 
-out = Path(sys.argv[1] if len(sys.argv) > 1 else "runs/web/slab-states")
+out = Path(sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else "runs/web/slab-states")
 from PIL import Image                                       # noqa: E402
 columns = 3
 sheet = Image.new("RGB", (520 * columns, 300 * ((len(STILLS) + columns - 1) // columns)))
@@ -108,4 +109,4 @@ for i, image in enumerate(STILLS):
     sheet.paste(image, ((i % columns) * 520, (i // columns) * 300))
 out.mkdir(parents=True, exist_ok=True)
 sheet.save(out / "stills.png")
-recorder.finish(out, title="Slab model: key situations (mix slab, timber 1.3, 20 N press)", layout="grid", spacing=2.4)
+recorder.finish(out, title=f"Slab model: key situations (calibrated mix slab, timber {FRICTION}, 20 N press)", layout="grid", spacing=2.4)
