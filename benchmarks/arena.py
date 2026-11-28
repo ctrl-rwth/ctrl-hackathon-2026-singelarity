@@ -35,7 +35,7 @@ REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from benchmarks.runner import _load_router_and_skills, run_setting
+from benchmarks.runner import run_curriculum_setting
 from benchmarks.suite import build_primitive_suite, filter_groups
 
 
@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--spawn", action="store_true", help="Spawn Rerun viewer live instead of saving to --out")
     args = parser.parse_args(argv)
 
+    import json
     import g1_arms as g
     import press
     import rerun as rr
@@ -78,7 +79,6 @@ def main(argv: list[str] | None = None) -> int:
 
     pol_path = args.policy if args.policy.is_absolute() else REPO / args.policy
     policy = slab_policy.load_policy(str(pol_path))
-    router_obj, skills = _load_router_and_skills(args.router, policy, args.with_primitives)
 
     cfg = press.parse(
         [
@@ -88,13 +88,34 @@ def main(argv: list[str] | None = None) -> int:
             "--model-dir", args.model_dir,
             "--overpress", "0.02",
             "--inward", "0.06",
+            "--force", str(args.press_force),
         ]
     )
     directory = g.model_directory(cfg.model_dir)
     wrist = g.Body(directory, cfg.face)
     hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)
-    plan_checker = g.PlanChecker(directory, cfg.model_dir, fingers=cfg.sim_fingers, face=cfg.face)
-    layout = press.tray_layout(cfg)
+    plan_checker = press.Checker(press.TrayScene(directory, cfg), cfg)
+    layout = press.plan(wrist, plan_checker, cfg)
+    if layout is None:
+        raise SystemExit("no clear transit layout")
+
+    router_obj = None
+    skills = None
+    if args.router != "none":
+        dep_dir = str(REPO / "deployment")
+        if dep_dir not in sys.path:
+            sys.path.insert(0, dep_dir)
+        from policies.router import PRIMITIVE_SKILLS, build_router
+
+        slab_cfg_path = REPO / "deployment/slab.json"
+        slab_cfg = json.loads(slab_cfg_path.read_text()) if slab_cfg_path.is_file() else {}
+        skills = {
+            name: slab_policy.load_policy(str(REPO / path))
+            for name, path in slab_cfg.get("skills", {}).items()
+            if (REPO / path).is_file()
+        }
+        avail = list(skills.keys()) + (list(PRIMITIVE_SKILLS) if args.with_primitives else [])
+        router_obj = build_router({"router": {"mode": args.router, "timeout_s": 3.0}}, avail)
 
     if not args.spawn:
         out_path = args.out if args.out.is_absolute() else REPO / args.out
@@ -135,9 +156,9 @@ def main(argv: list[str] | None = None) -> int:
             f"{grp.group_id}/{setting.setting_id} ({setting.along_cm:+.1f},{setting.across_cm:+.1f}cm,{setting.yaw_deg:+.1f}deg)",
             flush=True,
         )
-        res = run_setting(
-            setting=setting,
+        res = run_curriculum_setting(
             group=grp,
+            setting=setting,
             policy=policy,
             cfg=cfg,
             directory=directory,
