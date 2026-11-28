@@ -48,10 +48,27 @@ def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=
                 for side in moving:
                     link = grid.face_obstruction(gym.ik, side)
                     if link:
-                        command[gym.arm[side]] = gym.data.ctrl[gym.arm[side]]
-                        directions[side] = 0.
-                        planned[side] = 0.
-                        trace.append(dict(held_hand=("left", "right")[side], protected_link=link))
+                        arm = gym.arm[side]
+                        addresses = gym.qpos_addresses[arm]
+                        current = gym.data.ctrl[arm]
+                        delta = command[arm] - current
+                        # A full increment can cross the clearance boundary
+                        # while a shorter one still closes the palm gap.
+                        for fraction in (.5, .25, .125):
+                            gym.ik.qpos[addresses] = gym.data.qpos[addresses] + fraction*delta
+                            mujoco.mj_kinematics(gym.model, gym.ik)
+                            if (grid.face_obstruction(gym.ik, side) is None
+                                    and grid.near_fixture(gym.model, gym.ik) is None):
+                                command[arm] = current + fraction*delta
+                                planned[side] *= fraction
+                                break
+                        else:
+                            command[arm] = current
+                            gym.ik.qpos[addresses] = gym.data.qpos[addresses]
+                            mujoco.mj_kinematics(gym.model, gym.ik)
+                            directions[side] = 0.
+                            planned[side] = 0.
+                            trace.append(dict(held_hand=("left", "right")[side], protected_link=link))
                 blocked = not directions.any()
             else:
                 blocked = any(grid.gaps(gym.ik, side, protected_only=True)[1] < .008 for side in moving)
