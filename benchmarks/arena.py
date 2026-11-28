@@ -129,6 +129,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         out_path = None
 
+    if args.spawn:
+        import os
+        venv_bin = str(Path(sys.executable).resolve().parent)
+        if venv_bin not in os.environ.get("PATH", "").split(os.pathsep):
+            os.environ["PATH"] = venv_bin + os.pathsep + os.environ.get("PATH", "")
+
     mjrr.start(application="singelarity_benchmark_arena", out=out_path, spawn=args.spawn)
     # Install one shared Recorder that accepts all `total` MuJoCo scenes.
     recorder = mjrr.Recorder(fps=args.fps, scenes=total, spacing=args.col_spacing).install()
