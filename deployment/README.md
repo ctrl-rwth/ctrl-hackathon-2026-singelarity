@@ -132,6 +132,24 @@ Copy a new version with `scp scripts/pc2_cam_server.py unitree@192.168.123.164:~
 
 PC2 facts: Jetson Orin NX, JetPack 5.1.1, Python 3.8 system, conda envs `tv` (py3.10, unitree_sdk2py, rerun 0.20) and `teleimager` (py3.10, pyrealsense2, cv2, zmq). No internet. SSH key from this laptop installed. Serial: 4x FTDI on `/dev/ttyUSB0-3`, hands on USB1/USB2.
 
+## Localization + walking (tag frame)
+
+```bash
+uv run run_policy.py --policy noop --iface <nic> --camera remote --tags config/tags_mockup.json --spawn      # localize only, watch world view
+uv run run_policy.py --policy walk_to --iface <nic> --camera remote --tags config/tags_mockup.json --goal X Y YAW_DEG --walk --send
+uv run scripts/replay_localize.py logs/run.rrd --tags config/tags_mockup.json      # offline: tags + fixes over a recording's frames
+```
+
+- `g1/aruco.py`: tag detection + PnP, layout json -> torso pose in the frame's coordinates (origin, ids, sizes in `config/tags_mockup.json`, printable tags in `tags/`, `scripts/tag_check.py` identifies mounted tags).
+- `g1/localizer.py`: world<-odom 2D transform. Odom (`rt/odommodestate`) between fixes, each ArUco fix blended in (0.3). Outlier gate 0.5 m / 0.6 rad; 8 rejections in a row = estimate is wrong, next fix accepted hard. Stale after 3 s without a fix -> walk_to stops.
+- Fix is paired with the odom pose from `cam_latency` (0.12 s) before arrival, see `DdsBackend.odom_at`.
+- Velocity: `Action.vel = (vx, vy, vyaw)` body frame, clamped by `--max-vel` (0.3, 0.2, 0.5). Sent by a background thread via `LocoClient.Move` at 10 Hz with duration 1 s (built-in deadman), never blocks the loop. `StopMove` on close. Needs `--walk --send`.
+- `policies/walk_to.py`: turn to face goal if far, walk with heading correction, final xy + yaw alignment, tolerance 10 cm / 8 deg.
+- `--assume-world-is-odom`: debug, treats odom as the fix so walk_to runs without camera/tags (sim or fake robot).
+- Loopback test of the whole chain incl. RPC: `uv run scripts/fake_robot.py lo`, then `run_policy.py --policy walk_to --iface lo --send --walk --assume-world-is-odom --goal 1 0.5 90`.
+
+Not yet verified on hardware: odom frame/yaw semantics, `Move` behaviour in AI mode (FSM 802), real tag detections.
+
 ## Reading recordings back (for offline YOLO etc.)
 
 ```bash

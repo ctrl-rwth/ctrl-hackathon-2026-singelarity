@@ -41,6 +41,9 @@ class SimBackend(Backend):
     def stop_walk(self):
         self._vel[:] = 0
 
+    def odom_at(self, wall_t: float):
+        return tuple(float(v) for v in self._odom)
+
     def read(self) -> Obs:
         o = self.obs
         o.t = time.time() - self.t0
@@ -111,11 +114,15 @@ class DdsBackend(Backend):
         self._odom = None
         self._odom_vel = None
 
+        self._odom_hist = []           # (wall_time, (x, y, yaw)) ring, ~2 s
         self.loco = None
-        self._t_last_vel = 0.0
+        self._vel_cmd = None           # latest (vx, vy, vyaw) wanted by the loop
+        self._vel_stop = False
         if walk and send:
             from unitree_sdk2py.g1.loco.g1_loco_client import LocoClient
-            self.loco = LocoClient(); self.loco.SetTimeout(1.0); self.loco.Init()
+            self.loco = LocoClient(); self.loco.SetTimeout(0.5); self.loco.Init()
+            self._vel_thread = threading.Thread(target=self._vel_loop, daemon=True)
+            self._vel_thread.start()
 
         self.lidar_seq = 0
         self._lidar_taken = 0
@@ -166,24 +173,60 @@ class DdsBackend(Backend):
     def _on_odom(self, msg):
         p = msg.position
         yaw = msg.imu_state.rpy[2]
+        now = time.time()
         with self.lock:
             self._odom = (float(p[0]), float(p[1]), float(yaw))
             self._odom_vel = np.array([msg.velocity[0], msg.velocity[1], msg.yaw_speed], dtype=np.float32)
+            self._odom_hist.append((now, self._odom))
+            if len(self._odom_hist) > 400:
+                del self._odom_hist[:200]
             self.n_odom += 1
 
-    def send_vel(self, vx, vy, vyaw, period: float = 0.1):
-        """LocoClient.Move is an RPC, ~ms each. Rate-limited to 10 Hz; duration 1 s is the built-in deadman."""
-        if self.loco is None:
-            return
-        now = time.time()
-        if now - self._t_last_vel < period:
-            return
-        self._t_last_vel = now
-        self.loco.Move(float(vx), float(vy), float(vyaw))
+    def odom_at(self, wall_t: float):
+        """Odometry pose closest to wall time `wall_t` (for pairing a camera frame with where the robot was)."""
+        with self.lock:
+            if not self._odom_hist:
+                return self._odom
+            return min(self._odom_hist, key=lambda e: abs(e[0] - wall_t))[1]
+
+    def send_vel(self, vx, vy, vyaw):
+        """Hand the latest wanted velocity to the RPC thread; never blocks the control loop."""
+        self._vel_cmd = (float(vx), float(vy), float(vyaw))
+
+    def _vel_loop(self, period: float = 0.1):
+        """10 Hz: LocoClient.Move with duration 1 s is the built-in deadman. RPC can block up to its timeout,
+        which is why this lives in its own thread. Logs RPC failures but keeps going."""
+        last_sent = None
+        fails = 0
+        while not self._vel_stop:
+            t0 = time.time()
+            cmd = self._vel_cmd
+            if cmd is not None:
+                try:
+                    code = self.loco.Move(*cmd)
+                    if code not in (0, None):
+                        fails += 1
+                        if fails in (1, 10, 100):
+                            print(f"[loco] Move returned code {code} ({fails} failures)")
+                    else:
+                        fails = 0
+                    last_sent = cmd
+                except Exception as e:
+                    fails += 1
+                    if fails in (1, 10, 100):
+                        print(f"[loco] Move failed: {e}")
+            time.sleep(max(0.0, period - (time.time() - t0)))
 
     def stop_walk(self):
+        self._vel_cmd = None
+        self._vel_stop = True
         if self.loco is not None:
-            self.loco.StopMove()
+            for _ in range(3):
+                try:
+                    self.loco.StopMove()
+                    break
+                except Exception as e:
+                    print(f"[loco] StopMove failed: {e}")
 
     def _on_lidar(self, msg):
         # Livox Mid-360 via unitree: point_step 22 = x,y,z,intensity float32 + ring u16 + time float32

@@ -16,7 +16,7 @@ class G1Robot:
                  hz: float = 50.0, weight_ramp_s: float = 2.0, camera: str = "none", cam_hz: float = 15.0,
                  lidar: bool = False, lidar_hz: float = 5.0,
                  walk: bool = False, tags: str | None = None, goal: tuple | None = None,
-                 max_vel: tuple = (0.3, 0.2, 0.5),
+                 max_vel: tuple = (0.3, 0.2, 0.5), cam_latency: float = 0.12, assume_world_is_odom: bool = False,
                  save: str | None = None, spawn: bool = False, connect: str | None = None, app_id: str = "g1"):
         self.hz = hz
         self.dt = 1.0 / hz
@@ -29,7 +29,9 @@ class G1Robot:
         self._t_last_lidar = -1e9
         self.camera = make_camera(camera)
         self.max_vel = max_vel
+        self.cam_latency = cam_latency      # s from exposure to here (encode + TCP + decode + thread hop), pairs fixes with past odom
         self.aruco = ArucoLocalizer(tags) if tags else None
+        self.assume_world_is_odom = assume_world_is_odom or (tags is not None and camera == "none" and backend == "sim")
         self.localizer = Localizer()
         self._last_intr = None
         if self.aruco:
@@ -63,17 +65,20 @@ class G1Robot:
         if self.camera is not None and o.t - self._t_last_cam >= self.cam_period:
             rgb, depth, intr = self.camera.read()
             if rgb is not None:
+                t_capture = time.time() - self.cam_latency
                 o.rgb, o.depth = rgb, depth
                 self.log.cam(o, intr)
                 self._t_last_cam = o.t
                 if self.aruco and intr is not None:
                     sightings = self.aruco.detect(rgb, intr)
                     fix = self.aruco.torso_in_world(sightings)
+                    accepted = None
                     if fix is not None and o.odom_xyyaw is not None:
-                        self.localizer.update_fix(fix, o.odom_xyyaw)
-                    self.log.aruco(o, sightings, fix)
-        if self.aruco and self.camera is None and o.odom_xyyaw is not None and isinstance(self.backend, SimBackend):
-            self.localizer.update_fix(o.odom_xyyaw, o.odom_xyyaw)     # sim without camera: pretend world == odom
+                        odom_then = self.backend.odom_at(t_capture) if hasattr(self.backend, "odom_at") else o.odom_xyyaw
+                        accepted = self.localizer.update_fix(fix, odom_then)
+                    self.log.aruco(o, sightings, fix, accepted, self.localizer)
+        if self.assume_world_is_odom and o.odom_xyyaw is not None:
+            self.localizer.update_fix(o.odom_xyyaw, o.odom_xyyaw)     # debug: pretend world == odom
         if o.odom_xyyaw is not None and self.localizer.have_fix:
             o.world_xyyaw = self.localizer.world_pose(o.odom_xyyaw)
             o.fix_fresh = not self.localizer.stale()

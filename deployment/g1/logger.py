@@ -60,6 +60,7 @@ class RerunLogger:
         rr.log("world/odom", rr.TransformAxes3D(0.15), static=True)
         rr.log("world/robot/xy", rr.SeriesLines(names=["x", "y", "yaw"]), static=True)
         rr.log("act/vel", rr.SeriesLines(names=["vx", "vy", "vyaw"]), static=True)
+        rr.log("world/fix_innovation", rr.SeriesLines(names=["dist_m", "dyaw_rad"]), static=True)
         self._trail = []
         for group, idxs in GROUPS.items():
             names = [JOINT_NAMES[i] for i in idxs]
@@ -136,7 +137,7 @@ class RerunLogger:
                 self._trail = self._trail[-2000:]
                 rr.log("world/trail", rr.LineStrips3D([self._trail], colors=[[80, 160, 255]]))
 
-    def aruco(self, o: Obs, sightings, fix):
+    def aruco(self, o: Obs, sightings, fix, accepted=None, localizer=None):
         rr.set_time("t", duration=o.t)
         if sightings:
             rr.log("obs/cam/rgb/aruco", rr.Boxes2D(mins=[s.corners.min(0) for s in sightings],
@@ -149,7 +150,11 @@ class RerunLogger:
         else:
             rr.log("obs/cam/rgb/aruco", rr.Clear(recursive=False))
         if fix is not None:
-            rr.log("world/fix", rr.Points3D([[fix[0], fix[1], 0.0]], radii=0.03, colors=[[255, 80, 80]]))
+            col = [255, 80, 80] if accepted is not False else [120, 120, 120]
+            rr.log("world/fix", rr.Points3D([[fix[0], fix[1], 0.0]], radii=0.03, colors=[col]))
+        if localizer is not None and fix is not None:
+            rr.log("world/fix_innovation", rr.Scalars([localizer.last_innovation[0], localizer.last_innovation[1]]))
+            rr.log("world/fix_rejected_total", rr.Scalars([float(localizer.n_rejected)]))
 
     def lidar(self, o: Obs, max_points: int = 20000):
         if o.lidar is None:
