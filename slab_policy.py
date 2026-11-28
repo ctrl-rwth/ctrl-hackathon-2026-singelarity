@@ -234,9 +234,13 @@ def sweeps_from_action(action, offset, yaw, arms=True):
 
 
 # When sweeping stops and pressing begins. The robot, slab_env.py and slab_mjlab.py all read these.
-READY_ALONG = 0.02                       # metres along the tray, either way
-READY_YAW = np.radians(3)                # either way
-READY_ACROSS = (-0.04, 0.005)            # metres: from 4 cm towards the robot to half a centimetre beyond
+# They are what the finishing press can seat: with the full G1 in the scene (notes/press_in.md on
+# gemini/press-in) it seated 42 of 42 slabs within 1.0 cm along the tray and none from 1.4 cm, where
+# one end stays on the end rail, out of the arms' reach. The looser limits used before (2 cm, 3
+# degrees, -4 cm) let the robot stop where the press then failed.
+READY_ALONG = 0.010                      # metres along the tray, either way
+READY_YAW = np.radians(2)                # either way
+READY_ACROSS = (-0.025, 0.005)           # metres: from 2.5 cm towards the robot to half a centimetre beyond
 
 
 def ready_to_press(offset, yaw):
