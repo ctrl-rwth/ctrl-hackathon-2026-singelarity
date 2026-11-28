@@ -100,8 +100,16 @@ def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False,
             elif motion in END_PATS:
                 row["actions"] = []
                 tuck = motion == "push-and-tuck"
+                press = motion == "push-and-press"
+
+                def observe_release(action):
+                    action["release_tick"] = round((gym.data.time-start_time)/gym.model.opt.timestep)
+                    action["released"] = gym.score()
+                    action["hands_clear_at_release"] = not any(gym.touching())
+
                 push_or_pat(gym, renderer, decisions, allow_pat=motion!="push-only",
-                            tuck=tuck, press=motion=="push-and-press", trace=row["actions"])
+                            tuck=tuck, press=press, trace=row["actions"],
+                            observe_release=observe_release if press else None)
             else:
                 attempt(gym, renderer, motion, decisions)
         # Return gradually to the parked posture, then observe five seconds hands off.
@@ -138,7 +146,13 @@ def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False,
                 gym.reset_case(np.random.default_rng(seed), kind, wide=wide, centered_release=centered_release)
                 if gym.score() != row["start"]:
                     raise RuntimeError("Passive comparison did not reproduce the initial pose")
-                gym.advance(ticks)
+                idle_ticks = 0
+                for action in row.get("actions", []):
+                    if "release_tick" in action:
+                        gym.advance(action["release_tick"]-idle_ticks)
+                        idle_ticks = action["release_tick"]
+                        action["released_idle"] = gym.score()
+                gym.advance(ticks-idle_ticks)
                 row["matched_idle"] = gym.score()
                 row["seat_gained_vs_idle"] = bool(row["seated_after_release"] and not row["matched_idle"]["strict_seat"])
             except JointStop as exc:

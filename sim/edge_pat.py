@@ -6,7 +6,7 @@ from .palm_clearance import SlabClearance
 from .palm_slide import slide_palms
 
 
-def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, press=False, trace=None):
+def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, press=False, trace=None, observe_release=None):
     sign = -1 if gym.stance == "left-end" else 1
     log = [] if trace is None else trace
     gym.peak_hand = np.zeros(2)
@@ -24,6 +24,14 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, press=Fals
                 return True
         return False
 
+    def visible_end_height(observed_xy, observed_z):
+        local_xy = observed_xy-gym.target
+        toward_end = sign*local_xy[:,0]
+        stripe = (toward_end >= .55) & (toward_end <= .615) & (abs(local_xy[:,1]) < .23)
+        if stripe.sum() < 20:
+            return None
+        return np.percentile(observed_z[stripe], 85)
+
     last_pat_height = None
     last_push_offset = None
     for _ in range(budget):
@@ -36,11 +44,17 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, press=Fals
             break
         high = np.median(heights[end])
         middle_z = np.median(heights[middle])
-        proud = high-gym.rim
-        if proud < .012:
+        # The inner band gives a stable approach height. The outer stripe
+        # catches the narrow lifted tip that the median in that band misses.
+        edge = visible_end_height(points, heights) if press else high
+        if edge is None:
+            log.append(dict(action="outer end obscured"))
+            break
+        proud = edge-gym.rim
+        if proud < (.006 if press else .012):
             log.append(dict(action="edge level", edge_mm=round(proud*1000,1)))
             break
-        if last_pat_height is not None and high > last_pat_height-.003:
+        if last_pat_height is not None and edge > last_pat_height-.003:
             log.append(dict(action="pat stalled", edge_mm=round(proud*1000,1)))
             break
         over_opening = (abs(center[0]-gym.target[0]) < .060
@@ -69,6 +83,8 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, press=Fals
         action = ("press" if press else "pat") if pat else "push"
         row = dict(action=action, edge_mm=round(proud*1000,1),
                    middle_mm=round((middle_z-gym.rim)*1000,1))
+        if press:
+            row["approach_band_mm"] = round(1000*(high-gym.rim), 1)
         log.append(row)
         x = sign*.575 if pat else center[0]-gym.target[0]+sign*.595
         spacing = .185 if pat else .105
@@ -143,6 +159,8 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, press=Fals
             gym.move_joints(command, 400, increment=.20)
         row["result"] = "waypoint reached" if reached else "waypoint missed"
         gym.advance(250)
+        if observe_release is not None:
+            observe_release(row)
         if pat:
             _, _, after_xy, after_z = gym.survey(renderer)
             distance = sign*(after_xy[:,0]-gym.target[0])
@@ -150,11 +168,15 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, press=Fals
             if patch.sum() < 20:
                 row["result"] = "edge obscured after withdrawal"
                 break
-            row["after_edge_mm"] = round(1000*(np.median(after_z[patch])-gym.rim), 1)
+            after_edge = visible_end_height(after_xy, after_z) if press else np.median(after_z[patch])
+            if after_edge is None:
+                row["result"] = "outer end obscured after withdrawal"
+                break
+            row["after_edge_mm"] = round(1000*(after_edge-gym.rim), 1)
             if tuck and inward > .005 and np.min(-sign*delta[:,0]) < .5*inward:
                 row["result"] = "inward stroke stalled"
                 break
-            last_pat_height = high
+            last_pat_height = edge
         else:
             last_push_offset = offset
     return log
