@@ -48,3 +48,17 @@ Add `--gentle` to compare a softer short-end motion. Each waypoint takes 0.66 s 
 On the left-end seed 3 trial, the sampled peak per hand fell from 224 to 92 N. The centre stayed within 1 mm and the end remained caught after withdrawal. On the right-end seed 4 trial, the gentler profile reached 272 N and missed the alignment band. The profile changes the joint targets and impedance. It does not enforce a contact-force limit.
 
 [Gentler left-end replay](../../assets/previews/astra-gentle-short-end.mp4)
+
+## Reach, hand selection and withdrawal
+
+The short-end benchmark accepts a starting pelvis distance from the tray centre, measured along its length. Use `--end-distance .98` for the farther stance. Use `--hand left` or `--hand right` to operate a single arm. The default drives both. The measured rim height is 0.798 m and can be changed with `--rim-height`.
+
+```sh
+python -m sim.front_alignment --case along --stance left-end --end-distance .98 --gentle --camera-background --elliptic --skill guarded-end-push --seed 11 --sweeps 8
+```
+
+During descent and translation, the guarded skill limits the difference between measured and requested arm angles to 0.14 rad. If the requested trajectory exceeds that error for 50 ms it parks both hands, spends the remainder of the sweep at rest and takes a new camera reading. A tracking error can also arise from arm motion through free space. Contact forces are recorded for evaluation. Hardware load limits require separate validation.
+
+On eight sideways starts (seeds 2, 3, 4, 7, 10, 11, 12 and 13), the guarded and ordinary skills each aligned two. Both successes were on the four fresh seeds 10–13. Every start was evaluated after five seconds of settling. Neither skill fully seated a slab. The guard reduced the peak hand load on some starts and produced a comparable or slightly higher peak on others. In the compiled 0.98 m stance, the right-end seed 4 peak was 128 N with either skill. At 0.84 m on that seed the ordinary gentle skill previously reached 272 N.
+
+[Matched initial and final poses, peak hand loads and withdrawals](guarded-comparison.jsonl)

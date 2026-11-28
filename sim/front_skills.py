@@ -100,10 +100,8 @@ def press_high_patches(gym, renderer, count, *, roll=-12.):
     return history
 
 
-def end_push(gym, renderer, budget):
+def end_push(gym, renderer, budget, *, error_limit=None):
     """Bring both hands against the exposed short face from a fixed end stance."""
-    from .g1_scene import RIM
-
     sign = -1 if gym.stance == "left-end" else 1
     max_travel = .055 if gym.gentle else .14
     contact_height = .09 if gym.gentle else .062
@@ -116,17 +114,32 @@ def end_push(gym, renderer, budget):
         travel = np.clip(1.6*(gym.target + contacts + [0, -.012] - start), -max_travel, max_travel)
         gym.peak_hand = np.zeros(2)
         gym.peak_tray = 0.
+        elapsed = 0
+        interrupted = False
         for fraction, height in ((0., .18), (0., contact_height), (1., contact_height), (1., .17)):
-            gym.move([np.r_[p, RIM+height] for p in start + fraction*travel])
-        gym.move([None, None])
-        history.append(dict(camera_offset_mm=((center-gym.target)*1000).round(1).tolist(),
+            guarded = error_limit if height == contact_height else None
+            ticks = gym.move([np.r_[p, gym.rim+height] for p in start + fraction*travel], error_limit=guarded)
+            elapsed += ticks
+            if guarded is not None and ticks < gym.waypoint_ticks:
+                interrupted = True
+                break
+        elapsed += gym.move([None, None])
+        if interrupted:
+            gym.advance(5*gym.waypoint_ticks-elapsed)
+        history.append(dict(interrupted=interrupted, camera_offset_mm=((center-gym.target)*1000).round(1).tolist(),
                             camera_yaw_deg=round(np.degrees(yaw), 1),
                             peak_hand_N=gym.peak_hand.round(1).tolist(),
                             peak_tray_N=round(gym.peak_tray, 1)))
     return history
 
 
+def guarded_end_push(gym, renderer, budget):
+    """Unload both arms on sustained tracking error during descent or translation."""
+    return end_push(gym, renderer, budget, error_limit=.14)
+
+
 SKILLS = {
+    "guarded-end-push": guarded_end_push,
     "end-push": end_push,
     "offset-correction": offset_correction,
     "rising-drag": rising_drag,

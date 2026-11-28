@@ -33,18 +33,21 @@ def sample_pose(rng, kind):
 
 
 class FrontGym(G1Scene):
-    def __init__(self, friction, *, camera_background=False, stance="front", gentle=False):
+    def __init__(self, friction, *, camera_background=False, stance="front", gentle=False, hand="both", end_distance=.84, rim_height=RIM):
+        self.rim = rim_height
+        self.enabled_hands = {"both": (0, 1), "left": (0,), "right": (1,)}[hand]
         self.gentle = gentle
+        self.waypoint_ticks = 330 if gentle else 180
         self.stance = stance
         self.camera_background = camera_background
         self.background_depth = None
-        xml = scene_xml(RIM, material="exact-fit")
+        xml = scene_xml(self.rim, material="exact-fit")
         add_robot(xml, model_directory(None))
         pelvis = xml.find(".//body[@name='pelvis']")
         xyz = np.fromstring(pelvis.get("pos"), sep=" ")
         station = np.fromstring(xml.find(".//body[@name='panel_1']").get("pos"), sep=" ")
-        positions = {"front": (0, -.94), "left-end": (-.84, station[1]),
-                     "right-end": (.84, station[1])}
+        positions = {"front": (0, -.94), "left-end": (-end_distance, station[1]),
+                     "right-end": (end_distance, station[1])}
         quaternions = {"front": [2**-.5, 0, 0, 2**-.5], "left-end": [1, 0, 0, 0],
                        "right-end": [np.cos(np.pi/2), 0, 0, np.sin(np.pi/2)]}
         xyz[:2] = positions[stance]
@@ -81,7 +84,7 @@ class FrontGym(G1Scene):
             mujoco.mj_resetData(self.model, self.data)
             along, across, yaw = sample_pose(rng, kind)
             q = self.model.joint("slab_free").qposadr[0]
-            self.data.qpos[q:q+7] = [*(self.target + [along, across]), RIM+.068,
+            self.data.qpos[q:q+7] = [*(self.target + [along, across]), self.rim+.068,
                                      np.cos(yaw/2), 0, 0, np.sin(yaw/2)]
             self.data.ctrl[self.pitch] = .20
             for side, sign in enumerate((1, -1)):
@@ -125,14 +128,14 @@ class FrontGym(G1Scene):
         y = camera.pos[1] - (rows + .5 - h/2)*depth/focal
         z = camera.pos[2] - depth
         red, green, blue = rgb.transpose(2, 0, 1)
-        mask = (red > blue*1.12) & (green > blue*1.04) & (z < RIM+.24)
+        mask = (red > blue*1.12) & (green > blue*1.04) & (z < self.rim+.24)
         bounds = [1, 99]
         if self.camera_background:
-            mask &= ((self.background_depth-depth > .006) & (z > RIM-.118)
+            mask &= ((self.background_depth-depth > .006) & (z > self.rim-.118)
                      & (abs(x-self.target[0]) < .92) & (abs(y-self.target[1]) < .58))
             bounds = [.5, 99.5]
         else:
-            mask &= z > RIM-.012
+            mask &= z > self.rim-.012
         if mask.sum() < 600:
             raise ValueError("Insufficient visible insulation")
         points = np.column_stack((x[mask], y[mask]))
@@ -143,18 +146,21 @@ class FrontGym(G1Scene):
         yaw = (np.arctan2(axes[1,0], axes[0,0]) + np.pi/2) % np.pi - np.pi/2
         return center, yaw, points, z[mask]
 
-    def move(self, goals, ticks=None, *, orientation=None):
+    def move(self, goals, ticks=None, *, orientation=None, error_limit=None):
         if ticks is None:
-            ticks = 330 if self.gentle else 180
+            ticks = self.waypoint_ticks
         self.ik.qpos[:] = self.data.qpos
         command = self.park.copy()
-        for side, goal in enumerate(goals):
+        for side in self.enabled_hands:
+            goal = goals[side]
             if goal is not None:
                 rotations = self.orientation if orientation is None else orientation
                 self.solve_palm(side, goal, rotations[side])
                 arm = self.arm[side]
                 command[arm] = self.ik.qpos[self.qpos_addresses[arm]]
         start = self.data.ctrl.copy()
+        arms = np.concatenate([self.arm[side] for side in self.enabled_hands])
+        tracking_ticks = 0
         for t in range(ticks):
             if self.gentle:
                 u = min(1., (t+1)/(.9*ticks))
@@ -162,6 +168,11 @@ class FrontGym(G1Scene):
             else:
                 blend = min(1., (t+1)/(ticks*.8))
             self.data.ctrl[:] = start + blend*(command-start)
+            if error_limit is not None:
+                measured = self.data.qpos[self.qpos_addresses[arms]]
+                error = self.data.ctrl[arms] - measured
+                tracking_ticks = tracking_ticks + 1 if np.max(abs(error)) > error_limit else 0
+                self.data.ctrl[arms] = measured + np.clip(error, -error_limit, error_limit)
             self.advance(1)
             if t % 5 == 0:
                 load = np.zeros(2)
@@ -182,6 +193,10 @@ class FrontGym(G1Scene):
                 self.peak_hand = np.maximum(self.peak_hand, load)
                 self.peak_tray = max(self.peak_tray, tray)
 
+            if tracking_ticks >= 25:
+                return t+1
+        return ticks
+
     def drag(self, renderer, *, observation=None, contact=(.17, -.215), lift=0., indentation=.028, travel_gain=1., active_side=None):
         self.peak_hand = np.zeros(2)
         self.peak_tray = 0.
@@ -200,7 +215,7 @@ class FrontGym(G1Scene):
         for point in start:
             nearby = np.linalg.norm(pixels-point, axis=1) < .04
             local_z.append(np.median(heights[nearby]) if nearby.sum() >= 5 else top)
-        contact_z = np.maximum(RIM-.015, np.array(local_z)-indentation)
+        contact_z = np.maximum(self.rim-.015, np.array(local_z)-indentation)
         hover = [top+.13]*2
         for xy, zs in ((start,hover),(start,contact_z),(start+shift,contact_z+lift),(start+shift,hover)):
             targets = [np.r_[point,z] for point,z in zip(xy,zs)]
@@ -224,7 +239,7 @@ class FrontGym(G1Scene):
                 g = self.data.geom(f"pad_surface_{section}_{col}")
                 size = self.model.geom(g.id).size
                 points.append(g.xpos + g.xmat.reshape(3,3) @ [0,sign*size[1],size[2]])
-            rows.append([p[2]-RIM for p in sorted(points,key=lambda p:p[1])])
+            rows.append([p[2]-self.rim for p in sorted(points,key=lambda p:p[1])])
         h = np.asarray(rows)
         if h[1].mean() < -.15 or abs(along) > .9 or abs(across) > .7:
             outcome = "off"
@@ -260,16 +275,28 @@ def main():
     parser.add_argument("--stance", choices=("front", "left-end", "right-end"), default="front")
     parser.add_argument("--case", choices=KINDS, help="Run just one of the four start families")
     parser.add_argument("--gentle", action="store_true", help="Use softer arm drives, shorter sweeps and more slab damping from a short end")
+    parser.add_argument("--hand", choices=("left", "right", "both"), default="both",
+                        help="Park the unselected arm throughout the trial")
+    parser.add_argument("--end-distance", type=float, metavar="METRES",
+                        help="Initial pelvis distance along the tray from its centre (default 0.84 m)")
+    parser.add_argument("--rim-height", type=float, default=RIM, help="Calibrated floor-to-rim height in metres")
     args = parser.parse_args()
+    if not np.isfinite(args.rim_height) or args.rim_height <= .18:
+        parser.error("The tray and support must fit above the floor")
+    if args.end_distance is not None and (args.stance == "front" or not np.isfinite(args.end_distance) or args.end_distance <= 0):
+        parser.error("Use a positive finite end distance and a short-end stance")
+    end_distance = .84 if args.end_distance is None else args.end_distance
+    if args.skill == "guarded-end-push" and not args.gentle:
+        parser.error("Use --gentle with the guarded short-end skill")
     if args.gentle and args.stance == "front":
         parser.error("The gentle profile is calibrated for the end-push skill")
-    if not args.idle and (args.stance != "front") != (args.skill == "end-push"):
+    if not args.idle and (args.stance != "front") != (args.skill in ("end-push", "guarded-end-push")):
         parser.error("Use end-push from the left-end or right-end stance")
     if args.finish_presses and args.stance != "front":
         parser.error("Finishing presses require the front stance")
     if min(args.sweeps, args.finish_presses) < 0 or not np.isfinite(args.friction) or args.friction <= 0:
         parser.error("Require nonnegative sweeps and finite positive friction")
-    sim = FrontGym(args.friction, camera_background=args.camera_background, stance=args.stance, gentle=args.gentle)
+    sim = FrontGym(args.friction, camera_background=args.camera_background, stance=args.stance, gentle=args.gentle, hand=args.hand, end_distance=end_distance, rim_height=args.rim_height)
     if args.elliptic:
         set_rim_test_solver(sim.model)
     for kind in (KINDS if args.case is None else (args.case,)):
@@ -278,13 +305,13 @@ def main():
         reads = []
         presses = []
         if args.idle:
-            sim.advance((args.sweeps + args.finish_presses) * 5 * (330 if args.gentle else 180))
+            sim.advance((args.sweeps + args.finish_presses) * 5 * sim.waypoint_ticks)
         elif args.sweeps or args.finish_presses:
             with mujoco.Renderer(sim.model, height=360, width=540) as renderer:
                 reads = SKILLS[args.skill](sim, renderer, args.sweeps)
                 presses = press_high_patches(sim, renderer, args.finish_presses, roll=args.press_roll)
         sim.advance(2500)
-        print(json.dumps(dict(kind=kind, gentle=args.gentle, stance=args.stance, skill=args.skill, seed=args.seed, friction=args.friction, elliptic=args.elliptic, camera_background=args.camera_background, idle=args.idle, start=start, camera=reads, presses=presses, final=sim.score())),flush=True)
+        print(json.dumps(dict(kind=kind, rim_height_m=args.rim_height, end_distance_m=end_distance if args.stance != "front" else None, hand=args.hand, gentle=args.gentle, stance=args.stance, skill=args.skill, seed=args.seed, friction=args.friction, elliptic=args.elliptic, camera_background=args.camera_background, idle=args.idle, start=start, camera=reads, presses=presses, final=sim.score())),flush=True)
 
 
 if __name__=="__main__":
