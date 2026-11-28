@@ -143,14 +143,15 @@ class SlabBatch:
 
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
                  seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_reach=None,
-                 push_only=False, no_away=False, filled_tray=False, with_history=False):
+                 push_only=False, no_away=False, filled_tray=False, with_history=False, bimanual=False):
         import inspect
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise,
-                                    filled_tray=filled_tray, with_history=with_history)
+                                    filled_tray=filled_tray, with_history=with_history, bimanual=bimanual)
         model = cpu.model
-        self.num_envs, self.num_actions, self.max_episode_length = num_envs, 4, horizon
+        self.bimanual = bimanual
+        self.num_envs, self.num_actions, self.max_episode_length = num_envs, (5 if bimanual else 4), horizon
         self.device, self.stance, self.horizon, self.noise = torch.device(device), stance, horizon, noise
         self.push_only, self.no_away = push_only, no_away
         self.filled_tray, self.with_history = filled_tray, with_history
@@ -159,7 +160,7 @@ class SlabBatch:
         self.cfg = {"task": "slab", "stance": stance, "horizon": horizon, "noise": noise, "rim_height": rim_height,
                     "arm_reach": self.arm_reach.path if self.arm_reach else None,
                     "push_only": push_only, "no_away": no_away,
-                    "filled_tray": filled_tray, "with_history": with_history}
+                    "filled_tray": filled_tray, "with_history": with_history, "bimanual": bimanual}
         self.rng = np.random.default_rng(seed)
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
         # solver: MujocoCfg overrides, e.g. {"iterations": 20, "tolerance": 1e-5}. MuJoCo's defaults
@@ -177,6 +178,11 @@ class SlabBatch:
         self.slab_q = cpu.slab_q
         self.hand_q, self.hand_v, self.hand_u = ids(cpu.hand_q), ids(cpu.hand_v), ids(cpu.hand_u)
         self.tray_geoms, self.hand_geom = ids(cpu.tray_geoms), cpu.hand_geom
+        if bimanual:
+            self.hand2_q, self.hand2_v, self.hand2_u = ids(cpu.hand2_q), ids(cpu.hand2_v), ids(cpu.hand2_u)
+            self.hand2_geom = cpu.hand2_geom
+        else:
+            self.hand2_q = self.hand2_v = self.hand2_u = self.hand2_geom = None
         self.installed_geoms = ids(cpu.installed_geoms) if len(cpu.installed_geoms) else None
         self.slab_bodies, self.pad_joints, self.hinge_joints = ids(cpu.slab_bodies), ids(cpu.pad_joints), ids(cpu.hinge_joints)
         f32 = lambda a: torch.as_tensor(a, dtype=torch.float32, device=self.device)
@@ -270,17 +276,25 @@ class SlabBatch:
         if self.installed_geoms is not None:
             m.geom_friction[w, self.installed_geoms[None, :], 0] = drawn["batt_friction"][:, None]
         m.geom_friction[worlds, self.hand_geom, 0] = drawn["hand_friction"]
+        if self.bimanual:
+            m.geom_friction[worlds, self.hand2_geom, 0] = drawn["hand_friction"]
         m.body_mass[w, self.slab_bodies[None, :]] = self.nominal["mass"][None] * drawn["mass"][:, None]
         m.body_inertia[w, self.slab_bodies[None, :]] = self.nominal["inertia"][None] * drawn["mass"][:, None, None]
         m.jnt_stiffness[w, self.pad_joints[None, :]] = self.nominal["pad"][None] * drawn["pad_stiffness"][:, None]
         m.jnt_stiffness[w, self.hinge_joints[None, :]] = self.nominal["hinge"][None] * drawn["bending"][:, None]
 
-    def _hand_to(self, mask, xyz):
-        """Put the hand at xyz (and its target there, at rest) in the worlds where mask is set."""
+    def _hand_to(self, mask, xyz, mask2=None, xyz2=None):
+        """Put the hand(s) at xyz (and target there, at rest) in the worlds where mask is set."""
         data = self.sim.data
         for field, columns in ((data.qpos, self.hand_q), (data.ctrl, self.hand_u)):
             field[:, columns] = torch.where(mask[:, None], xyz.to(torch.float32), field[:, columns])
         data.qvel[:, self.hand_v] = torch.where(mask[:, None], 0.0, data.qvel[:, self.hand_v])
+        if self.bimanual:
+            m2 = mask if mask2 is None else mask2
+            p2 = self._park2() if xyz2 is None else xyz2
+            for field, columns in ((data.qpos, self.hand2_q), (data.ctrl, self.hand2_u)):
+                field[:, columns] = torch.where(m2[:, None], p2.to(torch.float32), field[:, columns])
+            data.qvel[:, self.hand2_v] = torch.where(m2[:, None], 0.0, data.qvel[:, self.hand2_v])
 
     # ---- starts
     def _sample_starts(self, count):
@@ -338,6 +352,10 @@ class SlabBatch:
         count = count or self.num_envs
         return torch.tensor([*PARK_XY, self.top], dtype=torch.float64, device=self.device).expand(count, 3)
 
+    def _park2(self, count=None):
+        count = count or self.num_envs
+        return torch.tensor([PARK_XY[0] + 0.2, PARK_XY[1], self.top], dtype=torch.float64, device=self.device).expand(count, 3)
+
     def _reset(self, worlds):
         if len(worlds) == 0:
             return
@@ -356,9 +374,10 @@ class SlabBatch:
         self.sim.forward()
 
     # ---- one sweep in every world
-    def _sweep(self, valid, x, y, height, heading, length):
-        """SlabEnv.sweep in all worlds at once. Worlds with valid False keep the hand parked."""
-        ex, ey = x + length * torch.cos(heading), y + length * torch.sin(heading)
+    def _sweep(self, valid, x, y, height, heading, length, two_hands=None):
+        """SlabEnv.sweep in all worlds at once. Worlds with valid False keep the hand(s) parked."""
+        dx, dy = length * torch.cos(heading), length * torch.sin(heading)
+        ex, ey = x + dx, y + dy
         top, low = torch.full_like(x, self.top), height + se.HAND[2]
         n1, n3 = int(0.5 / self.chunk), int(0.4 / self.chunk)       # int(), as slab_env.py, so the ticks agree
         n2 = ((torch.clamp(length / se.SPEED, min=0.05) + 0.2) / self.chunk).floor().long()
@@ -368,14 +387,20 @@ class SlabBatch:
         total = int(finish.max())
         if total == 0:
             return
-        self._hand_to(valid, torch.stack([x, y, top], 1))
-        phases = (  # (in phase, tick, ticks, start, goal), k being the chunk index for every world
+        use2 = (valid & two_hands) if (self.bimanual and two_hands is not None) else None
+        x2, ex2 = -x, -x + dx
+        self._hand_to(valid, torch.stack([x, y, top], 1),
+                      mask2=use2, xyz2=torch.stack([x2, y, top], 1) if use2 is not None else None)
+        phases = (  # (in phase, tick, ticks, start, goal, start2, goal2)
             lambda k: (valid & (k < end1), k, torch.full_like(n2, n1),
-                       torch.stack([x, y, top], 1), torch.stack([x, y, low], 1)),
+                       torch.stack([x, y, top], 1), torch.stack([x, y, low], 1),
+                       torch.stack([x2, y, top], 1), torch.stack([x2, y, low], 1)),
             lambda k: (valid & (k >= end1) & (k < end2), k - end1, n2,
-                       torch.stack([x, y, low], 1), torch.stack([ex, ey, low], 1)),
+                       torch.stack([x, y, low], 1), torch.stack([ex, ey, low], 1),
+                       torch.stack([x2, y, low], 1), torch.stack([ex2, ey, low], 1)),
             lambda k: (valid & (k >= end2) & (k < end3), k - end2, torch.full_like(n2, n3),
-                       torch.stack([ex, ey, low], 1), torch.stack([ex, ey, top], 1)),
+                       torch.stack([ex, ey, low], 1), torch.stack([ex, ey, top], 1),
+                       torch.stack([ex2, ey, low], 1), torch.stack([ex2, ey, top], 1)),
         )
         data = self.sim.data
         ctrl = data.ctrl
@@ -386,12 +411,19 @@ class SlabBatch:
                 frozen_q = torch.where((finish == k)[:, None], data.qpos, frozen_q)
                 frozen_v = torch.where((finish == k)[:, None], data.qvel, frozen_v)
             target = ctrl[:, self.hand_u].to(torch.float64)
+            target2 = ctrl[:, self.hand2_u].to(torch.float64) if use2 is not None else None
             for phase in phases:
-                inside, tick, ticks, start, goal = phase(torch.full_like(n2, k))
+                inside, tick, ticks, start, goal, start2, goal2 = phase(torch.full_like(n2, k))
                 blend = torch.clamp((tick + 1).to(torch.float64) / torch.clamp(ticks - 10, min=1), max=1.0)
                 target = torch.where(inside[:, None], start + (goal - start) * blend[:, None], target)
+                if use2 is not None:
+                    inside2 = inside & use2
+                    target2 = torch.where(inside2[:, None], start2 + (goal2 - start2) * blend[:, None], target2)
             ctrl[:, self.hand_u] = target.to(torch.float32)
-            self._hand_to(valid & (end3 == k), self._park())         # done: park it, the slab rests
+            if use2 is not None:
+                ctrl[:, self.hand2_u] = target2.to(torch.float32)
+            self._hand_to(valid & (end3 == k), self._park(),
+                          mask2=(use2 & (end3 == k)) if use2 is not None else None)
             for _ in range(10):
                 self.sim.step()
             if bool(done.any()):
@@ -408,21 +440,31 @@ class SlabBatch:
         return self._observations()
 
     def step(self, actions):
-        self._last_action = actions.clamp(-1, 1).to(torch.float32)
+        act4 = actions[:, :4]
+        self._last_action = act4.clamp(-1, 1).to(torch.float32)
+        two_hands = (actions[:, 4] > 0.0) if self.bimanual else None
         offset, yaw = self._pose()
         before = self._error(offset, yaw)
-        x, y, height, heading, length, on_top = sweep_from_action(actions.to(torch.float64), offset.to(torch.float64),
+        x, y, height, heading, length, on_top = sweep_from_action(act4.to(torch.float64), offset.to(torch.float64),
                                                                   yaw.to(torch.float64), self.stance)
-        valid = reachable(self.stance, x, y) & reachable(self.stance, x + length * torch.cos(heading),
-                                                         y + length * torch.sin(heading))
+        dx, dy = length * torch.cos(heading), length * torch.sin(heading)
+        valid = reachable(self.stance, x, y) & reachable(self.stance, x + dx, y + dy)
+        if two_hands is not None:
+            valid2 = reachable(self.stance, -x, y) & reachable(self.stance, -x + dx, y + dy)
+            valid = torch.where(two_hands, valid & valid2, valid)
         if self.push_only:
             valid = valid & (~on_top)
         asked = length
         if self.arm_reach is not None:                               # as far as the robot's arm planner gets
-            covered = self.arm_reach.covered(actions, heading, on_top)
+            covered = self.arm_reach.covered(act4, heading, on_top)
+            if two_hands is not None:
+                mirrored = act4.clone()
+                mirrored[:, 0] = -mirrored[:, 0]
+                covered2 = self.arm_reach.covered(mirrored, heading, on_top)
+                covered = torch.where(two_hands, torch.minimum(covered, covered2), covered)
             valid = valid & (covered >= 0)
             length = torch.minimum(length, covered.clamp(min=0))
-        self._sweep(valid, x, y, height, heading, length)
+        self._sweep(valid, x, y, height, heading, length, two_hands=two_hands)
         self.episode_length_buf += 1
         # A world whose physics blew up (float32 Warp, about one sweep in 1500 here) ends without
         # reward or penalty, as if cut off by time, and starts afresh.
@@ -445,6 +487,8 @@ class SlabBatch:
             extras["log"]["invalid_sweeps"] = (~valid).float().mean()
             if self.arm_reach is not None:
                 extras["log"]["arm_cut_sweeps"] = (valid & (length < asked - 0.011)).float().mean()
+            if two_hands is not None:
+                extras["log"]["bimanual_sweeps"] = (valid & two_hands).float().mean()
         self._last = {"outcome": outcome, "valid": valid, "on_top": on_top, "broken": broken,
                       "sweep": (x, y, height, heading, length)}
         self._reset(torch.nonzero(done).flatten())
@@ -540,7 +584,7 @@ def train(args):
     from rsl_rl.runners import OnPolicyRunner
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed, solver=args.solver,
                       arm_reach=args.arm_reach, push_only=args.push_only, no_away=args.no_away,
-                      filled_tray=args.filled_tray, with_history=args.with_history)
+                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual)
     log_dir = Path(args.out) / time.strftime("%Y%m%d-%H%M%S")
     runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
@@ -553,7 +597,7 @@ def evaluate(args):
     """One episode per world with a trained policy, or with random sweeps when no checkpoint is given."""
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed + 7, solver=args.solver,
                       arm_reach=args.arm_reach, push_only=args.push_only, no_away=args.no_away,
-                      filled_tray=args.filled_tray, with_history=args.with_history)
+                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -668,6 +712,7 @@ def main():
     parser.add_argument("--no-away", action="store_true", help="Exclude unreachable 'away' starts from front-stance training")
     parser.add_argument("--filled-tray", action="store_true", help="Scenario 2: fill far tray with installed batt and start across the seam")
     parser.add_argument("--with-history", action="store_true", help="12-dim observation with last sweep and observed displacement")
+    parser.add_argument("--bimanual", action="store_true", help="5-dim action allowing mirrored two-hand sweeps (2x force)")
     parser.add_argument("--solver", default="", help='MujocoCfg overrides, e.g. "iterations=20,ls_iterations=10,tolerance=1e-5"')
     args = parser.parse_args()
     args.solver = {k: (int(v) if k.endswith("iterations") else float(v))
