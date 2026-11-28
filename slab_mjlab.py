@@ -93,18 +93,66 @@ def sweep_from_action(action, offset, yaw, stance="front"):
     return start[:, 0], start[:, 1], height, torch.atan2(move[:, 1], move[:, 0]), move.norm(dim=1), on_top
 
 
+class ArmReach:
+    """How far the arms can carry a sweep, from the table tools/sweep_reach.py plans with press.plan_sweep.
+
+    covered(action, heading, on_top) interpolates the table linearly in the start point
+    (action[0], action[1]) and the heading. A sweep whose nearest table cell could not be started
+    at all gets -1: on the robot the planner refuses it and nothing happens.
+    """
+
+    def __init__(self, path, device):
+        table = np.load(path)
+        if str(table["stance"]) != "front":
+            raise SystemExit(f"{path}: only a front-stance table can be used, this one is for {table['stance']}")
+        f64 = lambda a: torch.as_tensor(np.asarray(a, float), dtype=torch.float64, device=device)
+        self.a0, self.a1, self.headings = f64(table["a0"]), f64(table["a1"]), f64(table["headings"])
+        self.covered_table = f64(table["covered"])                    # (a0, a1, heading, on_top)
+        self.path = str(path)
+
+    @staticmethod
+    def _bracket(grid, value):
+        """Lower index and weight of the upper neighbour for a value inside a sorted grid."""
+        upper = torch.searchsorted(grid, value.contiguous()).clamp(1, len(grid) - 1)
+        lower = upper - 1
+        weight = ((value - grid[lower]) / (grid[upper] - grid[lower])).clamp(0, 1)
+        return lower, weight
+
+    def covered(self, action, heading, on_top):
+        a = action.clamp(-1, 1).to(torch.float64)
+        i0, w0 = self._bracket(self.a0, a[:, 0])
+        i1, w1 = self._bracket(self.a1, a[:, 1])
+        count = len(self.headings)
+        step = 2 * np.pi / count
+        position = torch.remainder((heading.to(torch.float64) - self.headings[0]) / step, count)   # a full turn, not wrap()
+        ih = position.floor().long() % count
+        wh = position - position.floor()
+        top = on_top.long()
+        table = self.covered_table
+        total = torch.zeros_like(w0)
+        for d0, f0 in ((0, 1 - w0), (1, w0)):
+            for d1, f1 in ((0, 1 - w1), (1, w1)):
+                for dh, fh in ((0, 1 - wh), (1, wh)):
+                    total = total + f0 * f1 * fh * table[i0 + d0, i1 + d1, (ih + dh) % count, top].clamp(min=0)
+        nearest = table[i0 + (w0 > 0.5).long(), i1 + (w1 > 0.5).long(), (ih + (wh > 0.5).long()) % count, top]
+        return torch.where(nearest < 0, -1.0, total)
+
+
 class SlabBatch:
     """slab_env.SlabEnv over `num_envs` worlds, behind RSL-RL's VecEnv interface."""
 
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
-                 seed=0, pool_size=None, nconmax=256, njmax=1024, solver=None):
+                 seed=0, pool_size=None, nconmax=256, njmax=1024, solver=None, arm_reach=None):
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise)   # the model (with priorities) and its ids
         model = cpu.model
         self.num_envs, self.num_actions, self.max_episode_length = num_envs, 4, horizon
         self.device, self.stance, self.horizon, self.noise = torch.device(device), stance, horizon, noise
-        self.cfg = {"task": "slab", "stance": stance, "horizon": horizon, "noise": noise, "rim_height": rim_height}
+        # arm_reach: a table from tools/sweep_reach.py; each sweep is then cut where the arms stop
+        self.arm_reach = ArmReach(arm_reach, self.device) if arm_reach else None
+        self.cfg = {"task": "slab", "stance": stance, "horizon": horizon, "noise": noise, "rim_height": rim_height,
+                    "arm_reach": self.arm_reach.path if self.arm_reach else None}
         self.rng = np.random.default_rng(seed)
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
         # solver: MujocoCfg overrides, e.g. {"iterations": 20, "tolerance": 1e-5}. MuJoCo's defaults
@@ -324,6 +372,11 @@ class SlabBatch:
                                                                   yaw.to(torch.float64), self.stance)
         valid = reachable(self.stance, x, y) & reachable(self.stance, x + length * torch.cos(heading),
                                                          y + length * torch.sin(heading))
+        asked = length
+        if self.arm_reach is not None:                               # as far as the robot's arm planner gets
+            covered = self.arm_reach.covered(actions, heading, on_top)
+            valid = valid & (covered >= 0)
+            length = torch.minimum(length, covered.clamp(min=0))
         self._sweep(valid, x, y, height, heading, length)
         self.episode_length_buf += 1
         # A world whose physics blew up (float32 Warp, about one sweep in 1500 here) ends without
@@ -345,6 +398,8 @@ class SlabBatch:
                 extras["log"]["end/" + name.replace(", ", "_").replace(" ", "_")] = (outcome[done_ok] == index).float().mean()
             extras["log"]["sweeps_per_episode"] = self.episode_length_buf[done_ok].float().mean()
             extras["log"]["invalid_sweeps"] = (~valid).float().mean()
+            if self.arm_reach is not None:
+                extras["log"]["arm_cut_sweeps"] = (valid & (length < asked - 0.011)).float().mean()
         self._last = {"outcome": outcome, "valid": valid, "on_top": on_top, "broken": broken,
                       "sweep": (x, y, height, heading, length)}
         self._reset(torch.nonzero(done).flatten())
@@ -438,7 +493,8 @@ def speed(args):
 
 def train(args):
     from rsl_rl.runners import OnPolicyRunner
-    batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed, solver=args.solver)
+    batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed, solver=args.solver,
+                      arm_reach=args.arm_reach)
     log_dir = Path(args.out) / time.strftime("%Y%m%d-%H%M%S")
     runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
@@ -449,7 +505,8 @@ def train(args):
 
 def evaluate(args):
     """One episode per world with a trained policy, or with random sweeps when no checkpoint is given."""
-    batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed + 7, solver=args.solver)
+    batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed + 7, solver=args.solver,
+                      arm_reach=args.arm_reach)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -558,6 +615,7 @@ def main():
     parser.add_argument("--policy", help="cpu-evaluate: an exported .npz")
     parser.add_argument("--episodes", type=int, default=256, help="cpu-evaluate: episodes")
     parser.add_argument("--workers", type=int, default=8, help="cpu-evaluate: processes")
+    parser.add_argument("--arm-reach", help="Table from tools/sweep_reach.py: cut each sweep where the arms stop")
     parser.add_argument("--solver", default="", help='MujocoCfg overrides, e.g. "iterations=20,ls_iterations=10,tolerance=1e-5"')
     args = parser.parse_args()
     args.solver = {k: (int(v) if k.endswith("iterations") else float(v))
