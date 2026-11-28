@@ -9,7 +9,7 @@ import numpy as np
 
 from .front_skills import SKILLS, press_high_patches
 from .g1_scene import G1Scene, RIM, add_robot
-from .panel_scene import scene_xml, vec
+from .panel_scene import scene_xml, set_rim_test_solver, vec
 from .reach_demo import model_directory
 
 KINDS = ("diagonal", "toward", "away", "along")
@@ -212,10 +212,13 @@ def main():
                         help="Follow alignment with RGB-D guided downward presses")
     parser.add_argument("--press-roll", type=float, choices=(0., -12.), default=-12.,
                         help="Mirrored wrist roll in degrees during the finishing presses")
+    parser.add_argument("--elliptic", action="store_true", help="Use the RL branch contact solver")
     args = parser.parse_args()
     if min(args.sweeps, args.finish_presses) < 0 or not np.isfinite(args.friction) or args.friction <= 0:
         parser.error("Require nonnegative sweeps and finite positive friction")
     sim = FrontGym(args.friction)
+    if args.elliptic:
+        set_rim_test_solver(sim.model)
     for kind in KINDS:
         sim.reset_case(np.random.default_rng(args.seed), kind)
         start = sim.score()
@@ -228,7 +231,7 @@ def main():
                 reads = SKILLS[args.skill](sim, renderer, args.sweeps)
                 presses = press_high_patches(sim, renderer, args.finish_presses, roll=args.press_roll)
         sim.advance(2500)
-        print(json.dumps(dict(kind=kind, skill=args.skill, seed=args.seed, friction=args.friction, idle=args.idle, start=start, camera=reads, presses=presses, final=sim.score())),flush=True)
+        print(json.dumps(dict(kind=kind, skill=args.skill, seed=args.seed, friction=args.friction, elliptic=args.elliptic, idle=args.idle, start=start, camera=reads, presses=presses, final=sim.score())),flush=True)
 
 
 if __name__=="__main__":

@@ -25,6 +25,12 @@ def vec(values):
     return " ".join(str(float(x)) for x in values)
 
 
+def set_rim_test_solver(model):
+    """Use the elliptic friction cone and impedance ratio tested on the 50 mm rail."""
+    model.opt.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
+    model.opt.impratio = 10.
+
+
 def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_friction=SLAB_TRAY_FRICTION, material="legacy"):
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     root = ET.Element("mujoco", model="measured_insulation_trays")

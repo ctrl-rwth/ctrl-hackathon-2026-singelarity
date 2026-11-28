@@ -8,10 +8,10 @@ import mujoco
 import numpy as np
 
 from .flexible_slab import add_flexible_slab
-from .panel_scene import ASSETS, SLAB_TRAY_FRICTION, load_model
+from .panel_scene import ASSETS, SLAB_TRAY_FRICTION, load_model, set_rim_test_solver
 
 
-def incline(dims, material="cut-face"):
+def incline(dims, material="cut-face", *, elliptic=False):
     # One horizontal rail in tray coordinates. Rotate gravity quasi-statically
     # along its length, keeping the batt centred across the 50 mm contact strip.
     root = ET.Element("mujoco")
@@ -29,6 +29,8 @@ def incline(dims, material="cut-face"):
         ET.SubElement(contacts, "pair", geom1="rim", geom2=geom.get("name"), condim="3",
                       solref=".01 1", friction=f"{SLAB_TRAY_FRICTION} {SLAB_TRAY_FRICTION} .01 .001 .001")
     model = mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+    if elliptic:
+        set_rim_test_solver(model)
     data = mujoco.MjData(model)
     # Report the first whole degree with sustained sliding during the hold.
     for degrees in range(61):
@@ -45,8 +47,10 @@ def incline(dims, material="cut-face"):
     raise RuntimeError("No breakaway observed")
 
 
-def tray_release(dims, material, top_above_rim):
+def tray_release(dims, material, top_above_rim, *, elliptic=False):
     model = load_model(material=material)
+    if elliptic:
+        set_rim_test_solver(model)
     data = mujoco.MjData(model)
     root = model.joint("slab_free").qposadr[0]
     half_depth = dims["cavity_depth"] / 2
@@ -70,11 +74,12 @@ def tray_release(dims, material, top_above_rim):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--material", choices=("exact-fit", "cut-face", "flex-edge", "fitted"))
+    parser.add_argument("--elliptic", action="store_true", help="Use the RL branch contact solver")
     args = parser.parse_args()
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     measured = dims["slab_timber_tilt_test"]["breakaway_angle_deg"]
-    print(f"Breakaway on one {dims['rim_width'] * 100:.0f} cm rim: {incline(dims, args.material or 'cut-face')} deg simulated, "
+    print(f"Breakaway on one {dims['rim_width'] * 100:.0f} cm rim: {incline(dims, args.material or 'cut-face', elliptic=args.elliptic)} deg simulated, "
           f"{measured} deg measured (effective static coefficient {np.tan(np.deg2rad(measured)):.3f})")
     for material in ([args.material] if args.material else ["fitted", "cut-face"]):
         for height in (dims["cavity_depth"] + .020, .025):
-            print(json.dumps(tray_release(dims, material, height)))
+            print(json.dumps(tray_release(dims, material, height, elliptic=args.elliptic)))

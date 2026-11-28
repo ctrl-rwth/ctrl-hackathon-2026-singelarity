@@ -24,3 +24,9 @@ On the toward start, the near edge remained caught after alignment. From that st
 [Watch the four presses alongside the matched parked control](../../assets/previews/astra-front-press-comparison.mp4)
 
 Finishing presses default to a mirrored −12° wrist roll. On toward seeds 4, 5 and 6, the worst thumb peaks per run fell from 26, 45 and 41 N with neutral wrists to 15, 17 and 17 N. Palm peaks increased. All six trials finished aligned with the slab still caught. These link loads are simulator diagnostics.
+
+## Friction sensitivity
+
+Add `--elliptic` to use the elliptic cone and impedance ratio of 10 from the RL branch. Run `python -m sim.check_rim_friction --material exact-fit --elliptic` to check the 50 mm timber strip. The first sliding angle was 54° against 52° for the original solver. The measured angle was 54°. Both solvers let an exactly centred slab settle flush after a 25 mm raised release. The tilted-strip measurement constrains sliding along wood. Resistance when the slab is compressed between the tray walls still needs calibration.
+
+At seed 4, ten offset-correction sweeps with the elliptic solver missed the alignment band on all four starts. The away case retained 98 mm of across error. These results use the same pose seed and each solver settles its own starting state.
