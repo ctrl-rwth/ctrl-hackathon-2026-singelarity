@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
-from .flexible_slab import SEGMENTS, add_flexible_slab
+from .flexible_slab import SEGMENTS, add_flexible_slab, slab_length
 from .panel_scene import ASSETS
 
 
@@ -17,7 +17,7 @@ def bench(dims, overhang, material="firm", load_mass=None):
     ET.SubElement(root, "option", timestep=".002", integrator="implicitfast")
     ET.SubElement(ET.SubElement(root, "asset"), "material", name="insulation", rgba=".6 .46 .31 1")
     world = ET.SubElement(root, "worldbody")
-    length = dims["inner_length"] - .004
+    length = slab_length(dims, material)
     edge = length / 2 - overhang
     ET.SubElement(world, "geom", type="box", size="1 .5 .05", pos=f"{edge-1} 0 -.05")
     slab = ET.SubElement(world, "body", name="slab", pos=f"0 0 {dims['cavity_depth']/2}")
@@ -43,7 +43,7 @@ def free_rebound(dims, material):
     slab = ET.SubElement(ET.SubElement(xml, "worldbody"), "body", name="slab")
     add_flexible_slab(slab, dims, material=material)
     tip = slab.find(f".//body[@name='section_{SEGMENTS-1}']")
-    half_segment = (dims["inner_length"] - .004) / (2 * SEGMENTS)
+    half_segment = slab_length(dims, material) / (2 * SEGMENTS)
     ET.SubElement(tip, "site", name="tip", pos=f"{half_segment} 0 0")
     model = mujoco.MjModel.from_xml_string(ET.tostring(xml, encoding="unicode"))
     data = mujoco.MjData(model)
@@ -96,5 +96,5 @@ def run(material="firm"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--material", choices=("flex-edge", "cut-face", "fitted", "firm", "legacy"), default="firm")
+    parser.add_argument("--material", choices=("exact-fit", "flex-edge", "cut-face", "fitted", "firm", "legacy"), default="exact-fit")
     raise SystemExit(run(parser.parse_args().material))

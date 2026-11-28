@@ -15,12 +15,18 @@ from .terra_practice import SensorPolicy
 class Operator:
     """Request a right palm pose in pelvis coordinates and mirror it on the left."""
 
-    def __init__(self, offset_mm, *, practice=False, directory=None, model=None, material="cut-face"):
+    def __init__(self, offset_mm, *, practice=False, directory=None, model=None, material="exact-fit"):
         if model is not None:
             fitted = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "pad_edge_0_1") >= 0
             material = "fitted" if fitted else "firm"
             if fitted and model.geom("pad_edge_0_1").type[0] == mujoco.mjtGeom.mjGEOM_CAPSULE:
                 material = "flex-edge" if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "wing_base_0_0") >= 0 else "cut-face"
+            if material == "flex-edge":
+                edge = model.geom("pad_edge_0_1")
+                half_width = model.body("pad_edge_0_1").pos[1] + edge.size[0]
+                rail = model.geom(f"{tc.PANEL}_long_rail_1")
+                if np.isclose(half_width, rail.pos[1] - rail.size[1]):
+                    material = "exact-fit"
         else:
             model = tc.build(tc.model_directory(None), encoders=True, material=material)
         self.sim = tc.RaisedEdge(model, "wait", offset_mm)
@@ -198,7 +204,7 @@ def tuck(operator, *, follow=True):
     # Once both palms descend with the yielding edge, continue inward past
     # the rim. Heights come from fixed-base forward kinematics.
     sweep = operator.go(end, .072, roll=.48, pitch=-.2, slots=5, yield_height=.085)
-    if operator.material in ("cut-face", "flex-edge"):
+    if operator.material in ("cut-face", "flex-edge", "exact-fit"):
         # Follow the inward sweep with a lower press and move the open palms
         # 40 mm back toward the near edge before lifting.
         operator.go(.485, .035, roll=.48, pitch=.17, slots=5)
@@ -251,16 +257,16 @@ def inspect_tuck(operator, first_side):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offset-mm", type=int, choices=range(10, 41), default=27, metavar="10..40")
-    parser.add_argument("--material", choices=("flex-edge", "cut-face", "fitted", "firm"), default="cut-face")
+    parser.add_argument("--material", choices=("exact-fit", "flex-edge", "cut-face", "fitted", "firm"), default="exact-fit")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--inspect-edges", choices=("left", "right"), metavar="FIRST_SIDE",
-                      help="Start with one side leading, then guide both palms with RGB-D (flex-edge)")
+                      help="Start with one side leading, then guide both palms with RGB-D (exact-fit or flex-edge)")
     mode.add_argument("--pulsed", action="store_true", help="Lift and replant both hands during insertion")
     mode.add_argument("--sweep-only", action="store_true", help="Use the earlier fitted-batt controller")
     parser.add_argument("--output", type=Path, required=True, help="New directory for the trace and score")
     args = parser.parse_args()
-    if args.inspect_edges and args.material != "flex-edge":
-        parser.error("--inspect-edges requires --material flex-edge")
+    if args.inspect_edges and args.material not in ("exact-fit", "flex-edge"):
+        parser.error("--inspect-edges requires --material exact-fit or flex-edge")
     operator = Operator(args.offset_mm, directory=args.output, material=args.material)
     if args.inspect_edges:
         inspect_tuck(operator, args.inspect_edges)

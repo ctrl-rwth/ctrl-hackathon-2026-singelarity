@@ -69,7 +69,7 @@ def tray_release(dims, material, top_above_rim):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--material", choices=("cut-face", "flex-edge", "fitted"))
+    parser.add_argument("--material", choices=("exact-fit", "cut-face", "flex-edge", "fitted"))
     args = parser.parse_args()
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     measured = dims["slab_timber_tilt_test"]["breakaway_angle_deg"]

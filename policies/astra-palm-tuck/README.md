@@ -1,5 +1,7 @@
 # Two-palm tuck on the G1
 
+The default G1 tuck and tray viewer use the measured 1210 × 517.5 mm opening as the unloaded slab footprint. The thickness is 116 mm. In an aligned hands-off test starting 25 mm above the rim, the centre settled flush within five seconds. The recorded experiments below specify their original material profiles.
+
 ## Camera-guided tuck with flexible side edges
 
 [Watch the two-angle replay](../../assets/previews/astra-flex-edge-tuck.mp4). The camera caption shows the median surface height above the rim at the left and right edges of the reachable end. The G1 leads with one hand, withdraws, then uses three overhead RGB-D readings to set the next palm heights. When the readings differ by more than 4 mm it commands the higher side 20 mm lower than the other hand. On a missing reading it uses equal heights. The controller assumes a fixed, surveyed tray and clean rendered images. Only the evaluator can inspect the underside and true contact forces.
@@ -26,7 +28,7 @@ At the nominal wood friction coefficient of 1.4, the previous and new controller
 
 At wood friction 1.1, both controllers left the edge caught on all three stress-test starts (18, 27 and 36 mm). At 1.7 both seated all three after unloading. These tests vary one contact coefficient on a single horizontal fixture. [Paired evaluation](follow-through-evaluation.jsonl)
 
-Run `python -m sim.astra_operator --offset-mm 27 --output .build/follow-demo` to record the current controller. Add `--sweep-only` for the previous fitted-batt motion. The 100 Hz evaluator counts uninterrupted time with the slab seated and at least 1 N on each palm, discarding this duration if seating is subsequently lost. Release height is the highest slab corner above the rim at the last sample with total hand load above 0.1 N.
+Run `python -m sim.astra_operator --material fitted --offset-mm 27 --output .build/follow-demo` to reproduce the fitted-batt controller. Add `--sweep-only` for the previous fitted-batt motion. The 100 Hz evaluator counts uninterrupted time with the slab seated and at least 1 N on each palm, discarding this duration if seating is subsequently lost. Release height is the highest slab corner above the rim at the last sample with total hand load above 0.1 N.
 
 ## Earlier fitted-batt sweep
 
@@ -49,7 +51,7 @@ python -m sim.astra_operator --material firm --offset-mm 27 --output .build/astr
 python -m sim.terra_replay .build/astra-demo --ffmpeg ffmpeg
 ```
 
-Omit `--material firm` to try the fitted model and its revised controller.
+Use `--material fitted` to try the fitted model and its revised controller.
 
 ## Contact and seating on the earlier model
 

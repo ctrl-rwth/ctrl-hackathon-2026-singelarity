@@ -20,18 +20,22 @@ def values(array):
     return " ".join(map(str, array.ravel()))
 
 
+def slab_length(dims, material):
+    return dims["inner_length"] if material == "exact-fit" else dims["inner_length"] - .004
+
+
 def add_flexible_slab(body, dims, deformable=None, *, material="legacy"):
     """The caller owns the central body's free joint and world pose."""
-    length = (dims["inner_length"] - .004) / SEGMENTS
+    length = slab_length(dims, material) / SEGMENTS
     width = (dims["inner_width"] - .004) / PADS_ACROSS
     depth = dims["cavity_depth"]
     mass = np.mean(dims["slab_mass_samples_kg"]) / SEGMENTS
     bottle = dims["slab_bottle_test"]
     drop = next(s["reported_indentation_m"] for s in bottle["samples"] if s["location"] == "center")
     pad_stiffness = bottle["water_mass_kg"] * 9.81 / drop
-    if material not in ("legacy", "firm", "fitted", "cut-face", "flex-edge"):
+    if material not in ("legacy", "firm", "fitted", "cut-face", "flex-edge", "exact-fit"):
         raise ValueError(f"Unknown slab material {material!r}")
-    flex_edge = material == "flex-edge"
+    flex_edge = material in ("flex-edge", "exact-fit")
     cut_face = material == "cut-face" or flex_edge
     fitted = material == "fitted" or cut_face
     # Lump neighbouring fibre mass onto each lateral spring. The mass total
@@ -110,6 +114,8 @@ def add_flexible_slab(body, dims, deformable=None, *, material="legacy"):
             # Their mass comes out of this section's core mass.
             edge_halfwidth = .004
             interference = .002 if cut_face else EDGE_INTERFERENCE
+            if material == "exact-fit":
+                interference = 0.
             edge_center = dims["inner_width"] / 2 + interference - edge_halfwidth
             for sign in (-1, 1):
                 name = f"pad_edge_{index}_{sign}"
