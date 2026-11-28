@@ -16,10 +16,11 @@ from .aligned_press import AlignedPress, aligned_model
 from .corner_env import CornerEnv, DT, SUBSTEPS
 from .corner_ppo import PPO, train
 from .raised_edge import PANEL, model_directory
+from .seam_pull import SeamPull, build as build_seam_pull
 
 SEATING = ("seat", "seat-firm")
 PRESS_FIXTURES = (*SEATING, "touch")
-TASKS = (*PRESS_FIXTURES, "sideways", "pull", "push")
+TASKS = (*PRESS_FIXTURES, "sideways", "pull", "push", "seam-pull")
 
 
 # Per side: palm on slab, thumb on any external surface, other digits.
@@ -95,6 +96,8 @@ class Fixture(AlignedPress):
 
 
 def fixture_for(directory, task):
+    if task == "seam-pull":
+        return SeamPull(build_seam_pull(directory), "pull")
     m = aligned_model(directory)
     # Warp CCD cannot compile positive box-pair margins. Extend just the
     # outward face of each near-end base box by the fixture's fibre allowance.
@@ -126,16 +129,25 @@ def starts(f, task, count, seed):
     rng = np.random.default_rng(seed)
     states, velocities, amounts = [], [], []
     for i in range(count):
-        amount = rng.uniform(14, 30) if task in PRESS_FIXTURES else rng.uniform(16, 40)
-        f.rise = amount / 1000 if task in PRESS_FIXTURES else 0.0
-        f.reset()
-        if task not in PRESS_FIXTURES:
-            dx, dy = {"pull": (1, 0), "push": (-1, 0), "sideways": (0, (-1) ** i)}[task]
+        if task == "seam-pull":
+            f.reset()
             j = f.model.joint("slab_free").qposadr[0]
-            f.data.qpos[j : j + 2] += np.array([dx, dy]) * amount / 1000
+            f.data.qpos[j + 1] += rng.uniform(-0.01, 0.01)
+            amount = 1000 * (f.data.body(PANEL).xpos[1] - f.data.qpos[j + 1])
+        else:
+            amount = rng.uniform(14, 30) if task in PRESS_FIXTURES else rng.uniform(16, 40)
+            f.rise = amount / 1000 if task in PRESS_FIXTURES else 0.0
+            f.reset()
+            if task not in PRESS_FIXTURES:
+                dx, dy = {"pull": (1, 0), "push": (-1, 0), "sideways": (0, (-1) ** i)}[task]
+                j = f.model.joint("slab_free").qposadr[0]
+                f.data.qpos[j : j + 2] += np.array([dx, dy]) * amount / 1000
         mujoco.mj_forward(f.model, f.data)
         # Native staging uses only actuator torques; no independent gravity force.
         mujoco.mj_step(f.model, f.data, nstep=500)
+        mujoco.mj_forward(f.model, f.data)
+        if task == "seam-pull" and not f.supported_across_seam():
+            raise RuntimeError("Invalid seam support")
         if f.data.warning.number.any() or any(f.touching()):
             raise RuntimeError("Invalid start")
         states.append(f.data.qpos.copy())
@@ -154,6 +166,11 @@ class PalmEnv(CornerEnv):
         self.task = task
         f = fixture_for(directory, task)
         super().__init__(directory, worlds, device, fixture=f, move=40)
+        if task == "seam-pull":
+            # Sample the near long edge from robot-left to robot-right.
+            self.landmarks = [self.m.geom(f"pad_surface_{i}_2_1").id for i in (12, 9, 6, 3, 0)]
+            self.local_points = self.t(self.m.geom_size[self.landmarks] * [0, 1, 1]).float()
+            self.rim_origin = self.t([0.0, self.opening[1].item(), self.rim]).float()
         self.horizon = 60
         self.scale = self.t(
             [0.008, 0.006, 0.009]
@@ -170,7 +187,7 @@ class PalmEnv(CornerEnv):
                 group = 6
             elif i in f.slab_geoms:
                 group = -1
-            elif self.m.geom(i).name.startswith(("panel_", "stand")):
+            elif self.m.geom(i).name.startswith(("panel_", "stand", "installed_")):
                 group = -2
             else:
                 group = -3
@@ -201,7 +218,7 @@ class PalmEnv(CornerEnv):
             return self.zeros(), torch.ones(
                 self.n, dtype=torch.bool, device=self.device
             )
-        if self.task in SEATING:
+        if self.task in (*SEATING, "seam-pull"):
             return self.geometry()
         # Both ends must be aligned in the horizontal plane, including yaw.
         ends = [self.m.geom("base_0").id, self.m.geom("base_12").id]
@@ -278,7 +295,7 @@ class PalmEnv(CornerEnv):
             if tick >= self.horizon - 10 and i % 10 == 9:
                 _, fit = self.outcome()
                 self.seat_hold &= fit
-                if self.task in SEATING:
+                if self.task in (*SEATING, "seam-pull"):
                     self.seat_hold &= self.contacts()[2]
         fs = wp.to_torch(self.forces)
         peaks = fs.amax(0)

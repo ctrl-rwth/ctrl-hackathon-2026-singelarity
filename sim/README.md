@@ -366,3 +366,26 @@ The export records contact peaks and each arm joint's peak torque and duration
 at or above 95% of its model effort limit. The arrays are ordered shoulder pitch,
 roll and yaw, elbow, wrist roll, pitch and yaw, left arm first. A passing
 simulation still needs hardware validation. [G1 and RH56DFQ load specifications](../notes/g1-sim2real.md#g1-arm-and-dfq-hand-loads-for-pressing)
+
+## Pull from the filled tray across the shared seam
+
+The G1 faces the middle of the empty tray’s long side. The two level trays touch
+along their long rims. One batt is already fitted flush in the far tray. Its
+base follows that tray and its top compresses. The loose batt starts lengthwise
+along the seam, half over the installed batt and half over the empty tray.
+Pulling toward the chest moves its center 30.875 cm into alignment. Friction
+between the batts and bending across their width still need real measurements.
+
+From the repository root, compare waiting with a scripted two-hand pull or open
+the interactive Mac replay:
+
+```bash
+.venv/bin/python -m sim.seam_pull
+.venv/bin/mjpython -m sim.seam_pull --watch pull
+```
+
+The mjlab task uses `--task seam-pull` with `sim.palm_curriculum`. It varies
+the start by ±1 cm across the seam, checks support on both rims and the
+installed batt, and tracks five visible-edge samples on the loose batt.
+The hold score requires the whole batt to fit the near tray, contact its
+backing and stay clear of the robot for the final second.

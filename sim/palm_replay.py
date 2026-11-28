@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .palm_curriculum import fixture_for, model_directory
+from .seam_pull import CAMERA, LOOKAT
 
 
 def render(run, output, case, directory):
@@ -32,6 +33,9 @@ def render(run, output, case, directory):
     cam = mujoco.MjvCamera()
     cam.lookat[:] = [-0.44, 0.53, 0.81]
     cam.distance, cam.azimuth, cam.elevation = 1.25, 138, -25
+    if rows["policy"]["task"] == "seam-pull":
+        cam.lookat[:] = LOOKAT
+        cam.distance, cam.azimuth, cam.elevation = CAMERA
     font = ImageFont.load_default(size=18)
     output.parent.mkdir(parents=True, exist_ok=True)
     writer = imageio_ffmpeg.write_frames(
@@ -60,7 +64,10 @@ def render(run, output, case, directory):
                         font=font,
                     )
                     row = rows[mode]
-                    detail = f"Slab above rim   {f.edge_mm()[1]:.0f} mm"
+                    if row["task"] == "seam-pull":
+                        detail = f"Distance to tray center   {f.center_error() * 100:.1f} cm"
+                    else:
+                        detail = f"Slab above rim   {f.edge_mm()[1]:.0f} mm"
                     if row["task"] == "touch":
                         detail = f"Trial peaks L / R   {float(row['palm_l']):.1f} / {float(row['palm_r']):.1f} N"
                     draw.text(

@@ -24,7 +24,7 @@ def vec(values):
     return " ".join(str(float(x)) for x in values)
 
 
-def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_friction=SLAB_TRAY_FRICTION, slab_model="coupled-strips"):
+def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, adjacent=False, slab_tray_friction=SLAB_TRAY_FRICTION, slab_model="coupled-strips"):
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     root = ET.Element("mujoco", model="measured_insulation_trays")
     ET.SubElement(root, "compiler", angle="radian")
@@ -43,6 +43,11 @@ def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_fri
     ET.SubElement(world, "geom", name="floor", type="plane", size="3 3 .1", rgba=".15 .18 .20 1")
     table_top = rim_height - dims["outer_depth"]
     stations = (-.53, .53) if split_stands else (-.33375, .33375)
+    if adjacent:
+        if split_stands:
+            raise ValueError("Adjacent trays use a shared stand")
+        spacing = dims["outer_width"] / 2
+        stations = (-spacing, spacing)
     for index, station in enumerate(stations if split_stands else (0,)):
         half_width = dims["outer_width"] / 2 if split_stands else .7
         ET.SubElement(world, "geom", name=f"stand_{index}" if split_stands else "stand",
