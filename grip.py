@@ -306,8 +306,13 @@ def main(argv=None):
             knots = [P.with_arm(player.target, k, side) for k in downs[side]]
             outcome = player.move(knots, label=f"down {side}", speed=cfg.press_speed, gain=soft, guard=touch, settle=0.3)
             if outcome != "guard" and touch.contact is None:
-                raise g.Abort(f"the {side} hand went all the way down without touching anything (no reading above "
-                              f"{cfg.contact_force:.0f} N)")
+                if not on_robot:
+                    raise g.Abort(f"the {side} hand went all the way down without touching anything (no reading above "
+                                  f"{cfg.contact_force:.0f} N)")
+                # The force estimate of a palm-down arm is close to its noise at these forces (no free-air reference
+                # for this pose): let the operator, who can see the hand, decide.
+                pause(f"The {side} hand reached the end of its travel without a clear contact reading ({touch.peak:.1f} N). "
+                      f"Is it resting ON the slab? If yes: Enter to grip anyway.")
             if outcome != "guard":                             # met the slab, but the soft arm ran out of travel first
                 print(f"{side} hand: on the slab at the end of its travel ({touch.peak:.1f} N, less than --press {args.press:.0f} N)")
             result[f"{side}_contact_cm"] = None if touch.contact is None else round(100 * touch.contact, 1)
