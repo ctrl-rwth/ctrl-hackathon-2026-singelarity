@@ -471,6 +471,59 @@ def flatten_press(player, wrist, cfg, layout, force=35.0):
     return {"primitive": "flatten_press", "force_limit_n": float(force), "segments": results}
 
 
+# ---------------------------------------------------------------------------
+# Primitive 5: Two-hand squaring push against the far wall (breaks diagonal wedging)
+# ---------------------------------------------------------------------------
+def square_push(player, hand, checker, cfg, layout, across_m=-0.03, length=0.10, x_abs=0.25, rng=None):
+    """Two-hand symmetric push of the batt's near face against the far wall to square and seat it."""
+    rng = np.random.default_rng(0) if rng is None else rng
+    near_y = sp.TARGET[1] + float(np.clip(across_m, -0.08, 0.02)) - sp.SLAB[1] - 0.04
+    y0 = float(np.clip(near_y, -0.78, -0.58))
+    heading = float(np.pi / 2)
+    push_len = float(np.clip(length, 0.05, 0.14))
+
+    saved_twist = cfg.sweep_twist_deg
+    cfg.sweep_twist_deg = 0.0
+    try:
+        left = press.plan_sweep(
+            hand, checker, cfg, layout, (-abs(x_abs), y0, sp.SIDE_HEIGHT, heading, push_len), rng, twist=0.0, on_top=False
+        )
+        right = press.plan_sweep(
+            hand, checker, cfg, layout, (abs(x_abs), y0, sp.SIDE_HEIGHT, heading, push_len), rng, twist=0.0, on_top=False
+        )
+    finally:
+        cfg.sweep_twist_deg = saved_twist
+
+    ready = layout["ready"]
+    n_along = min(len(left["along"]), len(right["along"]))
+    enter = _combine_bimanual_paths(left["enter"], right["enter"], ready, checker)
+    along_path = _combine_bimanual_paths(left["along"][:n_along], right["along"][:n_along], ready, checker) if n_along else []
+    leave = _combine_bimanual_paths(left["leave"], right["leave"], ready, checker)
+
+    soft = np.ones(17)
+    soft[g.SIDES["left"]] = cfg.press_gain
+    soft[g.SIDES["right"]] = cfg.press_gain
+    waiting = player.target.copy()
+    result = {"primitive": "square_push", "side": "both", "covered_cm": 0.0, "stopped": None}
+
+    down_out = player.move(enter, label="square_push_down", speed=cfg.press_speed, gain=soft, settle=0.2)
+    if down_out != "guard" and along_path:
+        start_l = hand.contact("left", player.robot.state()[0])[0]
+        start_r = hand.contact("right", player.robot.state()[0])[0]
+        out = player.move(along_path, label="square_push_in", speed=cfg.press_speed, gain=soft, settle=0.25)
+        if out == "guard":
+            result["stopped"] = "push force limit"
+        q_now = player.robot.state()[0]
+        dl = float(np.linalg.norm((hand.contact("left", q_now)[0] - start_l)[:2]))
+        dr = float(np.linalg.norm((hand.contact("right", q_now)[0] - start_r)[:2]))
+        result["covered_cm"] = round(100.0 * 0.5 * (dl + dr), 1)
+    if result["stopped"] or down_out == "guard":
+        _recover_to_ready(player, waiting, gain=soft)
+    else:
+        player.move(leave, label="square_push_back", gain=soft)
+    return result
+
+
 def execute_primitive(name, player, hand, checker, cfg, layout, pose, rng=None):
     """Dispatch a router-selected physical motion primitive by name."""
     along, across, yaw = float(pose[0]), float(pose[1]), float(pose[2])
@@ -478,6 +531,8 @@ def execute_primitive(name, player, hand, checker, cfg, layout, pose, rng=None):
         return couple_turn(player, hand, checker, cfg, layout, direction="cw", length=0.14, rng=rng)
     if name == "couple_turn_ccw":
         return couple_turn(player, hand, checker, cfg, layout, direction="ccw", length=0.14, rng=rng)
+    if name == "square_push":
+        return square_push(player, hand, checker, cfg, layout, across_m=across, length=0.10, rng=rng)
     if name == "scoop_lift_slide":
         # Pick the overhanging side from the slab's current along offset and slide toward cavity centre.
         side = "right" if along >= 0.0 else "left"
