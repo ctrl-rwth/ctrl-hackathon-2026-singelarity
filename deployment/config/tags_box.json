@@ -1,7 +1,7 @@
 {
   "dictionary": "DICT_4X4_50",
   "size_m": 0.04,
-  "_frame": "World = the measured wall box (claude.ai artifact 'Wall mock-up box', 27 Nov 2026): outer 1.31 x 0.6175 x 0.128 m, 50 mm rim all round, one open cavity. Origin = outer top corner of the box at the robot's NEAR-LEFT when it faces the box from a long side. +x along the near long side to the robot's right, +y away from the robot across the box, +z up. z = 0 is the TOP of the rim (table height unknown; only x, y, yaw are used for localization). Floor tags z = -(table height + 0.128): set it when the table is measured.",
+  "_frame": "World = the measured wall box (claude.ai artifact 'Wall mock-up box', 27 Nov 2026): outer 1.31 x 0.6175 x 0.128 m, 50 mm rim all round, one open cavity. Origin = outer top corner of the box at the robot's NEAR-LEFT when it faces the box from a long side. +x along the near long side to the robot's right, +y away from the robot across the box, +z up. z = 0 is the TOP of the rim (only x, y, yaw are used for localization). Floor is 0.80 m below the rim top (measured).",
   "_tags": "[x, y, z, yaw_deg, size_m, roll_deg]. roll 0 = flat face up, roll 90 = upright on the near side face, facing the robot. yaw 0 = printed +x arrow points to the robot's right.",
   "tags": {
     "_rim": "40 mm black square, 50 mm cut-out = full rim width, centred 25 mm in from both outer edges",
@@ -14,10 +14,10 @@
     "_side": "100 mm black square, 120 mm cut-out, upright on the near outer side face (128 mm tall), centred vertically, at 1/4 and 3/4 of the length",
     "6": [0.3275, 0.0, -0.064, 0, 0.10, 90],
     "7": [0.9825, 0.0, -0.064, 0, 0.10, 90],
-    "_floor": "160 mm approach tags taped flat on the floor in front of the near side, left and right of the walking lane. z placeholder assumes a 0.40 m table.",
-    "10": [0.20, -0.70, -0.528, 0, 0.16],
-    "11": [1.10, -0.70, -0.528, 0, 0.16],
-    "12": [0.20, -1.40, -0.528, 0, 0.16],
-    "13": [1.10, -1.40, -0.528, 0, 0.16]
+    "_floor": "160 mm approach tags taped flat on the floor in front of the near side, left and right of the walking lane.",
+    "10": [0.20, -0.70, -0.80, 0, 0.16],
+    "11": [1.10, -0.70, -0.80, 0, 0.16],
+    "12": [0.20, -1.40, -0.80, 0, 0.16],
+    "13": [1.10, -1.40, -0.80, 0, 0.16]
   }
 }
