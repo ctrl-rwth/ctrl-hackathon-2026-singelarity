@@ -86,9 +86,9 @@ HAND = np.array([0.045, 0.045, 0.06])         # half-sizes of the block that sta
 SPEED = 0.10                                  # sweep speed, m/s
 PUSH, PRESS = 25.0, 22.0                      # most the hand pushes sideways and presses down, newtons; each
                                               # episode draws its own press force (below)
-RANGES = {"timber_friction": (0.6, 1.4),      # slab on the rims and walls. First tilt test on the rig: a slab
-                                              # spanning the cavity slid at 54 degrees (tan 1.38), which includes
-                                              # its sagging middle catching on the rail, so an upper bound
+RANGES = {"timber_friction": (1.1, 1.5),      # slab on the rims and walls. Tilt test on the rig: a slab resting on a
+                                              # long rail and an end rail, nothing over the cavity, slid along the
+                                              # rail at 54 degrees; in simulation that is a friction of 1.3
           "hand_friction": (0.6, 1.4),        # hand on slab                          (unmeasured)
           "batt_friction": (0.6, 1.2),        # slab on installed batt (scenario 2)   (unmeasured)
           "mass": (0.95, 1.05),               # times 1.478 kg; the two weighed slabs differ by 5%
