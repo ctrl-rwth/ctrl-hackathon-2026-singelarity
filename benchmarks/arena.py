@@ -131,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.spawn:
         import os
-        venv_bin = str(Path(sys.executable).resolve().parent)
+        venv_bin = str(Path(sys.executable).parent)
         if venv_bin not in os.environ.get("PATH", "").split(os.pathsep):
             os.environ["PATH"] = venv_bin + os.pathsep + os.environ.get("PATH", "")
 
