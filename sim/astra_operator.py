@@ -15,9 +15,12 @@ from .terra_practice import SensorPolicy
 class Operator:
     """Request a right palm pose in pelvis coordinates and mirror it on the left."""
 
-    def __init__(self, offset_mm, *, practice=False, directory=None, model=None):
-        if model is None:
-            model = tc.build(tc.model_directory(None), encoders=True, material="firm")
+    def __init__(self, offset_mm, *, practice=False, directory=None, model=None, material="fitted"):
+        if model is not None:
+            fitted = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "pad_edge_0_1") >= 0
+            material = "fitted" if fitted else "firm"
+        else:
+            model = tc.build(tc.model_directory(None), encoders=True, material=material)
         self.sim = tc.RaisedEdge(model, "wait", offset_mm)
         for _ in range(tc.SETTLE):
             self.sim.step()
@@ -27,6 +30,7 @@ class Operator:
         if self.directory:
             self.directory.mkdir(parents=True, exist_ok=False)
             (self.directory / "steps.jsonl").touch()
+        self.material = material
         self.practice = practice
         self.arms = np.array(self.sim.arm)
         self.meter = tc.TrialMeter(self.sim)
@@ -125,7 +129,7 @@ class Operator:
         for _ in range(100):
             self.meter.advance(self._audit_contacts)
         report = dict(controller="Codex-operated bimanual pose skill", interface="astra_pose_remote",
-                      material="firm", offset_mm=self.offset, steps=self.count,
+                      material=self.material, offset_mm=self.offset, steps=self.count,
                       initial_overhang_height_mm=self.initial, peak_robot_tray_normal_N=self.peak_robot_tray_normal_N,
                       peak_nonhand_slab_normal_N=self.peak_nonhand_slab_normal_N,
                       peak_normal_2ms_N={s: dict(zip(tc.HAND_PARTS, self.substep_hand_peaks[i]))
@@ -141,19 +145,32 @@ TUCK = ((.405, .11, 3), (.445, .104, 5), (.445, .07, 4))
 WITHDRAW = ((.445, .24, 6), (.35, .27, 4))
 
 
-def execute(operator, phase):
+def execute(operator, phase, *, pitch=-.28):
     for x, z, slots in phase:
-        operator.go(x, z, roll=.48, pitch=-.28, slots=slots)
+        operator.go(x, z, roll=.48, pitch=pitch, slots=slots)
+
+
+def tuck(operator):
+    if operator.material == "firm":
+        for phase in (APPROACH, TUCK, WITHDRAW):
+            execute(operator, phase)
+        return
+    # Lower onto the raised edge, then move the loaded palms 65 mm inward.
+    start, travel = .365, .065
+    end = start + travel
+    path = ((.35, .26, 6), (start, .17, 4), (start, .12, 4), (start, .072, 4),
+            (start + travel / 2, .072, 4), (end, .072, 5), (end, .24, 6), (.35, .27, 4))
+    execute(operator, path, pitch=-.2)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offset-mm", type=int, choices=range(10, 41), default=27, metavar="10..40")
+    parser.add_argument("--material", choices=("fitted", "firm"), default="fitted")
     parser.add_argument("--output", type=Path, required=True, help="New directory for the trace and score")
     args = parser.parse_args()
-    operator = Operator(args.offset_mm, directory=args.output)
-    for phase in (APPROACH, TUCK, WITHDRAW):
-        execute(operator, phase)
+    operator = Operator(args.offset_mm, directory=args.output, material=args.material)
+    tuck(operator)
     print(json.dumps(operator.finish(), indent=2))
 
 

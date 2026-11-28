@@ -98,9 +98,15 @@ def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_fri
     contacts = ET.SubElement(root, "contact")
     for i in (1, 2):
         for part in dims["components"]:
-            for geom in slab.findall(".//geom[@type='box']"):
+            for geom in slab.iter("geom"):
+                if geom.get("type") not in ("box", "ellipsoid"):
+                    continue
+                # The edge spring supplies lateral compliance. Firm contact keeps
+                # its lightweight collision strip from sinking into the wood.
+                edge = geom.get("name").startswith("pad_edge_")
+                contact_params = {"solref": ".004 1", "solimp": ".98 .99 .001"} if edge else {"solref": ".01 1"}
                 ET.SubElement(contacts, "pair", geom1=f"panel_{i}_{part['name']}", geom2=geom.get("name"),
-                              condim="3", solref=".01 1",
+                              condim="3", **contact_params,
                               friction=f"{slab_tray_friction} {slab_tray_friction} .01 .001 .001")
     return root
 
@@ -158,7 +164,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rim-height", type=float, default=.798, help="Initial top-rim height, metres (measured .798)")
     parser.add_argument("--headless", action="store_true", help="Simulate five seconds without a window")
-    parser.add_argument("--material", choices=("firm", "legacy"), default="firm")
+    parser.add_argument("--material", choices=("fitted", "firm", "legacy"), default="firm")
     parser.add_argument("--rigid", action="store_true", help="Use the original rigid slab for comparison")
     parser.add_argument("--slab-tray-friction", type=float, default=SLAB_TRAY_FRICTION)
     args = parser.parse_args()

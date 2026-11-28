@@ -1,5 +1,13 @@
 # Two-palm tuck on the G1
 
+## Fitted batt
+
+[Watch the revised 27 mm tuck](../../assets/previews/astra-fitted-tuck.mp4). The default operator now lowers both palms onto the edge and moves them inward by 65 mm under load. With the fitted material and the old joint commands, the edge finishes 110 mm high. With the new motion it is 9 mm high at unloading and seats 0.19 s later. It passed on six more starting offsets (15, 20, 24, 30, 34 and 38 mm) in the same fixed fixture. [Evaluation by offset](fitted-evaluation.json).
+
+The fitted model has 13 spring-loaded edge pads on each side. The unloaded fibre envelope extends 1 mm beyond each long rail, with 450 N/m of lateral stiffness per pad. These are provisional contact assumptions. Batts with the measured average mass still weigh 1.4775 kg.
+
+## Earlier clearance model
+
 [Watch the 27 mm replay](../../assets/previews/astra-palm-tuck.mp4). The near short edge starts 118 mm above the rim. Both open hands sweep forward, press, lift vertically and retract. After withdrawal, the slab rests inside the tray on its backing.
 
 The operator chooses palm poses from two simulated camera views. Inverse kinematics converts each pose into seven absolute joint references per arm using the current joint positions and the fixed pelvis frame. The left arm mirrors the right. Practice can return contact and geometry diagnostics. The recorded test uses a frozen sequence of eight poses, with 36 half-second command slots and a final one-second hold. It assumes a known tray pose, gravity compensation and the simulator’s firm segmented slab model. Finger targets stay fixed. A moving robot or tilted tray would require additional localization and control.
@@ -9,11 +17,13 @@ The operator chooses palm poses from two simulated camera views. Inverse kinemat
 From the repository root, use the Python environment and organizer G1 model described in the [simulator guide](../../sim/README.md). For interactive use, instantiate `Operator(27)` from `sim.astra_operator`. Call `op.look()` for the camera pair, and `op.go(x, z, roll, pitch, y=-0.13, slots=1)` to move. Positions use metres relative to the fixed pelvis and angles use radians. `op.finish()` holds the current targets for one second and scores the trial. Pass a new directory to the constructor to record encoder readings and applied targets.
 
 ```sh
-python -m sim.astra_operator --offset-mm 27 --output .build/astra-demo
+python -m sim.astra_operator --material firm --offset-mm 27 --output .build/astra-demo
 python -m sim.terra_replay .build/astra-demo --ffmpeg ffmpeg
 ```
 
-## Contact and seating
+Omit `--material firm` to try the fitted model and its revised controller.
+
+## Contact and seating on the earlier model
 
 An early stroke reached 256 N against the frame. Another avoided the frame but put 88 N through the wrists against the insulation. Shortening the sweep and changing the pitch cleared both contacts in the tested fixture.
 

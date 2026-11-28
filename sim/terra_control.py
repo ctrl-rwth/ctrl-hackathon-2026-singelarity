@@ -235,7 +235,7 @@ def main():
     parser.add_argument("--steps", type=int, choices=range(1, 65), default=6, metavar="1..64")
     parser.add_argument("--offset-mm", type=int, default=25, choices=range(10, 41), metavar="10..40")
     parser.add_argument("--broad-palms", action="store_true", help="Explicitly request simultaneous palm-pad loading")
-    parser.add_argument("--material", choices=("firm", "legacy"), default="firm")
+    parser.add_argument("--material", choices=("fitted", "firm", "legacy"), default="firm")
     parser.add_argument("--model-dir")
     args = parser.parse_args()
     root = Path(".build/terra")

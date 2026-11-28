@@ -1,0 +1,184 @@
+[
+  {
+    "offset_mm": 15,
+    "broad_palm_seat": true,
+    "final_overhang_height_mm": [
+      0,
+      0
+    ],
+    "peak_robot_tray_normal_N": 0.0,
+    "peak_nonhand_slab_normal_N": 0.0,
+    "peak_normal_2ms_N": {
+      "left": {
+        "palm": 60.51587244925716,
+        "thumb": 4.190272000072804,
+        "other_fingers": 22.966364722078318
+      },
+      "right": {
+        "palm": 58.76871596522845,
+        "thumb": 6.492835912686167,
+        "other_fingers": 23.497328405488332
+      }
+    },
+    "palm_impulse_fraction": {
+      "left": 0.6800462680251776,
+      "right": 0.6752623253381572
+    }
+  },
+  {
+    "offset_mm": 20,
+    "broad_palm_seat": true,
+    "final_overhang_height_mm": [
+      0,
+      0
+    ],
+    "peak_robot_tray_normal_N": 0.0,
+    "peak_nonhand_slab_normal_N": 0.0,
+    "peak_normal_2ms_N": {
+      "left": {
+        "palm": 60.84012538655734,
+        "thumb": 4.144737996696848,
+        "other_fingers": 24.78044570630553
+      },
+      "right": {
+        "palm": 58.56478917662497,
+        "thumb": 6.63475379977417,
+        "other_fingers": 23.399295113797994
+      }
+    },
+    "palm_impulse_fraction": {
+      "left": 0.6828285903006528,
+      "right": 0.6784239482373009
+    }
+  },
+  {
+    "offset_mm": 24,
+    "broad_palm_seat": true,
+    "final_overhang_height_mm": [
+      0,
+      0
+    ],
+    "peak_robot_tray_normal_N": 0.0,
+    "peak_nonhand_slab_normal_N": 0.0,
+    "peak_normal_2ms_N": {
+      "left": {
+        "palm": 60.94206872098921,
+        "thumb": 4.426095647559755,
+        "other_fingers": 23.946909881228645
+      },
+      "right": {
+        "palm": 57.98476214846066,
+        "thumb": 6.584805377989594,
+        "other_fingers": 23.596849233214943
+      }
+    },
+    "palm_impulse_fraction": {
+      "left": 0.6880755013945931,
+      "right": 0.6826003337501333
+    }
+  },
+  {
+    "offset_mm": 27,
+    "broad_palm_seat": true,
+    "final_overhang_height_mm": [
+      0,
+      0
+    ],
+    "peak_robot_tray_normal_N": 0.0,
+    "peak_nonhand_slab_normal_N": 0.0,
+    "peak_normal_2ms_N": {
+      "left": {
+        "palm": 58.9175507914846,
+        "thumb": 4.629295205004197,
+        "other_fingers": 23.435205463109014
+      },
+      "right": {
+        "palm": 57.236665247840776,
+        "thumb": 7.4621456770453625,
+        "other_fingers": 23.95801378049451
+      }
+    },
+    "palm_impulse_fraction": {
+      "left": 0.6908229225654742,
+      "right": 0.681073757760702
+    }
+  },
+  {
+    "offset_mm": 30,
+    "broad_palm_seat": true,
+    "final_overhang_height_mm": [
+      0,
+      0
+    ],
+    "peak_robot_tray_normal_N": 0.0,
+    "peak_nonhand_slab_normal_N": 0.0,
+    "peak_normal_2ms_N": {
+      "left": {
+        "palm": 58.9377828086478,
+        "thumb": 3.740697980662346,
+        "other_fingers": 23.146272329349095
+      },
+      "right": {
+        "palm": 54.96850067864364,
+        "thumb": 5.604383334885984,
+        "other_fingers": 23.146541138382936
+      }
+    },
+    "palm_impulse_fraction": {
+      "left": 0.7042616991257417,
+      "right": 0.686823609925975
+    }
+  },
+  {
+    "offset_mm": 34,
+    "broad_palm_seat": true,
+    "final_overhang_height_mm": [
+      0,
+      0
+    ],
+    "peak_robot_tray_normal_N": 0.0,
+    "peak_nonhand_slab_normal_N": 0.0,
+    "peak_normal_2ms_N": {
+      "left": {
+        "palm": 59.57741142414473,
+        "thumb": 4.313547425504415,
+        "other_fingers": 23.349952781508794
+      },
+      "right": {
+        "palm": 56.11814602609498,
+        "thumb": 6.735696956843032,
+        "other_fingers": 23.350632956487082
+      }
+    },
+    "palm_impulse_fraction": {
+      "left": 0.7004400798056833,
+      "right": 0.6890146484831788
+    }
+  },
+  {
+    "offset_mm": 38,
+    "broad_palm_seat": true,
+    "final_overhang_height_mm": [
+      0,
+      0
+    ],
+    "peak_robot_tray_normal_N": 0.0,
+    "peak_nonhand_slab_normal_N": 0.0,
+    "peak_normal_2ms_N": {
+      "left": {
+        "palm": 58.72215843980563,
+        "thumb": 4.38389640386302,
+        "other_fingers": 23.178772806195813
+      },
+      "right": {
+        "palm": 55.239065397055064,
+        "thumb": 6.600037206800518,
+        "other_fingers": 23.177565168396598
+      }
+    },
+    "palm_impulse_fraction": {
+      "left": 0.7087489950586362,
+      "right": 0.6967994865070886
+    }
+  }
+]

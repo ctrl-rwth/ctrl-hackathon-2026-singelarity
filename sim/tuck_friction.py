@@ -78,19 +78,21 @@ def run(model, targets, *, idle, release_mu=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--friction", type=float, nargs="+", default=[.8, SLAB_TRAY_FRICTION, 2., 3.])
+    parser.add_argument("--material", choices=("firm", "fitted"), default="firm")
+    parser.add_argument("--trace", type=Path, default=TRACE, help="Encoder/target trace from a 27 mm run")
     args = parser.parse_args()
-    targets = [json.loads(line)["target_rad"] for line in TRACE.read_text().splitlines()]
+    targets = [json.loads(line)["target_rad"] for line in args.trace.read_text().splitlines()]
     for mu in args.friction:
         if not np.isfinite(mu) or mu <= 0:
             parser.error("Friction must be finite and positive.")
-        model = tc.build(tc.model_directory(None), friction=mu, encoders=True, material="firm")
+        model = tc.build(tc.model_directory(None), friction=mu, encoders=True, material=args.material)
         for idle in (True, False):
             result = run(model, targets, idle=idle)
-            print(json.dumps(dict(mu=mu, motion="idle" if idle else "recorded", **result)), flush=True)
-        if mu != SLAB_TRAY_FRICTION:
-            model = tc.build(tc.model_directory(None), friction=SLAB_TRAY_FRICTION, encoders=True, material="firm")
+            print(json.dumps(dict(mu=mu, material=args.material, motion="idle" if idle else "recorded", **result)), flush=True)
+        if args.material == "firm" and args.trace.resolve() == TRACE and mu != SLAB_TRAY_FRICTION:
+            model = tc.build(tc.model_directory(None), friction=SLAB_TRAY_FRICTION, encoders=True, material=args.material)
             result = run(model, targets, idle=False, release_mu=mu)
-            print(json.dumps(dict(mu=mu, motion="change_at_release", **result)), flush=True)
+            print(json.dumps(dict(mu=mu, material=args.material, motion="change_at_release", **result)), flush=True)
 
 
 if __name__ == "__main__":

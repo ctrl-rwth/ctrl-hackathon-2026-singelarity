@@ -229,7 +229,7 @@ class RaisedEdge(G1Scene):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir")
-    parser.add_argument("--material", choices=("firm", "legacy"), default="firm")
+    parser.add_argument("--material", choices=("fitted", "firm", "legacy"), default="firm")
     parser.add_argument("--watch", choices=ACTIONS, help="Open one interactive replay")
     parser.add_argument("--offset-mm", type=float, choices=range(10, 41), default=25, metavar="10..40",
                         help="Initial release offset for the replay")
