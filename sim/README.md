@@ -5,6 +5,33 @@ The G1 grasps the flexible slab with two hands. The recovery benchmark tests how
 
 Run these commands from the repository root.
 
+## Start with an aligned two-hand press
+
+In the first task the slab already lines up with the tray. The far end rests on
+the backing and the near end sits slightly high between the side walls. Both
+hands descend, press, and lift. The benchmark compares a scripted vertical stroke
+with waiting from the same pose. A pass requires the whole slab to stay seated
+with the hands clear throughout the last second. The active stroke must also load
+both hands together for at least 0.1 s.
+
+```bash
+.venv/bin/mjpython -m sim.aligned_press --watch press
+.venv/bin/python -m sim.aligned_press
+```
+
+With an initial 20 mm rise, the slab settled to 18.5 mm above the rim before
+the stroke. Waiting left it 6.8 mm high after seven seconds. Pressing seated it
+and left it 0.2 mm high. The 12 mm start also seated under gravity. The 28 mm
+start missed the full hold criterion with the scripted press. This fixture
+uses a provisional 2.1 mm soft contact margin at the two outer sides of the
+near end to approximate fibres contacting the timber across the proxy clearance.
+
+Use the 20 mm start for the first learned skill and compare it against both
+baselines. For later skills, score horizontal alignment independently of seating.
+Test sideways alignment, pulling toward the robot, and pushing away from it with
+separate starts and results. Then combine repositioning with the downward press.
+Corner recovery is a later difficulty level.
+
 ## Raised-edge recovery
 
 The fixed G1 faces the short end of a level tray. The slab settles under gravity with the near end on the rail and the far end on the backing. Both palms approach 26 cm apart. Three scripted baselines share each start: wait, press straight down, or sweep 9 cm inward and press. We sum the normal contact forces on each hand separately. For an active maneuver to pass, all selected hands must exert at least 1 N simultaneously for a total of at least 0.1 seconds, and the whole slab must stay seated without robot contact for the final second. Sampling is at 100 Hz.
