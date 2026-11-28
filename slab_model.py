@@ -132,7 +132,13 @@ MIX_WIDTH_FACTOR = 0.7       # crosswise hinge stiffness of the mix, times Derck
 MIX_LENGTH_FACTOR = 0.8      # lengthwise hinge stiffness of the mix, times Derck's biaxial value
 
 
-def add_mixed_slab(body, dims, deformable=None, *, tendons=None, slab_model=None, width_factor=None, length_factor=None):
+SQUEEZE_STIFFNESS = 60.0     # N/m per outer lane of each section: ~8 N to squeeze a whole edge 1 cm
+SQUEEZE_RANGE = 0.015        # metres each long edge may give inwards
+                             # (both guesses until the rig's push-in measurement)
+
+
+def add_mixed_slab(body, dims, deformable=None, *, tendons=None, slab_model=None, width_factor=None, length_factor=None,
+                   squeeze=None):
     """Derck's "biaxial" slab (sim/flexible_slab.py) with softer crosswise hinges.
 
     His model ties neighbouring sections' crosswise folds together with tendons and damps every
@@ -140,6 +146,12 @@ def add_mixed_slab(body, dims, deformable=None, *, tendons=None, slab_model=None
     times stiffer than the overhang tests suggest for wool that is equally stiff both ways, so a
     slab spanning the cavity hardly sags. Here those hinges (and their damping) are scaled by
     `width_factor` (MIX_WIDTH_FACTOR); everything else is his. Needs the scene's <tendon> element.
+
+    The slab can also give across its width: each outer lane slides inwards against a spring
+    (`squeeze` N/m per lane and section, SQUEEZE_STIFFNESS; 0 turns it off), up to SQUEEZE_RANGE.
+    Without it a slab cannot enter a cavity of its own width: tilted with its far edge in, its
+    52.6 cm cross-section diagonal is wider than the 51.75 cm opening and it jams between the
+    far wall and the near rail, where real wool squashes at the corners and goes in.
     """
     from sim.flexible_slab import add_flexible_slab as derck
     if tendons is None:
@@ -153,6 +165,16 @@ def add_mixed_slab(body, dims, deformable=None, *, tendons=None, slab_model=None
         if factor is not None:
             for key in ("stiffness", "damping"):
                 joint.set(key, str(float(joint.get(key)) * factor))
+    k = SQUEEZE_STIFFNESS if squeeze is None else squeeze
+    if k > 0:
+        for lane_body in list(body.iter("body")):
+            name = lane_body.get("name") or ""
+            if name.startswith("section_") and name.endswith(("_0", "_2")) and name.count("_") == 2:
+                inward = 1.0 if name.endswith("_0") else -1.0           # lane 0 lies at -y, lane 2 at +y
+                low, high = (0.0, SQUEEZE_RANGE) if inward > 0 else (-SQUEEZE_RANGE, 0.0)
+                ET.SubElement(lane_body, "joint", name=f"squeeze_{name[len('section_'):]}", type="slide", axis="0 1 0",
+                              limited="true", range=f"{low} {high}", stiffness=str(k), damping=str(0.05 * k),
+                              armature="0.01")
 
 
 def install():
