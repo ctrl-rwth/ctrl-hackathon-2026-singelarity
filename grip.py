@@ -198,6 +198,7 @@ def main(argv=None):
         return 0
 
     cfg.face = "palm"                                          # the hands travel palm down the whole way
+    cfg.sim_fingers = 0.0                                      # ... and open: check clearances with the fingers as they are
     directory = g.model_directory(cfg.model_dir)
     body = g.Body(directory, cfg.face)
     scene = P.TrayScene(directory, cfg, viewer=cfg.viewer and not on_robot)
@@ -255,7 +256,10 @@ def main(argv=None):
         pause("Hand(s) over the tray, palm down, fingers open. Place the slab under the hand(s) now, then step back.")
         for side in sides:
             touch = P.Touch(palm, cfg, side, args.press)
-            outcome = player.move(downs[side], label=f"down {side}", speed=cfg.press_speed, gain=soft, guard=touch, settle=0.3)
+            # the knots were planned from the hover pose: take only this arm from them, so that a hand that is
+            # already down on the slab stays there while the other one comes down
+            knots = [P.with_arm(player.target, k, side) for k in downs[side]]
+            outcome = player.move(knots, label=f"down {side}", speed=cfg.press_speed, gain=soft, guard=touch, settle=0.3)
             if outcome != "guard":
                 raise g.Abort(f"the {side} hand went all the way down without pressing {args.press:.0f} N on anything")
             result[f"{side}_contact_cm"] = None if touch.contact is None else round(100 * touch.contact, 1)
