@@ -130,6 +130,20 @@ Copy a new version with `scp scripts/pc2_cam_server.py unitree@192.168.123.164:~
 4. Camera: start `pc2_cam_server.py` as above.
 5. `uv run run_policy.py --policy noop --iface enp0s20f0u2 --camera remote --spawn`.
 
+Remote sequence to balance mode (verified 28 Nov 17:23 with a live FSM readout, robot on the gantry):
+
+| Step | Remote | FSM after |
+|---|---|---|
+| boot | - | 0 zero torque |
+| damping | `L2+B` | 1 |
+| locked stand (does NOT balance; feet on floor, rope still loaded) | `L2+Up` | 4 |
+| balance / walk (`ai` mode) | `R2+A` | 802 |
+
+`R2+X` and `R1+X` from FSM 4 do nothing; `R1+Y` gave FSM 501, which just hangs stiff. In 802, `L2+B` was ignored
+(28 Nov 17:45), so the remote has no working damp from balance mode: put the gantry back on and damp from the
+laptop (`LocoClient().Damp()`) before powering off. If the remote reads all zero in `rt/lowstate.wireless_remote`
+it is asleep: press any button.
+
 PC2 facts: Jetson Orin NX, JetPack 5.1.1, Python 3.8 system, conda envs `tv` (py3.10, unitree_sdk2py, rerun 0.20) and `teleimager` (py3.10, pyrealsense2, cv2, zmq). No internet. SSH key from this laptop installed. Serial: 4x FTDI on `/dev/ttyUSB0-3`, hands on USB1/USB2.
 
 ## Localization + walking (tag frame)
