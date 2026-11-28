@@ -364,8 +364,12 @@ def runner_cfg(args):
         actor=RslRlModelCfg(hidden_dims=(128, 128), activation="elu", obs_normalization=False,
                             distribution_cfg={"class_name": "GaussianDistribution", "init_std": 0.6, "std_type": "scalar"}),
         critic=RslRlModelCfg(hidden_dims=(128, 128), activation="elu", obs_normalization=False),
+        # Simulating a sweep costs far more than learning from it, so learn hard from each batch:
+        # with 4096 worlds x 5 sweeps, 10 epochs x 16 minibatches is about 8 updates per 1000
+        # sweeps (Stable-Baselines3 on the CPU does about 40; 5 x 4 here was 1).
         algorithm=RslRlPpoAlgorithmCfg(learning_rate=args.lr, gamma=0.95, lam=0.95, entropy_coef=0.003,
-                                       num_learning_epochs=5, num_mini_batches=4, desired_kl=0.01),
+                                       num_learning_epochs=args.epochs, num_mini_batches=args.minibatches,
+                                       desired_kl=0.01),
         obs_groups={"actor": ("actor",), "critic": ("critic",)}, num_steps_per_env=args.steps_per_env,
         max_iterations=args.iterations, save_interval=args.save_interval, experiment_name="slab_mjlab",
         logger="tensorboard", seed=args.seed)
@@ -544,6 +548,8 @@ def main():
     parser.add_argument("--iterations", type=int, default=400)
     parser.add_argument("--steps-per-env", type=int, default=10, help="sweeps per world per PPO iteration")
     parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--epochs", type=int, default=10, help="train: passes over each batch")
+    parser.add_argument("--minibatches", type=int, default=16, help="train: minibatches per pass")
     parser.add_argument("--save-interval", type=int, default=25)
     parser.add_argument("--out", default="runs/slab_mjlab")
     parser.add_argument("--resume", help="train: checkpoint to continue from")
