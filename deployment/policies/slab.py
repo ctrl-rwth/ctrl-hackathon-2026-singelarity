@@ -328,6 +328,15 @@ class SlabSweepPolicy:
                                                            result["hands"].items() if hand["role"] == "move")
                    + (f", stopped: {result['stopped']}" if result["stopped"] else ""))
 
+    def _recover(self, player):
+        """After a stopped sweep: back to the waiting pose over the tray, the way the arms came.
+
+        A straight move there from wherever an arm stopped is checked against nothing, and it ends
+        up in the player's trail, which release() would later follow back down into the slab. If
+        the arms cannot retrace either, the Abort ends the run and the arms are handed back.
+        """
+        player.back_to(self.layout["transit"][-1], label="recover")
+
     def _sequence(self):
         g, press, slab_policy, cfg = self.g, self.press, self.slab_policy, self.press_cfg
         player = g.Player(self.robot, self.wrist, speed=cfg.speed)
@@ -389,8 +398,7 @@ class SlabSweepPolicy:
                         break
                     if decision.skill == "recover_hover":
                         self._note("router requested recover_hover")
-                        player.target = player.robot.state()[0].copy()
-                        player.move([self.layout["transit"][-1]], label="recover")
+                        self._recover(player)
                         last = time.time()
                         continue
                     if decision.skill == "finish_press":
@@ -416,8 +424,7 @@ class SlabSweepPolicy:
                             recent_sweeps.append({"sweep": number, "skill": decision.skill, "covered_cm": 0.0,
                                                   "stopped": str(problem), "aborted": True, "delta_cm": 0.0})
                             self._note(f"sweep {number} primitive guard triggered ({problem}): recovering to hover")
-                            player.target = player.robot.state()[0].copy()
-                            player.move([self.layout["transit"][-1]], label="recover")
+                            self._recover(player)
                         prev_pose, last_action = pose3, np.zeros(4, dtype=np.float32)
                         last = time.time()
                         continue
@@ -482,8 +489,7 @@ class SlabSweepPolicy:
                     recent_sweeps.append({"sweep": number, "skill": active_skill, "covered_cm": 0.0,
                                           "stopped": str(problem), "aborted": True, "delta_cm": 0.0})
                     self._note(f"sweep {number} guard triggered ({problem}): recovering to hover")
-                    player.target = player.robot.state()[0].copy()
-                    player.move([self.layout["transit"][-1]], label="recover")
+                    self._recover(player)
                 last = time.time()
             else:
                 self._note("out of sweeps" if has_policy else "no policy file set: waiting pose only")

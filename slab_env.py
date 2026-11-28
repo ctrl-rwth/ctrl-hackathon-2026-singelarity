@@ -730,7 +730,7 @@ def main():
     parser.add_argument("--hands", type=int, choices=(1, 2), default=1, help="Hands per sweep for the random and planner "
                         "baselines and for training; a policy brings its own (4 or 8 outputs)")
     parser.add_argument("--stop-tolerance", metavar="ALONG_CM,YAW_DEG,ACROSS_LOW_CM,ACROSS_HIGH_CM",
-                        help="The stop rule's limits for this run instead of slab_policy's (2,3,-4,0.5)")
+                        help="The stop rule's limits for this run instead of slab_policy's (1,2,-2.5,0.5)")
     parser.add_argument("--confidence", type=float, default=0.5, help="act: how good the pose is, for six-input policies")
     parser.add_argument("--candidates", type=int, default=16, help="Sweeps the planner tries per decision")
     parser.add_argument("--sample", action="store_true", help="Policy: draw each sweep from its distribution instead of "
