@@ -37,16 +37,23 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-import mujoco
 import numpy as np
-
-from viz.mjrr import DEFAULT_RGBA, GEOM, Skin, _simplify
 
 REPO = Path(__file__).resolve().parent.parent
 PLAYER = Path(__file__).resolve().parent / "web_player.html"
-KINDS = {GEOM.mjGEOM_PLANE: "plane", GEOM.mjGEOM_BOX: "box", GEOM.mjGEOM_SPHERE: "sphere",
-         GEOM.mjGEOM_ELLIPSOID: "ellipsoid", GEOM.mjGEOM_CAPSULE: "capsule", GEOM.mjGEOM_CYLINDER: "cylinder",
-         GEOM.mjGEOM_MESH: "mesh"}
+# MuJoCo (and viz.mjrr, which needs rerun) are imported only for recording: serving needs neither.
+mujoco = None
+
+
+def _load():
+    global mujoco, DEFAULT_RGBA, GEOM, Skin, _simplify, KINDS
+    if mujoco is None:
+        import mujoco as mj
+        from viz.mjrr import DEFAULT_RGBA, GEOM, Skin, _simplify    # noqa: F811
+        mujoco = mj
+        KINDS = {GEOM.mjGEOM_PLANE: "plane", GEOM.mjGEOM_BOX: "box", GEOM.mjGEOM_SPHERE: "sphere",
+                 GEOM.mjGEOM_ELLIPSOID: "ellipsoid", GEOM.mjGEOM_CAPSULE: "capsule",
+                 GEOM.mjGEOM_CYLINDER: "cylinder", GEOM.mjGEOM_MESH: "mesh"}
 
 
 class Scene:
@@ -164,6 +171,7 @@ class Recorder:
     """Records every MjData that gets stepped while installed (as viz.mjrr.Recorder)."""
 
     def __init__(self, fps=30, groups=(0, 1, 2), collision=False, scenes=12):
+        _load()
         self.fps, self.groups, self.collision, self.scenes = fps, tuple(groups), collision, scenes
         self.streams, self.skipped, self._real = {}, set(), {}
         self.meshes, self.mesh_keys = [], {}
