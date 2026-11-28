@@ -9,6 +9,7 @@ two-hand press on the raised near part at 20 N, then at 35 N."""
 import sys, numpy as np, mujoco
 from multiprocessing import Pool
 
+FRICTION = 2.0 if "--mu2" in sys.argv else 1.3        # timber; 2.0 stops the creep the rig doesn't show
 GIVES = {"full": ((0.3, 0.95, 0.02, 0.5, 2.0), (0.02, 1.0)),
          "half": ((0.6, 0.95, 0.01, 0.5, 2.0), (0.02, 1.0)),
          "none": ((0.9, 0.95, 0.001, 0.5, 2.0), (0.02, 1.0))}
@@ -43,7 +44,7 @@ def run(task):
     for test in ("T1", "T2"):
         env = se.SlabEnv("front", noise=False, slab="mix", hands=2); env.reset(seed=0, case="toward")
         m, d = env.model, env.data
-        m.geom_friction[env.tray_geoms, 0] = 1.3
+        m.geom_friction[env.tray_geoms, 0] = FRICTION
         hands(env, sp, 20.0)
         mujoco.mj_resetData(m, d)
         across, yaw = (0.0, 0.0) if test == "T1" else (-0.03, np.radians(3))
@@ -64,7 +65,9 @@ def run(task):
 
 if __name__ == "__main__":
     tasks = [(g, k, w) for g in ("full", "half", "none") for k in (60.0, 250.0) for w in (-4, 0, 6)]
-    if "--wide" in sys.argv:                            # stiff across, stiff edges, slab wider than the cavity
+    if "--mu2" in sys.argv:                             # the calibrated slab at timber friction 2.0
+        tasks = [("full", 250.0, 6, 2.0), ("full", 250.0, 10, 2.0), ("full", 250.0, 6, 5.0)]
+    elif "--wide" in sys.argv:                            # stiff across, stiff edges, slab wider than the cavity
         tasks = [("full", k, w, a) for a in (2.0, 5.0) for k in (250.0, 500.0) for w in (6, 10)] + [("none", 250.0, w, 2.0) for w in (6, 10)]
     elif "--stiff" in sys.argv:                           # stiffer across: the rig slab bends less than the model
         tasks = [(g, k, w, a) for a in (0.7, 2.0, 5.0) for g in ("full", "none") for k in (60.0, 250.0) for w in (-4, 0)]
