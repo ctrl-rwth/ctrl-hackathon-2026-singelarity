@@ -194,19 +194,20 @@ def plan_contact(gym, grid, hand, xy, surface, *, check_hover=False):
     return best
 
 
-def choose_slide_patches(gym, grid, points, z, xy, surface, plans):
+def choose_slide_patches(gym, grid, points, z, xy, surface, plans, frame):
     # Vary each palm patch independently along the visible near edge.
     # A patch can be reachable even when the adjacent wrist or elbow
     # would hit the overhang first.
+    local_points = (points-gym.target) @ frame
     for hand, side in enumerate((-1, 1)):
         for span in (.13, .27):
-            x = gym.target[0] + side*span
-            band = np.abs(points[:,0]-x) < .035
+            x = side*span
+            band = np.abs(local_points[:,0]-x) < .035
             if band.sum() < 30:
                 continue
-            edge = np.percentile(points[band,1], 4)
+            edge = np.percentile(local_points[band,1], 4)
             for inset in (.035, .10, .16):
-                patch = np.array([x, edge+inset])
+                patch = gym.target + np.array([x, edge+inset]) @ frame.T
                 values = z[np.linalg.norm(points-patch, axis=1)<.035]
                 if len(values) < 8:
                     continue

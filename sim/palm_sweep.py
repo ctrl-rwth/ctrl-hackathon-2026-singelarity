@@ -1,4 +1,4 @@
-"""Two-palm corrections from the long side, using a calibrated depth survey."""
+"""Two-palm corrections from a planted stance, using a calibrated depth survey."""
 import mujoco
 import numpy as np
 
@@ -9,8 +9,11 @@ from .palm_clearance import SlabClearance, choose_slide_patches, plan_contact
 
 
 def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clearance=False, encoder_slide=False):
-    if gym.stance != "front":
-        raise ValueError("palm-sweep requires the long-side stance")
+    end = gym.stance != "front"
+    if end and not (encoder_slide and plan_clearance):
+        raise ValueError("Short-end palm sweeps require the guarded encoder controller")
+    sign = 1 if gym.stance == "left-end" else -1
+    frame = np.array([[0., sign], [-sign, 0.]]) if end else np.eye(2)
     gym.peak_hand = np.zeros(2)
     gym.peak_tray = 0.
     rotations = gym.orientation.copy()
@@ -33,7 +36,7 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
         c, s = np.cos(yaw), np.sin(yaw)
         local = np.array([[-.25,-.19],[.25,-.19]])
         xy = center + local @ np.array([[c,s],[-s,c]])
-        if follow_surface:
+        if follow_surface and not end:
             # Choose visible patches nearest the parked hands. A centre-relative
             # patch moves out of arm reach when the slab shifts away or yaws.
             for hand in range(2):
@@ -43,14 +46,11 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
                     low, high = np.percentile(candidates[:,1], [5,95])
                     if high-low > .06:
                         xy[hand] = [desired[0], np.clip(desired[1], low+.03, high-.03)]
-            # Preserve the location of each new patch in slab coordinates so a
-            # rotation about the observed centre commands the right correction.
-            local = (xy-center) @ np.array([[c,-s],[s,c]])
         patches = [z[np.linalg.norm(points-p, axis=1)<.045] for p in xy]
-        if min(map(len,patches)) < 8:
+        if not end and min(map(len,patches)) < 8:
             trace.append(dict(result="insufficient depth"))
             break
-        surface = np.array([np.median(p) for p in patches])
+        surface = np.zeros(2) if end else np.array([np.median(p) for p in patches])
         row = dict(offset_mm=((center-target)*1000).round(1).tolist(),
                    yaw_deg=round(np.degrees(yaw),1))
         trace.append(row)
@@ -58,9 +58,10 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
         if plan_clearance:
             grid = SlabClearance(gym, points, z, include_shoulders=encoder_slide,
                                  pad_cells=1 if encoder_slide else 0)
-            plans = [plan_contact(gym, grid, h, xy[h], surface[h], check_hover=encoder_slide) for h in range(2)]
+            plans = [None, None] if end else [
+                plan_contact(gym, grid, h, xy[h], surface[h], check_hover=encoder_slide) for h in range(2)]
             if encoder_slide:
-                choose_slide_patches(gym, grid, points, z, xy, surface, plans)
+                choose_slide_patches(gym, grid, points, z, xy, surface, plans, frame)
                 row["patch_xy_m"] = (xy-gym.target).round(3).tolist()
             if any(p is None for p in plans):
                 row["result"] = "palm outside observed slab"

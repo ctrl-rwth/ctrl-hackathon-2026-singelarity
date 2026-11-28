@@ -72,6 +72,8 @@ def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=
                 blocked = not directions.any()
             else:
                 blocked = any(grid.gaps(gym.ik, side, protected_only=True)[1] < .008 for side in moving)
+                if gym.stance != "front":
+                    blocked = blocked or any(grid.face_obstruction(gym.ik, side) for side in moving)
             if blocked:
                 trace.append(dict(result="non-palm link near slab"))
                 break
@@ -98,11 +100,16 @@ def lower_palms(gym, grid, row):
     row["descent_steps"] = []
     down = np.array([[0.,0.,-1.]]*2)
     stalls = 0
+    # At the short end the wrists descend across the end rail. Smaller
+    # increments reserve room for tracking error during that approach.
+    short_end = gym.stance != "front"
+    max_drop = .005 if short_end else .008
+    wrist_reserve = .012 if short_end else .008
     for _ in range(36):
         gaps = np.array([grid.gaps(gym.data, hand)[:2] for hand in range(2)])
         protected = np.array([grid.gaps(gym.data, hand, protected_only=True)[1] for hand in range(2)])
-        drop = np.minimum.reduce([gaps[:,0]+.008, gaps[:,1]+.004, protected-.008])
-        drop = np.where(np.isfinite(gaps[:,0]), np.clip(drop, 0., .008), 0.)
+        drop = np.minimum.reduce([gaps[:,0]+.008, gaps[:,1]+.004, protected-wrist_reserve])
+        drop = np.where(np.isfinite(gaps[:,0]), np.clip(drop, 0., max_drop), 0.)
         if drop.max() < .004:
             break
         before_z = gym.data.site_xpos[gym.palms,2].copy()

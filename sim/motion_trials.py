@@ -60,7 +60,7 @@ def attempt(gym, renderer, motion, decisions):
 def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False, matched_idle=False, front_distance=.60625, end_distance=.98):
     end = kind == "caught-end" or motion in ("push-only", "push-or-pat", "push-and-tuck", *END_GLIDES)
     stance = stance or ("left-end" if end else "front")
-    gym = FrontGym(1.4, camera_background=True, gentle=stance!="front" and motion not in END_GLIDES, stance=stance, end_distance=end_distance, standing=standing, front_distance=front_distance)
+    gym = FrontGym(1.4, camera_background=True, gentle=stance!="front" and motion not in (*END_GLIDES, "palm-slide"), stance=stance, end_distance=end_distance, standing=standing, front_distance=front_distance)
     set_rim_test_solver(gym.model)
     row = dict(seed=seed, family=kind, stance=stance, base="standing" if standing else "fixed", motion=motion, start_range="wide" if wide else "standard", completed=False)
     if stance == "front":
@@ -149,7 +149,8 @@ def main():
     if not np.isfinite(args.front_distance) or args.front_distance <= 0:
         parser.error("Front distance must be positive and finite")
     end_motion = any(m.startswith("push-") or m in END_GLIDES for m in args.motions)
-    if set(FRONT_MOTIONS).intersection(args.motions) and (end_motion or "caught-end" in args.families or args.stance in ("left-end","right-end")):
+    if (set(FRONT_MOTIONS)-{"palm-slide"}).intersection(args.motions) and (
+            end_motion or "caught-end" in args.families or args.stance in ("left-end","right-end")):
         parser.error("Run long-side palm skills from the front stance")
     if args.stance == "front" and (end_motion or "caught-end" in args.families):
         parser.error("Short-end skills and fixtures require an end stance")
