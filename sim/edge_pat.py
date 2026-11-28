@@ -1,6 +1,37 @@
 """Short-end G1 skill driven by visible edge position and top-surface heights."""
 
+import mujoco
 import numpy as np
+
+
+def _slide_palms(gym, stroke, sign, waypoints, trace):
+    # Keep the servo preload from the descent. Re-solving an absolute
+    # wrist pose under load can rewind the shoulders before the palms advance.
+    for _ in range(6):
+        positions = gym.data.site_xpos[gym.palms].copy()
+        remaining = stroke - positions
+        if np.max(np.linalg.norm(remaining, axis=1)) < .004:
+            break
+        command = gym.data.ctrl.copy()
+        planned = []
+        for side, arm in enumerate(gym.arm):
+            mujoco.mj_jacSite(gym.model, gym.data, gym.jac_pos, gym.jac_rot, gym.palms[side])
+            dofs = gym.model.jnt_dofadr[gym.joints[arm]]
+            jac = np.vstack((gym.jac_pos[:, dofs], .15*gym.jac_rot[:, dofs]))
+            twist = np.r_[remaining[side], np.zeros(3)]
+            step = jac.T @ np.linalg.solve(jac @ jac.T + .0004*np.eye(6), twist)
+            step *= min(1., .035 / max(np.max(abs(step)), 1e-9))
+            low, high_limit = gym.joint_guard.command[arm].T
+            command[arm] = np.clip(command[arm]+step, low, high_limit)
+            planned.append(-sign*(jac[0] @ (command[arm]-gym.data.ctrl[arm])))
+        waypoints.append(gym.data.ctrl.copy())
+        gym.move_joints(command, 400, increment=.035)
+        travel = -sign*(gym.data.site_xpos[gym.palms,0] - positions[:,0])
+        trace.append(dict(planned_mm=np.round(1000*np.array(planned),1).tolist(),
+                          actual_mm=np.round(1000*travel,1).tolist()))
+        if np.min(travel) < .001:
+            break
+    return np.max(np.linalg.norm(stroke-gym.data.site_xpos[gym.palms], axis=1)) < .004
 
 
 def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, trace=None):
@@ -93,7 +124,8 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, trace=None
             row["requested_inward_mm"] = round(1000*inward, 1)
             stroke = before.copy()
             stroke[:,0] -= sign*inward
-            reached = go(stroke, max_segments=1, increment=.035)
+            row["stroke_steps"] = []
+            reached = _slide_palms(gym, stroke, sign, waypoints, row["stroke_steps"])
             delta = gym.data.site_xpos[gym.palms] - before
             row["achieved_inward_mm"] = (-1000*sign*delta[:,0]).round(1).tolist()
         if not pat and reached:
