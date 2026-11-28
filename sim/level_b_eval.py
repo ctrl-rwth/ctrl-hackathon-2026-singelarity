@@ -55,7 +55,7 @@ def add_level_b_scene(cfg, slab_model="mix", friction=DEFAULT_FRICTION):
             ET.SubElement(frame, "geom", name=name, type="box", pos=" ".join(f"{v:.4f}" for v in centre),
                           size=" ".join(f"{v / 2:.4f}" for v in size), rgba=rgba,
                           contype="1", conaffinity="3", priority="1",
-                          friction=f"{friction} .01 .001", solref="0.012 1.0", solimp="0.7 0.98 0.008 0.5 2")
+                          friction=f"{friction} .01 .001", solref="0.02 1.0", solimp="0.3 0.95 0.02 0.5 2")
 
         for index, offset in enumerate((0.0, width + cfg.tray_gap), start=1):
             timber, osb, rail_z = "0.86 0.74 0.52 1", "0.80 0.70 0.45 1", cfg.rim_height - depth / 2

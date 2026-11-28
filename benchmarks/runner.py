@@ -47,8 +47,9 @@ from sim.flexible_slab import SEGMENTS, add_flexible_slab
 from sim.panel_scene import ASSETS, SLAB_TRAY_FRICTION, vec
 import slab_policy
 
-SOFT_TRAY_SOLREF = "0.012 1.0"
-SOFT_TRAY_SOLIMP = "0.7 0.98 0.008 0.5 2"
+# Calibrated for Juell's js/slab-calib 10 mm oversize mix slab (matches slab_env.py tray give).
+SOFT_TRAY_SOLREF = "0.02 1.0"
+SOFT_TRAY_SOLIMP = "0.3 0.95 0.02 0.5 2"
 
 
 def _add_slab(body, dims, deformable, tendons, slab_model: str) -> str:
