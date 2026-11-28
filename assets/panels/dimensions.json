@@ -115,6 +115,11 @@
       ]
     }
   ],
+  "slab_timber_tilt_test": {
+    "slip_angle_deg": 54.0,
+    "static_friction_mu": 1.376,
+    "notes": "Slab placed on top of tray timber side rail and tilted until it glided down at 54 deg."
+  },
   "texture_sources": [
     "IMG_3457.jpg",
     "IMG_3462.jpg"

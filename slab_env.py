@@ -82,7 +82,7 @@ for key in ("outer_length", "outer_width", "inner_length", "inner_width", "cavit
 HAND = np.array([0.045, 0.045, 0.06])         # half-sizes of the block that stands in for a hand
 SPEED = 0.10                                  # sweep speed, m/s
 PUSH, PRESS = 25.0, 20.0                      # most the hand pushes sideways and downwards, newtons (matches press.py 20 N abort)
-RANGES = {"timber_friction": (0.4, 0.9),      # slab on the rims and walls            (unmeasured)
+RANGES = {"timber_friction": (1.1, 1.65),     # slab on timber: measured tilt slip at 54 deg -> mu_s = tan(54 deg) = 1.38
           "hand_friction": (0.6, 1.4),        # hand on slab                          (unmeasured)
           "mass": (0.95, 1.05),               # times 1.478 kg; the two weighed slabs differ by 5%
           "pad_stiffness": (0.7, 1.4),        # times the value from the bottle test

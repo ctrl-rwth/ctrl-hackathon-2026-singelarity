@@ -16,8 +16,8 @@ from .flexible_slab import add_flexible_slab
 ASSETS = Path(__file__).resolve().parents[1] / "assets/panels"
 
 
-# Provisional sliding coefficient for slab contact with OSB and timber.
-SLAB_TRAY_FRICTION = 1.4
+# Measured static friction coefficient from 54 deg timber-rail tilt slip test: tan(54 deg) = 1.376.
+SLAB_TRAY_FRICTION = 1.38
 
 
 def vec(values):
