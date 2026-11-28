@@ -560,6 +560,352 @@ def square_push(player, hand, checker, cfg, layout, across_m=-0.03, length=0.12,
     return result
 
 
+# ---------------------------------------------------------------------------
+# Human-style continuous 3-phase bimanual choreography (mirrors booth_24 / booth_30)
+# ---------------------------------------------------------------------------
+def _solve_bimanual_point(hand, checker, cfg, seed_q, left_ai_h, right_ai_h, rng=None,
+                          waist_fixed=True):
+    """Solve collision-free bimanual 17-DOF pose for left/right `(along, inward, height)` targets."""
+    rng = np.random.default_rng(0) if rng is None else rng
+    band = np.radians(cfg.fingers_up_deg)
+    bank = np.radians(8)
+    targets = {
+        "left": press.tray_point(cfg, *left_ai_h),
+        "right": press.tray_point(cfg, *right_ai_h),
+    }
+
+    q = np.array(seed_q, float)
+    solved_arms = {}
+    for side in ("left", "right"):
+        pose, err, viol = hand.solve(
+            side, targets[side], q, fingers_up=band, bank=bank,
+            heading=(1.0, 0.0), posture=q, iterations=80,
+        )
+        if err <= press.REACHED and viol <= 0.025 and checker.clear(press.with_arm(q, pose, side)):
+            solved_arms[side] = pose[g.SIDES[side]]
+            continue
+        # Fallback: multi-start candidates near current seed
+        cands = press.candidates(hand, checker, cfg, side, targets[side], q, q, rng, starts=20, twist=0.0)
+        if not cands:
+            return None
+        solved_arms[side] = cands[0][g.SIDES[side]]
+
+    out = q.copy()
+    if waist_fixed:
+        out[:3] = seed_q[:3]
+    out[g.SIDES["left"]] = solved_arms["left"]
+    out[g.SIDES["right"]] = solved_arms["right"]
+    if not checker.clear(out):
+        return None
+    return out
+
+
+def _plan_bimanual_cartesian(hand, checker, cfg, q_start, left_from, left_to, right_from, right_to,
+                             step=0.015, rng=None, stop_on_fail=False):
+    """Plan a continuous warm-started bimanual Cartesian line segment in `(along, inward, height)`."""
+    l0, l1 = np.asarray(left_from, float), np.asarray(left_to, float)
+    r0, r1 = np.asarray(right_from, float), np.asarray(right_to, float)
+    dist = max(float(np.linalg.norm(l1 - l0)), float(np.linalg.norm(r1 - r0)))
+    n_steps = max(1, int(np.ceil(dist / step)))
+    path = []
+    q = np.array(q_start, float)
+    for k in range(1, n_steps + 1):
+        t = k / n_steps
+        lt = l0 + t * (l1 - l0)
+        rt = r0 + t * (r1 - r0)
+        q_next = _solve_bimanual_point(hand, checker, cfg, q, lt, rt, rng=rng)
+        if q_next is None:
+            if stop_on_fail:
+                break
+            return None
+        path.append(q_next)
+        q = q_next
+    return path
+
+
+def _near_edge_inward(tray_along, pose):
+    """Estimate the batt's near-edge `inward` coordinate (m from near inner wall) at `tray_along`."""
+    along_m, across_m, yaw_rad = float(pose[0]), float(pose[1]), float(pose[2])
+    half_w = press.TRAY["inner_width"] / 2.0
+    # Batt center in (tray_along, inward): tray_along = -slab_policy_x = -along_m
+    batt_tray_along = -along_m
+    batt_inward = half_w + across_m
+    # Batt long axis rotated by +yaw_rad shifts +tray_along toward -inward
+    s = float(tray_along) - batt_tray_along
+    inward_centerline = batt_inward - s * float(np.sin(yaw_rad))
+    return inward_centerline - half_w * float(np.cos(yaw_rad))
+
+
+def human_place_sequence(player, hand, checker, cfg, layout, start_pose, rng=None,
+                         read_pose_fn=None, on_snapshot=None):
+    """Execute Derck's continuous 3-phase bimanual placement choreography (mirrors booth_24 / booth_30).
+
+    Unlike the discrete primitive showcase, both hands stay together and stay LOW (+4–5 cm clearance)
+    between phases with ZERO full retract to `ready` until ONE single clean lift at the very end:
+      Phase 1 -- Full-edge wrap grip + bimanual pull/push/turn: approach the overhanging near edge
+                 at low height with wide-open fingers (0.05) to wrap around the slab's depth,
+                 clamp (1.15), square yaw and push/pull the batt cleanly over the cavity, release.
+      Phase 2 -- Low-clearance continuous double-hand quick pats + square nudge: lift only ~4.5 cm,
+                 perform 2 quick synchronized bimanual pats + inward square nudge into the far wall.
+      Phase 3 -- Wide bimanual center-to-outward spread-flatten: glide low to center (x = +-0.14 m),
+                 press both open palms down and sweep smoothly outward (+-0.14 -> +-0.34 m) while
+                 pressing down, then perform ONE clean lift back to `ready`.
+    """
+    rng = np.random.default_rng(0) if rng is None else rng
+    ready = layout["ready"].copy()
+    soft = np.ones(17)
+    soft[g.SIDES["left"]] = cfg.press_gain
+    soft[g.SIDES["right"]] = cfg.press_gain
+
+    aborts = 0
+    phases = {}
+
+    def _snap(tag):
+        if on_snapshot is not None:
+            on_snapshot(tag)
+
+    def _cur_pose():
+        return read_pose_fn() if read_pose_fn is not None else start_pose
+
+    def _make_touch_guard(limit_n):
+        touches = [press.Touch(hand, cfg, s, float(limit_n)) for s in ("left", "right")]
+
+        def _guard(q, q_des, kp):
+            res = [t(q, q_des, kp) for t in touches]
+            return max(r[0] for r in res), any(r[1] for r in res)
+
+        return _guard
+
+    def _move_bimanual(q_cur, l_from, l_to, r_from, r_to, label, speed, gain=soft,
+                       guard=None, settle=0.04, step=0.015, stop_on_fail=False):
+        nonlocal aborts
+        path = _plan_bimanual_cartesian(
+            hand, checker, cfg, q_cur, l_from, l_to, r_from, r_to,
+            step=step, rng=rng, stop_on_fail=stop_on_fail,
+        )
+        if not path:
+            # Fallback: try direct joint-space route to target pose
+            q_end = _solve_bimanual_point(hand, checker, cfg, q_cur, l_to, r_to, rng=rng)
+            if q_end is not None:
+                path = checker.route(q_cur, q_end, slab=False)
+        if not path:
+            aborts += 1
+            return q_cur, "plan_failed"
+        try:
+            outcome = player.move(path, label=label, speed=speed, gain=gain, guard=guard, settle=settle)
+            return path[-1].copy(), outcome
+        except g.Abort:
+            aborts += 1
+            return player.robot.state()[0].copy(), "abort"
+
+    # Compute current hand (along, inward, height) from ready pose
+    q_cur = ready.copy()
+    along_m, across_m, yaw_rad = [float(v) for v in _cur_pose()]
+
+    # ------------------------------------------------------------------
+    # PHASE 1: Full-edge wrap grip + bimanual pull/push/turn into cavity
+    # ------------------------------------------------------------------
+    # Approach the overhanging near edge at low height (h ~ 0.045 m) with wide-open fingers
+    # so the hand wraps around the slab's depth (fingers against/under edge, palm/thumb over top).
+    x_p1 = 0.24
+    l_along_1, r_along_1 = +x_p1, -x_p1
+    edge_l = _near_edge_inward(l_along_1, (along_m, across_m, yaw_rad))
+    edge_r = _near_edge_inward(r_along_1, (along_m, across_m, yaw_rad))
+    # Start slightly outside each side's near edge, clamped to comfortable reachable front zone
+    inw_start_l = float(np.clip(edge_l - 0.025, -0.075, 0.04))
+    inw_start_r = float(np.clip(edge_r - 0.025, -0.075, 0.04))
+    h_entry = 0.145
+    h_wrap = 0.045
+
+    _set_hand_fingers(player, "both", 0.05, thumb_pitch=0.0, thumb_yaw=0.10, hold_s=0.08, gain=soft)
+
+    # Single initial move from ready to just above the near edge
+    l_above = (l_along_1, inw_start_l, h_entry)
+    r_above = (r_along_1, inw_start_r, h_entry)
+    q_above = _solve_bimanual_point(hand, checker, cfg, ready, l_above, r_above, rng=rng)
+    if q_above is not None:
+        to_above = checker.route(ready, q_above, slab=False) or [q_above]
+        player.move(to_above, label="p1_approach_edge", speed=cfg.speed, gain=soft, settle=0.04)
+        q_cur = to_above[-1].copy()
+
+    # Descend straight down around the overhanging near edge with wide-open fingers
+    l_wrap = (l_along_1, inw_start_l, h_wrap)
+    r_wrap = (r_along_1, inw_start_r, h_wrap)
+    q_cur, out_down = _move_bimanual(
+        q_cur, l_above, l_wrap, r_above, r_wrap,
+        label="p1_wrap_down", speed=cfg.press_speed * 1.15, gain=soft,
+        guard=_make_touch_guard(42.0), settle=0.06,
+    )
+
+    # Slide 3.5 cm onto/around the edge depth so fingers + palm cradle the batt edge
+    inw_grip_l = float(np.clip(inw_start_l + 0.035, -0.05, 0.08))
+    inw_grip_r = float(np.clip(inw_start_r + 0.035, -0.05, 0.08))
+    l_grip = (l_along_1, inw_grip_l, h_wrap)
+    r_grip = (r_along_1, inw_grip_r, h_wrap)
+    q_cur, _ = _move_bimanual(
+        q_cur, l_wrap, l_grip, r_wrap, r_grip,
+        label="p1_wrap_engage", speed=cfg.press_speed, gain=soft, settle=0.05,
+    )
+    _snap("p1_wrap_grip")
+
+    # Actively clamp all 6 Inspire motors around the edge depth
+    _set_hand_fingers(player, "both", 1.15, thumb_pitch=0.45, thumb_yaw=0.80, hold_s=0.18, gain=soft)
+
+    # Pull/push/turn BOTH hands together to a squared target line inside the cavity
+    # Both hands finish at the same inward target -> naturally zeroes yaw AND pushes overhang in!
+    inw_sq_target = float(np.clip(max(inw_grip_l, inw_grip_r) + 0.075, 0.06, 0.145))
+    along_shift = float(np.clip(along_m * 0.70, -0.06, 0.06))
+    l_sq = (float(np.clip(l_along_1 + along_shift, 0.14, 0.34)), inw_sq_target, h_wrap + 0.008)
+    r_sq = (float(np.clip(r_along_1 + along_shift, -0.34, -0.14)), inw_sq_target, h_wrap + 0.008)
+    q_cur, out_p1 = _move_bimanual(
+        q_cur, l_grip, l_sq, r_grip, r_sq,
+        label="p1_square_pull_in", speed=cfg.press_speed, gain=soft, settle=0.12, stop_on_fail=True,
+    )
+    _snap("p1_after_turn")
+
+    # Release clamp and lift ONLY +4.5 cm (NO full retract to ready!)
+    _set_hand_fingers(player, "both", 0.20, thumb_pitch=0.08, thumb_yaw=0.18, hold_s=0.08, gain=soft)
+    h_low1 = l_sq[2] + 0.048
+    l_lift1 = (l_sq[0], l_sq[1], h_low1)
+    r_lift1 = (r_sq[0], r_sq[1], h_low1)
+    q_cur, _ = _move_bimanual(
+        q_cur, l_sq, l_lift1, r_sq, r_lift1,
+        label="p1_low_lift", speed=cfg.speed * 0.85, gain=soft, settle=0.03,
+    )
+    phases["phase1_wrap_square"] = {"outcome": out_p1, "pose": [round(v, 4) for v in _cur_pose()]}
+
+    # ------------------------------------------------------------------
+    # PHASE 2: Low-clearance continuous double-hand quick pats + square nudge
+    # ------------------------------------------------------------------
+    # Stay LOW (~4.5 cm above batt) and glide smoothly to symmetric pat positions
+    x_p2 = 0.20
+    inw_p2 = 0.11
+    h_pat_hover = 0.095
+    h_pat_down1 = 0.030
+    h_pat_down2 = 0.015
+    tap_speed = min(cfg.speed, 0.44)
+
+    _set_hand_fingers(player, "both", 0.25, thumb_pitch=0.10, thumb_yaw=0.20)
+    l_p2_hov = (+x_p2, inw_p2, h_pat_hover)
+    r_p2_hov = (-x_p2, inw_p2, h_pat_hover)
+    q_cur, _ = _move_bimanual(
+        q_cur, l_lift1, l_p2_hov, r_lift1, r_p2_hov,
+        label="p2_glide_pat", speed=cfg.speed * 0.85, gain=soft, settle=0.02,
+    )
+
+    # Quick synchronized Pat 1 (down -> low +4.5 cm lift)
+    l_pat1 = (+x_p2, inw_p2, h_pat_down1)
+    r_pat1 = (-x_p2, inw_p2, h_pat_down1)
+    q_cur, _ = _move_bimanual(
+        q_cur, l_p2_hov, l_pat1, r_p2_hov, r_pat1,
+        label="p2_pat1_down", speed=tap_speed, gain=soft,
+        guard=_make_touch_guard(36.0), settle=0.04,
+    )
+    _snap("p2_pat1")
+
+    h_pat_hover2 = 0.075
+    l_p2_hov2 = (+x_p2, inw_p2 + 0.01, h_pat_hover2)
+    r_p2_hov2 = (-x_p2, inw_p2 + 0.01, h_pat_hover2)
+    q_cur, _ = _move_bimanual(
+        q_cur, l_pat1, l_p2_hov2, r_pat1, r_p2_hov2,
+        label="p2_pat1_up", speed=tap_speed, gain=soft, settle=0.02,
+    )
+
+    # Quick synchronized Pat 2 + continuous inward square nudge into the far wall
+    l_pat2 = (+x_p2, inw_p2 + 0.01, h_pat_down2)
+    r_pat2 = (-x_p2, inw_p2 + 0.01, h_pat_down2)
+    q_cur, _ = _move_bimanual(
+        q_cur, l_p2_hov2, l_pat2, r_p2_hov2, r_pat2,
+        label="p2_pat2_down", speed=tap_speed, gain=soft,
+        guard=_make_touch_guard(38.0), settle=0.04,
+    )
+
+    l_nudge = (+x_p2, inw_p2 + 0.055, h_pat_down2)
+    r_nudge = (-x_p2, inw_p2 + 0.055, h_pat_down2)
+    q_cur, out_nudge = _move_bimanual(
+        q_cur, l_pat2, l_nudge, r_pat2, r_nudge,
+        label="p2_square_nudge", speed=cfg.press_speed * 1.1, gain=soft, settle=0.06, stop_on_fail=True,
+    )
+    _snap("p2_pat2_nudge")
+
+    # Lift ONLY +4.5 cm above batt to glide into Phase 3
+    h_low2 = 0.065
+    l_lift2 = (l_nudge[0], l_nudge[1], h_low2)
+    r_lift2 = (r_nudge[0], r_nudge[1], h_low2)
+    q_cur, _ = _move_bimanual(
+        q_cur, l_nudge, l_lift2, r_nudge, r_lift2,
+        label="p2_low_lift", speed=cfg.speed * 0.85, gain=soft, settle=0.02,
+    )
+    phases["phase2_low_pats_nudge"] = {"outcome": out_nudge, "pose": [round(v, 4) for v in _cur_pose()]}
+
+    # ------------------------------------------------------------------
+    # PHASE 3: Wide bimanual center-to-outward spread-flatten (+-0.14 -> +-0.34 m)
+    # ------------------------------------------------------------------
+    # Open palms flat and glide low to near-center (+-0.14 m)
+    _set_hand_fingers(player, "both", 0.15, thumb_pitch=0.05, thumb_yaw=0.15)
+    x_spread_in, x_spread_out = 0.14, 0.34
+    inw_spread = 0.115
+    h_spread_start = 0.012
+    h_spread_end = -0.008
+
+    l_c_hov = (+x_spread_in, inw_spread, h_low2)
+    r_c_hov = (-x_spread_in, inw_spread, h_low2)
+    q_cur, _ = _move_bimanual(
+        q_cur, l_lift2, l_c_hov, r_lift2, r_c_hov,
+        label="p3_glide_center", speed=cfg.speed * 0.85, gain=soft, settle=0.02,
+    )
+
+    # Press both flat palms smoothly down at center
+    l_c_down = (+x_spread_in, inw_spread, h_spread_start)
+    r_c_down = (-x_spread_in, inw_spread, h_spread_start)
+    q_cur, _ = _move_bimanual(
+        q_cur, l_c_hov, l_c_down, r_c_hov, r_c_down,
+        label="p3_center_press", speed=cfg.press_speed * 1.1, gain=soft,
+        guard=_make_touch_guard(42.0), settle=0.05,
+    )
+    _snap("p3_spread_start")
+
+    # Smooth outward spread-flatten (+-0.14 -> +-0.37 m) while pressing down!
+    l_w_end = (+x_spread_out, inw_spread - 0.015, h_spread_end)
+    r_w_end = (-x_spread_out, inw_spread - 0.015, h_spread_end)
+    q_cur, out_spread = _move_bimanual(
+        q_cur, l_c_down, l_w_end, r_c_down, r_w_end,
+        label="p3_spread_out", speed=cfg.press_speed * 1.15, gain=soft,
+        settle=0.20, step=0.012, stop_on_fail=True,
+    )
+    _snap("p3_spread_wide")
+
+    # ONE single clean lift back to `ready` at the very end!
+    # Lift from the actual reached wide-spread pose to avoid any jump if stop_on_fail stopped early
+    l_pos_end = hand.contact("left", q_cur)[0]
+    r_pos_end = hand.contact("right", q_cur)[0]
+    l_end_cur = (
+        float(l_pos_end[1] - cfg.shift),
+        float(l_pos_end[0] - cfg.standoff - press.TRAY["rim_width"]),
+        float(l_pos_end[2] - cfg.rim_height - cfg.height_offset),
+    )
+    r_end_cur = (
+        float(r_pos_end[1] - cfg.shift),
+        float(r_pos_end[0] - cfg.standoff - press.TRAY["rim_width"]),
+        float(r_pos_end[2] - cfg.rim_height - cfg.height_offset),
+    )
+    l_end_up = (l_end_cur[0], l_end_cur[1], 0.145)
+    r_end_up = (r_end_cur[0], r_end_cur[1], 0.145)
+    q_cur, _ = _move_bimanual(
+        q_cur, l_end_cur, l_end_up, r_end_cur, r_end_up,
+        label="p3_final_lift", speed=cfg.speed * 0.85, gain=soft, settle=0.03,
+    )
+    back_to_ready = checker.route(q_cur, ready, slab=False)
+    if back_to_ready:
+        player.move(back_to_ready, label="p3_back_ready", speed=cfg.speed, gain=soft)
+    else:
+        _recover_to_ready(player, ready, gain=soft)
+
+    _set_hand_fingers(player, "both", cfg.sim_fingers)
+    phases["phase3_spread_flatten"] = {"outcome": out_spread, "pose": [round(v, 4) for v in _cur_pose()]}
+    return {"aborts": aborts, "phases": phases}
+
+
 def execute_primitive(name, player, hand, checker, cfg, layout, pose, rng=None):
     """Dispatch a router-selected physical motion primitive by name."""
     along, across, yaw = float(pose[0]), float(pose[1]), float(pose[2])
@@ -876,9 +1222,207 @@ def run_demo(model_dir=".build/palm-upload/inspire-hand-dfq",
     return progression
 
 
+def _render_human_comparison(g1_frames, out_path, booth24_rrd=None):
+    """Render a 6-frame side-by-side comparison JPEG: booth_24 human (top) vs G1 (bottom)."""
+    import io
+    from PIL import Image, ImageDraw
+
+    if booth24_rrd is None:
+        booth24_rrd = Path.home() / "gm461_recordings/2026-11-28_17-08-04_booth_24/recording.rrd"
+
+    w, h = 440, 330
+    n_cols = min(6, len(g1_frames))
+    if n_cols == 0:
+        return
+
+    human_imgs = []
+    if Path(booth24_rrd).exists():
+        from tools.extract_human_demos import _extract_rgb_jpegs
+        jpegs = _extract_rgb_jpegs(Path(booth24_rrd))
+        # Key booth_24 moments mirroring the 6 G1 phases:
+        # edge-wrap grab -> pull/turn square -> pat 1 -> pat 2 / nudge -> center press -> wide spread
+        target_frames = [8, 15, 22, 27, 34, 44]
+        for fi in target_frames[:n_cols]:
+            idx = min(fi, len(jpegs) - 1)
+            img = Image.open(io.BytesIO(jpegs[idx])).resize((w, h), Image.Resampling.LANCZOS)
+            human_imgs.append((f"HUMAN booth_24 f{idx}", img))
+
+    n_rows = 2 if human_imgs else 1
+    canvas = Image.new("RGB", (w * n_cols, h * n_rows), (24, 28, 34))
+    draw = ImageDraw.Draw(canvas)
+
+    if human_imgs:
+        for col, (label, img) in enumerate(human_imgs):
+            canvas.paste(img, (col * w, 0))
+            draw.rectangle([col * w, 0, col * w + 220, 22], fill=(0, 0, 0))
+            draw.text((col * w + 6, 4), label, fill=(255, 220, 80))
+
+    g1_row_y = h if human_imgs else 0
+    for col, (label, rgb) in enumerate(g1_frames[:n_cols]):
+        img = Image.fromarray(rgb).resize((w, h), Image.Resampling.LANCZOS)
+        canvas.paste(img, (col * w, g1_row_y))
+        draw.rectangle([col * w, g1_row_y, col * w + 310, g1_row_y + 22], fill=(0, 0, 0))
+        draw.text((col * w + 6, g1_row_y + 4), label, fill=(100, 255, 160))
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_path, quality=92)
+    print(f"Saved 6-frame human vs G1 comparison -> {out_path}", flush=True)
+
+
+def run_human_demo(model_dir=".build/palm-upload/inspire-hand-dfq",
+                   along_cm=4.0, across_cm=-6.0, yaw_deg=14.0,
+                   friction=SLAB_TRAY_FRICTION, record_out=None, spawn=False,
+                   preview_out=None):
+    """Run Derck's continuous 3-phase bimanual choreography on the converged elliptic-cone `mix` slab."""
+    cfg = press.parse([
+        "sweep", "--model-dir", str(model_dir),
+        "--face", "palm", "--fingers-up-deg", "-15", "5", "--sim-fingers", "0.25",
+        "--overpress", "0.02", "--inward", "0.06",
+    ])
+    directory = g.model_directory(cfg.model_dir)
+    wrist = g.Body(directory, cfg.face)
+    hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)
+
+    plan_checker = press.Checker(press.TrayScene(directory, cfg), cfg)
+    layout = press.plan(wrist, plan_checker, cfg)
+    if layout is None:
+        raise RuntimeError("No clear transit layout for G1")
+
+    recorder = None
+    if record_out is not None or spawn:
+        from viz import mjrr
+        if record_out is not None:
+            record_out = Path(record_out)
+            record_out.parent.mkdir(parents=True, exist_ok=True)
+        mjrr.start(application="singelarity_human_style", out=None if spawn else record_out, spawn=spawn)
+        recorder = mjrr.Recorder(fps=30).install()
+
+    robot = g.SimRobot(directory, add_level_b_scene(cfg, slab_model="mix", friction=friction),
+                       viewer=False, fingers=cfg.sim_fingers, face=cfg.face)
+    dims = json.loads((ASSETS / "dimensions.json").read_text())
+    tray1_center = np.array([cfg.standoff + dims["outer_width"] / 2, cfg.shift])
+    slab_id = robot.model.body("slab").id
+    slab_q = robot.model.joint("slab_free").qposadr[0]
+    base_geoms = [
+        gid for gid in range(robot.model.ngeom)
+        if (mujoco.mj_id2name(robot.model, mujoco.mjtObj.mjOBJ_GEOM, gid) or "").startswith("base_")
+    ]
+
+    yaw_world = np.pi / 2 + np.radians(yaw_deg)
+    slab_xy = tray1_center + np.array([across_cm / 100.0, -along_cm / 100.0])
+    robot.data.qpos[slab_q:slab_q + 7] = (
+        *slab_xy,
+        cfg.rim_height + dims["cavity_depth"] / 2 + 0.01,
+        np.cos(yaw_world / 2), 0.0, 0.0, np.sin(yaw_world / 2),
+    )
+    mujoco.mj_forward(robot.model, robot.data)
+    for _ in range(250):
+        mujoco.mj_step(robot.model, robot.data)
+
+    def read_pose():
+        pos = robot.data.xpos[slab_id][:2] - tray1_center
+        rot = robot.data.xmat[slab_id].reshape(3, 3)
+        w_yaw = float(np.arctan2(rot[1, 0], rot[0, 0]))
+        return float(-pos[1]), float(pos[0]), float(sp.wrap(w_yaw - np.pi / 2))
+
+    def seated_height_cm():
+        return (float(robot.data.xpos[slab_id][2]) - (cfg.rim_height - dims["cavity_depth"] / 2)) * 100.0
+
+    def max_edge_cm():
+        floor_z = cfg.rim_height - dims["cavity_depth"]
+        highest = -np.inf
+        for gid in base_geoms:
+            half = robot.model.geom_size[gid]
+            corners = np.array([[sx * half[0], sy * half[1], -half[2]] for sx in (-1, 1) for sy in (-1, 1)])
+            world_z = robot.data.geom_xpos[gid][2] + corners @ robot.data.geom_xmat[gid].reshape(3, 3)[2]
+            highest = max(highest, float(world_z.max()))
+        return (highest - floor_z) * 100.0 if base_geoms else seated_height_cm()
+
+    def log_pose(tag):
+        a, c, y_rad = read_pose()
+        h = seated_height_cm()
+        me = max_edge_cm()
+        print(
+            f"[{tag:18s}] along={a*100:+6.2f}cm  across={c*100:+6.2f}cm  "
+            f"yaw={np.degrees(y_rad):+6.2f}deg  z={h:+5.2f}cm  max_edge={me:+5.2f}cm",
+            flush=True,
+        )
+        return {
+            "stage": tag,
+            "along_cm": round(a * 100.0, 2),
+            "across_cm": round(c * 100.0, 2),
+            "yaw_deg": round(float(np.degrees(y_rad)), 2),
+            "height_cm": round(h, 2),
+            "max_edge_cm": round(me, 2),
+        }
+
+    # Optional offscreen renderer for 6-frame visual comparison against booth_24
+    renderer = None
+    cam = None
+    snapshots = []
+    if preview_out is not None:
+        renderer = mujoco.Renderer(robot.model, height=360, width=480)
+        cam = mujoco.MjvCamera()
+        cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+        cam.lookat[:] = [tray1_center[0] - 0.05, tray1_center[1] - 0.05, cfg.rim_height + 0.06]
+        cam.distance = 1.65
+        cam.azimuth = 148.0
+        cam.elevation = -34.0
+
+    def capture_snap(tag):
+        if renderer is None:
+            return
+        a, c, y_rad = read_pose()
+        me = max_edge_cm()
+        renderer.update_scene(robot.data, camera=cam)
+        rgb = renderer.render().copy()
+        label = f"G1 {tag} | y={np.degrees(y_rad):+.1f}d edge={me:.1f}cm"
+        snapshots.append((label, rgb))
+
+    player = g.Player(robot, wrist, speed=cfg.speed)
+    rng = np.random.default_rng(0)
+
+    before = log_pose("start")
+    player.engage()
+    seq_res = {"aborts": 0, "phases": {}}
+    try:
+        player.move(layout["transit"], label="transit")
+        seq_res = human_place_sequence(
+            player, hand, plan_checker, cfg, layout, read_pose(),
+            rng=rng, read_pose_fn=read_pose, on_snapshot=capture_snap,
+        )
+        after = log_pose("after_human_style")
+        print(
+            f"Human-style summary: aborts={seq_res['aborts']}  "
+            f"before=({before['along_cm']:+.2f}, {before['across_cm']:+.2f})cm yaw={before['yaw_deg']:+.2f}deg "
+            f"edge={before['max_edge_cm']:.2f}cm -> "
+            f"after=({after['along_cm']:+.2f}, {after['across_cm']:+.2f})cm yaw={after['yaw_deg']:+.2f}deg "
+            f"edge={after['max_edge_cm']:.2f}cm",
+            flush=True,
+        )
+    finally:
+        player.release()
+        if renderer is not None:
+            renderer.close()
+        if recorder is not None:
+            recorder.finish()
+            if record_out is not None:
+                print(f"Recorded human-style G1 demo -> {record_out}", flush=True)
+
+    if preview_out is not None and snapshots:
+        _render_human_comparison(snapshots, preview_out)
+
+    return {"before": before, "after": after, "aborts": seq_res["aborts"], "phases": seq_res["phases"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--demo", action="store_true", help="Run the 4-primitive Level B G1 showcase")
+    parser.add_argument("--human-style", action="store_true",
+                        help="Run Derck's continuous 3-phase bimanual choreography (mirrors booth_24/booth_30)")
+    parser.add_argument("--preview-out", type=Path, default=None,
+                        help="Optional 6-frame human-vs-G1 comparison JPEG output path (for --human-style)")
     parser.add_argument("--generate-demos", nargs="?", const="assets/reference_motions/synthetic_primitives.jsonl",
                         default=None, help="Generate synthetic reference-motion JSONL (default: assets/reference_motions/synthetic_primitives.jsonl)")
     parser.add_argument("--num-episodes", type=int, default=48, help="Number of synthetic episodes to generate")
@@ -891,8 +1435,8 @@ def main():
     parser.add_argument("--spawn", action="store_true")
     args = parser.parse_args()
 
-    if not args.demo and args.generate_demos is None:
-        parser.error("pass --demo and/or --generate-demos")
+    if not args.demo and not args.human_style and args.generate_demos is None:
+        parser.error("pass --demo, --human-style, and/or --generate-demos")
 
     if args.generate_demos is not None:
         target = Path(args.generate_demos)
@@ -910,6 +1454,17 @@ def main():
             friction=args.friction,
             record_out=args.out,
             spawn=args.spawn,
+        )
+    if args.human_style:
+        run_human_demo(
+            model_dir=args.model_dir,
+            along_cm=args.along_cm,
+            across_cm=args.across_cm,
+            yaw_deg=args.yaw_deg,
+            friction=args.friction,
+            record_out=args.out,
+            spawn=args.spawn,
+            preview_out=args.preview_out,
         )
     return 0
 
