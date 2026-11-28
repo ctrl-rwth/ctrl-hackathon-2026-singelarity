@@ -1,0 +1,794 @@
+"""Physically grounded Unitree G1 manipulation primitives and synthetic reference-motion generator.
+
+Implements four modular primitives on the calibrated `biaxial-firm` deformable batt (mu = 1.38):
+  1. couple_turn      -- Counter-moving bimanual yaw couple (left +y / right -y for CW, reversed for CCW)
+  2. scoop_lift_slide -- Low under-edge cup/scoop with slightly opened fingers, lift, slide, gentle set-down
+  3. top_taps         -- Quick vertical palm taps on top of the batt to settle and flatten incrementally
+  4. flatten_press    -- Broad-palm/forearm flattening press pass (press.run_pass from hover)
+
+Also provides `generate_synthetic_demos(out_path)` writing `synthetic_primitives.jsonl` in the exact
+schema consumed by `tools/reference_motion.py` (`load_demos`, `bc-train`, `AMPWrapper`), tagged with
+`"source": "synthetic_primitives_v1"` so it can be cleanly swapped out once human demos arrive.
+
+Examples:
+    .venv/bin/python -m sim.motion_primitives --generate-demos assets/reference_motions/synthetic_primitives.jsonl
+    .venv/bin/python -m sim.motion_primitives --demo --out runs/rerun/synthetic-primitives-demo.rrd
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+REPO = Path(__file__).resolve().parent.parent
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+import g1_arms as g  # noqa: E402
+import press  # noqa: E402
+import slab_policy as sp  # noqa: E402
+from sim.level_b_eval import add_level_b_scene  # noqa: E402
+from sim.panel_scene import ASSETS, SLAB_TRAY_FRICTION  # noqa: E402
+
+SYNTHETIC_SOURCE = "synthetic_primitives_v1"
+OPEN_SCOOP_FINGERS = 0.45  # Inspire hand finger motor target: 0 = open, 1.7 = closed
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+def _slab_xy_to_tray(x, y):
+    """Convert slab_policy (x, y) in the two-tray block frame to press.py (along, inward)."""
+    along = -float(x)
+    inward = float(y) + press.BLOCK_HALF_WIDTH - press.TRAY["rim_width"]
+    return along, inward
+
+
+def _set_hand_fingers(player, side, value):
+    """Set Inspire hand finger targets in simulation (no-op on hardware without finger actuators)."""
+    robot = getattr(player, "robot", None)
+    model = getattr(robot, "model", None)
+    data = getattr(robot, "data", None)
+    if model is None or data is None:
+        return
+    sides = ("left", "right") if side == "both" else (side,)
+    for s in sides:
+        prefix = "L" if s == "left" else "R"
+        for motor in g.FINGER_MOTORS[2:]:
+            try:
+                act_id = model.actuator(f"{prefix}_{motor}").id
+                data.ctrl[act_id] = float(value)
+            except KeyError:
+                pass
+
+
+def _combine_bimanual_paths(q_left_list, q_right_list, ready, checker):
+    """Merge independent left/right arm trajectories (waist fixed) and verify combined clearance."""
+    n = max(len(q_left_list), len(q_right_list))
+    out = []
+    for i in range(n):
+        ql = q_left_list[min(i, len(q_left_list) - 1)]
+        qr = q_right_list[min(i, len(q_right_list) - 1)]
+        q = ready.copy()
+        q[g.SIDES["left"]] = ql[g.SIDES["left"]]
+        q[g.SIDES["right"]] = qr[g.SIDES["right"]]
+        if not checker.clear(q):
+            raise g.Abort("bimanual trajectory caused arm-to-arm or tray collision")
+        out.append(q)
+    return out
+
+
+def _plan_vertical_column(body, checker, cfg, ready, side, along, inward, start_pose, h_from, h_to, step=0.01):
+    """Solve a vertical sequence of collision-free arm poses from `h_from` to `h_to`."""
+    band = np.radians(cfg.fingers_up_deg)
+    direction = 1.0 if h_to >= h_from else -1.0
+    dist = abs(h_to - h_from)
+    n_steps = max(1, int(np.ceil(dist / step)))
+    heights = np.linspace(h_from, h_to, n_steps + 1)[1:]
+    poses = []
+    pose = start_pose.copy()
+    for h in heights:
+        target = press.tray_point(cfg, along, inward, float(h))
+        pose_next, error, violation = body.solve(
+            side, target, pose, fingers_up=band, bank=np.radians(8), posture=pose, iterations=60
+        )
+        if error > press.REACHED or violation > 0.02 or not checker.clear(pose_next):
+            return None
+        pose = pose_next
+        poses.append(press.with_arm(ready, pose, side))
+    return poses
+
+
+def _plan_way_in(body, checker, cfg, ready, side, along, inward, pose, height):
+    """Route from `ready` to `pose` at `(along, inward, height)` via vertical approach if possible."""
+    col_up = _plan_vertical_column(body, checker, cfg, ready, side, along, inward, pose, height, cfg.sweep_approach)
+    if col_up:
+        above = checker.route(ready, col_up[-1])
+        if above is not None:
+            return above + col_up[-2::-1] + [press.with_arm(ready, pose, side)]
+    return checker.route(ready, press.with_arm(ready, pose, side), slab=False)
+
+
+def _plan_way_out(body, checker, cfg, ready, side, along, inward, pose, height):
+    """Route from `pose` at `(along, inward, height)` back to `ready`."""
+    way_in = _plan_way_in(body, checker, cfg, ready, side, along, inward, pose, height)
+    if way_in is None:
+        return None
+    return way_in[-2::-1] + [ready]
+
+
+def _recover_to_ready(player, ready, gain=None):
+    """Safely return to the hover/ready pose after a guard stop or abort."""
+    try:
+        player.back_to(ready, label="primitive retreat", gain=gain)
+    except g.Abort:
+        player.target = player.robot.state()[0].copy()
+        player.move([ready], label="primitive recover", gain=gain)
+
+
+# ---------------------------------------------------------------------------
+# Primitive 1: Counter-moving bimanual yaw couple
+# ---------------------------------------------------------------------------
+def couple_turn(player, hand, checker, cfg, layout, direction="cw", length=0.14, rng=None,
+                x_abs=0.22, y_center=-0.46, height=0.090):
+    """Counter-moving bimanual yaw couple on top of the deformable batt.
+
+    For `direction="cw"`, the left hand sweeps forward (+y) while the right hand sweeps
+    backward (-y), rotating a +yaw diagonal batt clockwise in place. For `"ccw"`, the
+    directions reverse.
+    """
+    if direction not in ("cw", "ccw"):
+        raise ValueError(f"direction must be 'cw' or 'ccw', got {direction!r}")
+    rng = np.random.default_rng(0) if rng is None else rng
+
+    half_len = 0.5 * float(length)
+    if direction == "cw":
+        left_y, left_heading = y_center - half_len, float(np.pi / 2)
+        right_y, right_heading = y_center + half_len, float(-np.pi / 2)
+    else:
+        left_y, left_heading = y_center + half_len, float(-np.pi / 2)
+        right_y, right_heading = y_center - half_len, float(np.pi / 2)
+
+    saved_twist = cfg.sweep_twist_deg
+    cfg.sweep_twist_deg = 0.0
+    try:
+        left = press.plan_sweep(
+            hand, checker, cfg, layout, (-abs(x_abs), left_y, height, left_heading, length), rng, twist=0.0, on_top=True
+        )
+        right = press.plan_sweep(
+            hand, checker, cfg, layout, (abs(x_abs), right_y, height, right_heading, length), rng, twist=0.0, on_top=True
+        )
+    finally:
+        cfg.sweep_twist_deg = saved_twist
+
+    ready = layout["ready"]
+    n_along = min(len(left["along"]), len(right["along"]))
+    enter = _combine_bimanual_paths(left["enter"], right["enter"], ready, checker)
+    along_path = _combine_bimanual_paths(left["along"][:n_along], right["along"][:n_along], ready, checker) if n_along else []
+    leave = _combine_bimanual_paths(left["leave"], right["leave"], ready, checker)
+
+    soft = np.ones(17)
+    soft[g.SIDES["left"]] = cfg.press_gain
+    soft[g.SIDES["right"]] = cfg.press_gain
+
+    touch_limit = max(cfg.force, 30.0)
+    touches = [press.Touch(hand, cfg, s, touch_limit) for s in ("left", "right")]
+
+    def touch_guard(q, q_des, kp):
+        res = [t(q, q_des, kp) for t in touches]
+        return max(r[0] for r in res), any(r[1] for r in res)
+
+    waiting = player.target.copy()
+    down_outcome = player.move(enter, label=f"couple_{direction}_down", speed=cfg.press_speed, gain=soft,
+                               guard=touch_guard, settle=0.25)
+
+    result = {
+        "primitive": "couple_turn",
+        "direction": direction,
+        "side": "both",
+        "covered_cm": 0.0,
+        "stopped": None,
+        "peak_push_n": 0.0,
+    }
+    if down_outcome == "guard":
+        # Light firm contact on top of the batt; continue with the horizontal couple from current height if close.
+        result["contact_on_descent"] = True
+
+    if along_path:
+        zero_l, zero_r, peak = [], [], [0.0]
+        per_hand_limit = max(cfg.push_force, 28.0)
+
+        def couple_push_guard(q, q_des, kp):
+            fl = -hand.push_force("left", q, (kp * (q_des - q))[g.SIDES["left"]], left["direction"])
+            fr = -hand.push_force("right", q, (kp * (q_des - q))[g.SIDES["right"]], right["direction"])
+            if len(zero_l) < 10:
+                zero_l.append(fl)
+                zero_r.append(fr)
+                return 0.0, False
+            net_l = fl - float(np.median(zero_l))
+            net_r = fr - float(np.median(zero_r))
+            net = max(net_l, net_r)
+            peak[0] = max(peak[0], net)
+            return net, net > per_hand_limit
+
+        start_l = hand.contact("left", player.robot.state()[0])[0]
+        start_r = hand.contact("right", player.robot.state()[0])[0]
+        outcome = player.move(along_path, label=f"couple_{direction}_turn", speed=cfg.press_speed, gain=soft,
+                              guard=couple_push_guard, settle=0.25)
+        if outcome == "guard":
+            result["stopped"] = "push force limit"
+        q_now = player.robot.state()[0]
+        dist_l = float(np.linalg.norm((hand.contact("left", q_now)[0] - start_l)[:2]))
+        dist_r = float(np.linalg.norm((hand.contact("right", q_now)[0] - start_r)[:2]))
+        result["covered_cm"] = round(100.0 * 0.5 * (dist_l + dist_r), 1)
+        result["peak_push_n"] = round(peak[0], 1)
+
+    if result["stopped"] or down_outcome == "guard":
+        _recover_to_ready(player, waiting, gain=soft)
+    else:
+        player.move(leave, label=f"couple_{direction}_back", gain=soft)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Primitive 2: Under-edge cup/scoop + lift-and-slide
+# ---------------------------------------------------------------------------
+def scoop_lift_slide(player, hand, checker, cfg, layout, side="right", x=0.18, y=-0.60,
+                     dx=-0.10, dy=0.06, lift=0.025, rng=None):
+    """Approach low beside/under an overhanging batt edge with slightly opened fingers,
+    lift `lift` m to unweight the batt off the mu=1.38 timber rail, slide `(dx, dy)`,
+    and set down gently.
+    """
+    if side not in ("left", "right"):
+        raise ValueError(f"side must be 'left' or 'right', got {side!r}")
+    rng = np.random.default_rng(0) if rng is None else rng
+
+    along, inward = _slab_xy_to_tray(x, y)
+    d_along, d_inward = -float(dx), float(dy)
+    ready = layout["ready"]
+    band = np.radians(cfg.fingers_up_deg)
+    twist = np.radians(cfg.sweep_twist_deg)
+
+    # Try nominal low height (0.01 m above rim), with tiny clearance fallback if checker margin touches the rail.
+    planned = None
+    for h_low in (0.010, 0.015, 0.020, 0.025):
+        h_high = h_low + float(lift)
+        start_pt = press.tray_point(cfg, along, inward, h_low)
+        cands = press.candidates(hand, checker, cfg, side, start_pt, ready, ready, rng, starts=32, twist=twist)
+        for start_pose in cands[:6]:
+            enter = _plan_way_in(hand, checker, cfg, ready, side, along, inward, start_pose, h_low)
+            if enter is None:
+                continue
+            lift_path = _plan_vertical_column(hand, checker, cfg, ready, side, along, inward,
+                                              start_pose, h_low, h_high, step=0.005)
+            if not lift_path:
+                continue
+
+            # Slide horizontally at h_high in 1 cm steps
+            slide_dist = float(np.hypot(d_along, d_inward))
+            n_slide = max(1, int(np.ceil(slide_dist / 0.01)))
+            slide_path = []
+            pose = lift_path[-1].copy()
+            covered_frac = 0.0
+            for k in range(1, n_slide + 1):
+                frac = k / n_slide
+                pt = press.tray_point(cfg, along + frac * d_along, inward + frac * d_inward, h_high)
+                pose_next, err, viol = hand.solve(
+                    side, pt, pose, fingers_up=band, bank=np.radians(8), posture=pose, iterations=60
+                )
+                if err > press.REACHED or viol > 0.02 or not checker.clear(pose_next):
+                    break
+                pose = pose_next
+                covered_frac = frac
+                slide_path.append(press.with_arm(ready, pose, side))
+
+            end_along = along + covered_frac * d_along
+            end_inward = inward + covered_frac * d_inward
+
+            # Gentle set-down back to h_low
+            set_down = _plan_vertical_column(hand, checker, cfg, ready, side, end_along, end_inward,
+                                             pose, h_high, h_low, step=0.005)
+            end_pose = set_down[-1] if set_down else pose
+            end_h = h_low if set_down else h_high
+
+            # Leave: lift cleanly from end_pose back to ready
+            leave = _plan_way_out(hand, checker, cfg, ready, side, end_along, end_inward, end_pose, end_h)
+            if leave is None:
+                # Fall back to retreating via the lift height
+                leave = _plan_way_out(hand, checker, cfg, ready, side, end_along, end_inward, pose, h_high)
+                if leave is not None and set_down:
+                    leave = list(reversed(set_down[:-1])) + [pose] + leave
+            if leave is None:
+                continue
+
+            if planned is None or covered_frac > planned["covered_frac"]:
+                planned = {
+                    "h_low": h_low,
+                    "enter": enter,
+                    "lift": lift_path,
+                    "slide": slide_path,
+                    "set_down": set_down or [],
+                    "leave": leave,
+                    "covered_frac": covered_frac,
+                }
+            if planned["covered_frac"] >= 0.99:
+                break
+        if planned is not None and planned["covered_frac"] >= 0.99:
+            break
+
+    if planned is None:
+        raise g.Abort(f"scoop_lift_slide: {side} hand cannot plan scoop at ({x:+.2f}, {y:+.2f})")
+
+    soft = np.ones(17)
+    soft[g.SIDES[side]] = cfg.press_gain
+    waiting = player.target.copy()
+    result = {
+        "primitive": "scoop_lift_slide",
+        "side": side,
+        "h_low_cm": round(100.0 * planned["h_low"], 2),
+        "lift_cm": round(100.0 * lift, 2),
+        "covered_cm": 0.0,
+        "stopped": None,
+    }
+
+    _set_hand_fingers(player, side, OPEN_SCOOP_FINGERS)
+    try:
+        touch = press.Touch(hand, cfg, side, max(cfg.force, 28.0))
+        outcome = player.move(planned["enter"], label="scoop_enter", speed=cfg.press_speed, gain=soft,
+                              guard=touch, settle=0.25)
+        if outcome == "guard":
+            result["stopped"] = "met resistance on scoop approach"
+            _recover_to_ready(player, waiting, gain=soft)
+            return result
+
+        player.move(planned["lift"], label="scoop_lift", speed=cfg.press_speed, gain=soft)
+
+        if planned["slide"]:
+            yaw_rad = np.radians(cfg.yaw_deg)
+            step_vec = np.array([d_inward, d_along], dtype=float)
+            norm = float(np.linalg.norm(step_vec))
+            if norm > 1e-9:
+                step_vec /= norm
+            direction_3d = np.array([
+                np.cos(yaw_rad) * step_vec[0] - np.sin(yaw_rad) * step_vec[1],
+                np.sin(yaw_rad) * step_vec[0] + np.cos(yaw_rad) * step_vec[1],
+                0.0,
+            ])
+            zero, peak = [], [0.0]
+            push_limit = max(cfg.push_force, 28.0)
+
+            def slide_guard(q, q_des, kp):
+                f = -hand.push_force(side, q, (kp * (q_des - q))[g.SIDES[side]], direction_3d)
+                if len(zero) < 10:
+                    zero.append(f)
+                    return 0.0, False
+                net = f - float(np.median(zero))
+                peak[0] = max(peak[0], net)
+                return net, net > push_limit
+
+            start_pos = hand.contact(side, player.robot.state()[0])[0]
+            slide_out = player.move(planned["slide"], label="scoop_slide", speed=cfg.press_speed, gain=soft,
+                                    guard=slide_guard, settle=0.25)
+            end_pos = hand.contact(side, player.robot.state()[0])[0]
+            result["covered_cm"] = round(100.0 * float(np.linalg.norm((end_pos - start_pos)[:2])), 1)
+            result["peak_push_n"] = round(peak[0], 1)
+            if slide_out == "guard":
+                result["stopped"] = "slide force limit"
+
+        if not result["stopped"] and planned["set_down"]:
+            down_touch = press.Touch(hand, cfg, side, max(cfg.force, 25.0))
+            player.move(planned["set_down"], label="scoop_setdown", speed=cfg.press_speed, gain=soft,
+                        guard=down_touch, settle=0.15)
+            player.hold(0.15, label="scoop_release_hold", gain=soft)
+
+        if result["stopped"]:
+            _recover_to_ready(player, waiting, gain=soft)
+        else:
+            player.move(planned["leave"], label="scoop_leave", gain=soft)
+    finally:
+        _set_hand_fingers(player, side, cfg.sim_fingers)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Primitive 3: Quick vertical palm taps on top of the batt
+# ---------------------------------------------------------------------------
+def top_taps(player, hand, checker, cfg, layout, points=(0.15, -0.15), taps=2, tap_depth=0.04, rng=None,
+             inward=0.14):
+    """Quick vertical palm taps on top of the batt to settle and flatten it incrementally."""
+    rng = np.random.default_rng(0) if rng is None else rng
+    ready = layout["ready"]
+    twist = np.radians(cfg.sweep_twist_deg)
+    h_hover = min(cfg.sweep_approach, sp.DEPTH + 0.045)
+    h_tap = max(0.02, sp.DEPTH - float(tap_depth))
+    tap_speed = min(cfg.speed, 0.42)
+
+    point_results = []
+    for pt in points:
+        along = float(pt)
+        side = "left" if press.tray_point(cfg, along, inward, 0.0)[1] >= 0 else "right"
+        hover_pt = press.tray_point(cfg, along, inward, h_hover)
+
+        plan_pt = None
+        for hover_pose in press.candidates(hand, checker, cfg, side, hover_pt, ready, ready, rng, starts=24, twist=twist)[:5]:
+            to_hover = checker.route(ready, press.with_arm(ready, hover_pose, side))
+            if to_hover is None:
+                continue
+            down_col = _plan_vertical_column(hand, checker, cfg, ready, side, along, inward,
+                                             hover_pose, h_hover, h_tap, step=0.01)
+            if not down_col:
+                continue
+            up_col = list(reversed(down_col[:-1])) + [press.with_arm(ready, hover_pose, side)]
+            back = to_hover[-2::-1] + [ready]
+            plan_pt = {"to_hover": to_hover, "down": down_col, "up": up_col, "back": back}
+            break
+
+        if plan_pt is None:
+            point_results.append({"along": along, "side": side, "taps_done": 0, "status": "out of reach"})
+            continue
+
+        soft = np.ones(17)
+        soft[g.SIDES[side]] = cfg.press_gain
+        player.move(plan_pt["to_hover"], label=f"tap_hover_{along:+.2f}")
+        hover_q = plan_pt["to_hover"][-1]
+
+        taps_done = 0
+        peaks = []
+        for t_idx in range(int(taps)):
+            touch = press.Touch(hand, cfg, side, max(cfg.force, 26.0))
+            outcome = player.move(plan_pt["down"], label=f"tap_down_{along:+.2f}_{t_idx + 1}",
+                                  speed=tap_speed, gain=soft, guard=touch, settle=0.06)
+            peaks.append(round(touch.peak, 1))
+            taps_done += 1
+            if outcome == "guard":
+                player.back_to(hover_q, label=f"tap_up_{along:+.2f}_{t_idx + 1}", gain=soft)
+            else:
+                player.move(plan_pt["up"], label=f"tap_up_{along:+.2f}_{t_idx + 1}", speed=tap_speed, gain=soft)
+
+        player.move(plan_pt["back"], label=f"tap_back_{along:+.2f}")
+        point_results.append({
+            "along": along,
+            "side": side,
+            "taps_done": taps_done,
+            "peak_forces_n": peaks,
+            "status": "ok",
+        })
+
+    return {"primitive": "top_taps", "points": point_results}
+
+
+# ---------------------------------------------------------------------------
+# Primitive 4: Broad-palm/forearm flattening press pass
+# ---------------------------------------------------------------------------
+def flatten_press(player, wrist, cfg, layout, force=35.0):
+    """Broad-palm/forearm flattening press pass (`press.run_pass` starting from hover)."""
+    press_layout = {**layout, "transit": [layout["transit"][-1]]}
+    results = press.run_pass(player, wrist, cfg, press_layout, pause=lambda _: None,
+                             limit=float(force), hold=cfg.hold)
+    return {"primitive": "flatten_press", "force_limit_n": float(force), "segments": results}
+
+
+# ---------------------------------------------------------------------------
+# Synthetic Reference-Motion Generator (compatible with tools/reference_motion.py)
+# ---------------------------------------------------------------------------
+def _encode_front_action(x, y, dx, dy, bimanual=False):
+    """Invert `slab_policy.sweep_from_action(..., stance='front')` into a 5-dim action in [-1, 1]."""
+    sign = 1.0 if x >= 0.0 else -1.0
+    a0 = sign * float(np.clip((abs(x) - sp.FRONT_NEAR) / (sp.FRONT_FAR - sp.FRONT_NEAR), 0.0, 1.0))
+    nearest, farthest = sp.front_span(x)
+    if nearest > farthest:
+        a1 = 0.0
+    else:
+        a1 = float(np.clip(2.0 * (y + sp.HALF_BLOCK - nearest) / max(farthest - nearest, 1e-6) - 1.0, -1.0, 1.0))
+    move = np.array([dx, dy], dtype=float)
+    norm = float(np.linalg.norm(move))
+    if norm > sp.SWEEP:
+        move = move * (sp.SWEEP / norm)
+    a2 = float(np.clip(move[0] / sp.SWEEP, -1.0, 1.0))
+    a3 = float(np.clip(move[1] / sp.SWEEP, -1.0, 1.0))
+    a4 = 1.0 if bimanual else -1.0
+    return [round(a0, 4), round(a1, 4), round(a2, 4), round(a3, 4), a4]
+
+
+def _make_step(along_cm, across_cm, yaw_deg, sweeps_left, action, primitive):
+    return {
+        "along_cm": round(float(along_cm), 3),
+        "across_cm": round(float(across_cm), 3),
+        "yaw_deg": round(float(yaw_deg), 3),
+        "sweeps_left": round(float(sweeps_left), 4),
+        "action": action,
+        "primitive": primitive,
+    }
+
+
+def generate_synthetic_demos(out_path, num_episodes=48, seed=42):
+    """Write synthetic primitive demonstration episodes in `tools/reference_motion.py` JSONL schema.
+
+    Every JSONL line carries `"source": "synthetic_primitives_v1"` and `"primitive"` metadata so
+    it can be cleanly filtered or replaced once real human demonstration videos are available.
+    """
+    rng = np.random.default_rng(seed)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    episodes = []
+    ep_idx = 0
+
+    # 1. Counter-moving yaw couple episodes (diagonal starts, CW and CCW)
+    n_couple = max(8, num_episodes // 4)
+    for _ in range(n_couple):
+        sign = 1.0 if ep_idx % 2 == 0 else -1.0
+        along = float(rng.uniform(-6.0, 6.0))
+        across = float(rng.uniform(-9.0, -2.0))
+        yaw = float(sign * rng.uniform(9.0, 20.0))
+        steps = []
+        n_steps = 4
+        for s in range(n_steps):
+            left_frac = max(0.0, 1.0 - s / 10.0)
+            if abs(yaw) > 3.5:
+                # Counter-moving couple encoded as bimanual push/pull with sign matching yaw correction
+                dy = 0.14 if yaw > 0 else -0.14
+                act = _encode_front_action(0.22, -0.46, 0.0, dy, bimanual=True)
+                steps.append(_make_step(along, across, yaw, left_frac, act, "couple_turn"))
+                yaw *= float(rng.uniform(0.32, 0.48))
+                along *= float(rng.uniform(0.75, 0.90))
+                across += float(rng.uniform(-0.4, 0.8))
+            else:
+                # Finish with a light bimanual settling tap/push
+                act = _encode_front_action(0.18, -0.44, 0.0, 0.04, bimanual=True)
+                steps.append(_make_step(along, across, yaw, left_frac, act, "top_taps"))
+                along *= 0.6
+                across = float(np.clip(across + 1.0, -3.5, 0.0))
+                yaw *= 0.5
+        episodes.append({
+            "episode_id": f"synth_{ep_idx:03d}",
+            "source": SYNTHETIC_SOURCE,
+            "primitive": "couple_turn",
+            "steps": steps,
+        })
+        ep_idx += 1
+
+    # 2. Under-edge scoop + lift-and-slide episodes (overhanging near-edge starts)
+    n_scoop = max(8, num_episodes // 4)
+    for _ in range(n_scoop):
+        along = float(rng.uniform(-10.0, 10.0))
+        across = float(rng.uniform(-13.0, -5.5))
+        yaw = float(rng.uniform(-6.0, 6.0))
+        steps = []
+        for s in range(4):
+            left_frac = max(0.0, 1.0 - s / 10.0)
+            side_sign = 1.0 if along >= 0 else -1.0
+            start_x = side_sign * float(rng.uniform(0.16, 0.24))
+            dx = float(np.clip(-along / 100.0 * 0.85, -0.12, 0.12))
+            dy = float(np.clip((-1.2 - across) / 100.0 * 0.75, 0.03, 0.12))
+            act = _encode_front_action(start_x, -0.60, dx, dy, bimanual=False)
+            steps.append(_make_step(along, across, yaw, left_frac, act, "scoop_lift_slide"))
+            along += dx * 100.0 * float(rng.uniform(0.65, 0.85))
+            across += dy * 100.0 * float(rng.uniform(0.65, 0.85))
+            yaw *= float(rng.uniform(0.65, 0.85))
+        episodes.append({
+            "episode_id": f"synth_{ep_idx:03d}",
+            "source": SYNTHETIC_SOURCE,
+            "primitive": "scoop_lift_slide",
+            "steps": steps,
+        })
+        ep_idx += 1
+
+    # 3. Top-taps settling episodes (small residual offsets near ready-to-press)
+    n_taps = max(8, num_episodes // 4)
+    for _ in range(n_taps):
+        along = float(rng.uniform(-3.5, 3.5))
+        across = float(rng.uniform(-5.0, -0.5))
+        yaw = float(rng.uniform(-4.0, 4.0))
+        steps = []
+        for s in range(3):
+            left_frac = max(0.0, 1.0 - s / 10.0)
+            tap_x = 0.16 if s % 2 == 0 else -0.16
+            dx = float(np.clip(-along / 100.0 * 0.5, -0.04, 0.04))
+            dy = float(np.clip((-1.2 - across) / 100.0 * 0.5, -0.02, 0.04))
+            act = _encode_front_action(tap_x, -0.45, dx, dy, bimanual=False)
+            steps.append(_make_step(along, across, yaw, left_frac, act, "top_taps"))
+            along *= float(rng.uniform(0.45, 0.65))
+            across = float(np.clip(across + dy * 100.0 * 0.7, -3.5, 0.2))
+            yaw *= float(rng.uniform(0.45, 0.65))
+        episodes.append({
+            "episode_id": f"synth_{ep_idx:03d}",
+            "source": SYNTHETIC_SOURCE,
+            "primitive": "top_taps",
+            "steps": steps,
+        })
+        ep_idx += 1
+
+    # 4. Full composite sequence episodes: couple_turn -> scoop_lift_slide -> top_taps -> flatten_press
+    while ep_idx < num_episodes:
+        sign = 1.0 if ep_idx % 2 == 0 else -1.0
+        along = float(rng.uniform(-8.0, 8.0))
+        across = float(rng.uniform(-11.0, -5.0))
+        yaw = float(sign * rng.uniform(8.0, 18.0))
+        steps = []
+
+        # Step 1: couple_turn
+        dy_turn = 0.14 if yaw > 0 else -0.14
+        steps.append(_make_step(along, across, yaw, 1.0, _encode_front_action(0.22, -0.46, 0.0, dy_turn, bimanual=True), "couple_turn"))
+        yaw *= float(rng.uniform(0.25, 0.42))
+        along *= float(rng.uniform(0.80, 0.95))
+
+        # Step 2: scoop_lift_slide
+        side_sign = 1.0 if along >= 0 else -1.0
+        dx_s = float(np.clip(-along / 100.0 * 0.9, -0.12, 0.12))
+        dy_s = float(np.clip((-1.5 - across) / 100.0 * 0.85, 0.04, 0.12))
+        steps.append(_make_step(along, across, yaw, 0.9, _encode_front_action(side_sign * 0.18, -0.60, dx_s, dy_s, bimanual=False), "scoop_lift_slide"))
+        along += dx_s * 100.0 * float(rng.uniform(0.7, 0.9))
+        across += dy_s * 100.0 * float(rng.uniform(0.7, 0.9))
+        yaw *= float(rng.uniform(0.55, 0.75))
+
+        # Step 3: top_taps
+        dx_t = float(np.clip(-along / 100.0 * 0.6, -0.05, 0.05))
+        dy_t = float(np.clip((-1.2 - across) / 100.0 * 0.6, -0.02, 0.05))
+        steps.append(_make_step(along, across, yaw, 0.8, _encode_front_action(0.16, -0.45, dx_t, dy_t, bimanual=False), "top_taps"))
+        along *= 0.45
+        across = float(np.clip(across + dy_t * 100.0 * 0.7, -3.5, 0.2))
+        yaw *= 0.45
+
+        # Step 4: flatten_press (ready-to-press state)
+        steps.append(_make_step(along, across, yaw, 0.7, _encode_front_action(0.20, -0.50, 0.0, 0.02, bimanual=True), "flatten_press"))
+
+        episodes.append({
+            "episode_id": f"synth_{ep_idx:03d}",
+            "source": SYNTHETIC_SOURCE,
+            "primitive": "composite_sequence",
+            "steps": steps,
+        })
+        ep_idx += 1
+
+    with out_path.open("w", encoding="utf-8") as f:
+        for ep in episodes:
+            f.write(json.dumps(ep) + "\n")
+    return out_path, len(episodes), sum(len(e["steps"]) for e in episodes)
+
+
+# ---------------------------------------------------------------------------
+# Full-G1 Level B showcase CLI
+# ---------------------------------------------------------------------------
+def run_demo(model_dir=".build/palm-upload/inspire-hand-dfq",
+             along_cm=4.0, across_cm=-6.0, yaw_deg=14.0,
+             friction=SLAB_TRAY_FRICTION, record_out=None, spawn=False):
+    """Run a full-G1 Level B showcase: couple_turn -> scoop_lift_slide -> top_taps -> flatten_press."""
+    cfg = press.parse(["sweep", "--model-dir", str(model_dir), "--overpress", "0.02", "--inward", "0.06"])
+    directory = g.model_directory(cfg.model_dir)
+    wrist = g.Body(directory, cfg.face)
+    hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)
+
+    plan_checker = press.Checker(press.TrayScene(directory, cfg), cfg)
+    layout = press.plan(wrist, plan_checker, cfg)
+    if layout is None:
+        raise RuntimeError("No clear transit layout for G1")
+
+    recorder = None
+    if record_out is not None or spawn:
+        from viz import mjrr
+        if record_out is not None:
+            record_out = Path(record_out)
+            record_out.parent.mkdir(parents=True, exist_ok=True)
+        mjrr.start(application="singelarity_motion_primitives", out=None if spawn else record_out, spawn=spawn)
+        recorder = mjrr.Recorder(fps=30).install()
+
+    robot = g.SimRobot(directory, add_level_b_scene(cfg, friction=friction), viewer=False,
+                       fingers=cfg.sim_fingers, face=cfg.face)
+    dims = json.loads((ASSETS / "dimensions.json").read_text())
+    tray1_center = np.array([cfg.standoff + dims["outer_width"] / 2, cfg.shift])
+    slab_id = robot.model.body("slab").id
+    slab_q = robot.model.joint("slab_free").qposadr[0]
+
+    yaw_world = np.pi / 2 + np.radians(yaw_deg)
+    slab_xy = tray1_center + np.array([across_cm / 100.0, -along_cm / 100.0])
+    robot.data.qpos[slab_q:slab_q + 7] = (
+        *slab_xy,
+        cfg.rim_height + dims["cavity_depth"] / 2 + 0.01,
+        np.cos(yaw_world / 2), 0.0, 0.0, np.sin(yaw_world / 2),
+    )
+    mujoco.mj_forward(robot.model, robot.data)
+    for _ in range(250):
+        mujoco.mj_step(robot.model, robot.data)
+
+    def read_pose():
+        pos = robot.data.xpos[slab_id][:2] - tray1_center
+        rot = robot.data.xmat[slab_id].reshape(3, 3)
+        w_yaw = float(np.arctan2(rot[1, 0], rot[0, 0]))
+        return float(-pos[1]), float(pos[0]), float(sp.wrap(w_yaw - np.pi / 2))
+
+    def seated_height_cm():
+        return (float(robot.data.xpos[slab_id][2]) - (cfg.rim_height - dims["cavity_depth"] / 2)) * 100.0
+
+    def log_pose(tag):
+        a, c, y_rad = read_pose()
+        h = seated_height_cm()
+        print(f"[{tag:18s}] along={a*100:+6.2f}cm  across={c*100:+6.2f}cm  yaw={np.degrees(y_rad):+6.2f}deg  z={h:+5.2f}cm",
+              flush=True)
+        return {"stage": tag, "along_cm": round(a * 100.0, 2), "across_cm": round(c * 100.0, 2),
+                "yaw_deg": round(float(np.degrees(y_rad)), 2), "height_cm": round(h, 2)}
+
+    player = g.Player(robot, wrist, speed=cfg.speed)
+    rng = np.random.default_rng(0)
+    progression = []
+
+    progression.append(log_pose("start"))
+    player.engage()
+    try:
+        player.move(layout["transit"], label="transit")
+
+        # 1. Counter-moving bimanual yaw couple
+        turn_dir = "cw" if read_pose()[2] >= 0 else "ccw"
+        res_turn = couple_turn(player, hand, plan_checker, cfg, layout, direction=turn_dir, length=0.14, rng=rng)
+        print(f"  -> couple_turn({turn_dir}): covered={res_turn['covered_cm']}cm peak={res_turn['peak_push_n']}N stopped={res_turn['stopped']}", flush=True)
+        progression.append(log_pose("after_couple_turn"))
+
+        # 2. Under-edge cup/scoop + lift-and-slide
+        res_scoop = scoop_lift_slide(player, hand, plan_checker, cfg, layout,
+                                     side="right", x=0.18, y=-0.60, dx=-0.10, dy=0.06, lift=0.025, rng=rng)
+        print(f"  -> scoop_lift_slide: h_low={res_scoop['h_low_cm']}cm covered={res_scoop['covered_cm']}cm stopped={res_scoop['stopped']}", flush=True)
+        progression.append(log_pose("after_scoop"))
+
+        # 3. Quick vertical palm taps on top
+        res_taps = top_taps(player, hand, plan_checker, cfg, layout, points=(0.15, -0.15), taps=2, tap_depth=0.04, rng=rng)
+        tap_summary = ", ".join(f"{p['along']:+.2f}:{p['taps_done']}x" for p in res_taps["points"])
+        print(f"  -> top_taps: {tap_summary}", flush=True)
+        progression.append(log_pose("after_top_taps"))
+
+        # 4. Broad-palm/forearm flattening press pass
+        res_press = flatten_press(player, wrist, cfg, layout, force=35.0)
+        print(f"  -> flatten_press: {len(res_press['segments'])} segments pressed (limit=35N)", flush=True)
+        progression.append(log_pose("after_flatten"))
+    finally:
+        player.release()
+        if recorder is not None:
+            recorder.finish()
+            if record_out is not None:
+                print(f"Recorded Level B motion-primitives demo -> {record_out}", flush=True)
+
+    return progression
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--demo", action="store_true", help="Run the 4-primitive Level B G1 showcase")
+    parser.add_argument("--generate-demos", nargs="?", const="assets/reference_motions/synthetic_primitives.jsonl",
+                        default=None, help="Generate synthetic reference-motion JSONL (default: assets/reference_motions/synthetic_primitives.jsonl)")
+    parser.add_argument("--num-episodes", type=int, default=48, help="Number of synthetic episodes to generate")
+    parser.add_argument("--model-dir", default=".build/palm-upload/inspire-hand-dfq")
+    parser.add_argument("--along-cm", type=float, default=4.0)
+    parser.add_argument("--across-cm", type=float, default=-6.0)
+    parser.add_argument("--yaw-deg", type=float, default=14.0)
+    parser.add_argument("--friction", type=float, default=SLAB_TRAY_FRICTION)
+    parser.add_argument("--out", type=Path, default=REPO / "runs/rerun/synthetic-primitives-demo.rrd")
+    parser.add_argument("--spawn", action="store_true")
+    args = parser.parse_args()
+
+    if not args.demo and args.generate_demos is None:
+        parser.error("pass --demo and/or --generate-demos")
+
+    if args.generate_demos is not None:
+        target = Path(args.generate_demos)
+        if not target.is_absolute():
+            target = REPO / target
+        path, n_eps, n_steps = generate_synthetic_demos(target, num_episodes=args.num_episodes)
+        print(f"Generated {n_eps} synthetic episodes ({n_steps} steps, source={SYNTHETIC_SOURCE}) -> {path}", flush=True)
+
+    if args.demo:
+        run_demo(
+            model_dir=args.model_dir,
+            along_cm=args.along_cm,
+            across_cm=args.across_cm,
+            yaw_deg=args.yaw_deg,
+            friction=args.friction,
+            record_out=args.out,
+            spawn=args.spawn,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
