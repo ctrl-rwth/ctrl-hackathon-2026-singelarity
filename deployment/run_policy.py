@@ -41,7 +41,8 @@ def main():
     ap.add_argument("--max-vel", nargs=3, type=float, default=(0.3, 0.2, 0.5), metavar=("VX", "VY", "VYAW"))
     ap.add_argument("--box", action="store_true", help="fit the mock-up rectangle in lidar scans (needs --lidar); becomes a localization source")
     ap.add_argument("--box-world", nargs=3, type=float, metavar=("X", "Y", "YAW_DEG"), help="box pose in the tag frame if known (else placed on first sighting)")
-    ap.add_argument("--slab", action="store_true", help="depth height map over the cavity + slab fill (needs camera, --tags or --box-world)")
+    ap.add_argument("--slab", action="store_true", help="slab tracking: world model (g1/worldmodel.py) fed by the head depth camera (needs camera + --tags or --box-world)")
+    ap.add_argument("--extcam", metavar="HOST:PORT", help="external GM461 camera (scripts/extcam_server.py, e.g. 127.0.0.1:5700): feeds the slab world model")
     ap.add_argument("--assume-world-is-odom", action="store_true", help="DEBUG: feed odometry as the ArUco fix (walk_to without tags/camera)")
     ap.add_argument("--cam-hz", type=float, default=15.0, help="image log rate (jpeg into the .rrd)")
     ap.add_argument("--duration", type=float, default=0.0, help="seconds, 0 = until Ctrl-C (sim default 10)")
@@ -68,7 +69,7 @@ def main():
     robot = G1Robot(backend=backend, iface=args.iface, send=args.send, hz=args.hz,
                     camera=args.camera, cam_hz=args.cam_hz, lidar=args.lidar, lidar_hz=args.lidar_hz,
                     walk=args.walk, tags=args.tags, goal=goal, max_vel=tuple(args.max_vel),
-                    assume_world_is_odom=args.assume_world_is_odom, box_fit=args.box, slab=args.slab,
+                    assume_world_is_odom=args.assume_world_is_odom, box_fit=args.box, slab=args.slab, extcam=args.extcam,
                     box_world=(args.box_world[0], args.box_world[1], math.radians(args.box_world[2])) if args.box_world else None,
                     save=save, spawn=args.spawn, connect=args.connect)
     policy = REGISTRY[args.policy](goal=goal, waypoints=args.via, look_at=args.look_at) if args.policy == "walk_to" else REGISTRY[args.policy]()

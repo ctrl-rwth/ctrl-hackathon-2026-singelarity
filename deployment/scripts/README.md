@@ -50,6 +50,57 @@ Recordings are not in git (`logs/**/*.rrd` is ignored). They are on the laptop:
 - **`scene_slab`:** same slab entities. The camera frustum carries the RGB image; `world/stereo` is the
   stereo cloud coloured by height; the timeline is `wall`.
 
+## Live: external camera + slab world model (realtime)
+
+Everything runs on the laptop. The robot's 50 Hz loop only hands data over and reads results; the heavy
+work happens in other threads or processes.
+
+```
+GM461 --tysdk--> scripts/extcam_server.py (own process, :5700) --TCP--> run_policy.py
+                 on-camera depth + RGB, camera pose from tags,           g1/extcam.py client thread (newest msg)
+                 box-frame height grid + own slab fit, ~5 Hz             g1/worldmodel.py thread (~3 Hz): merges ext grid +
+                                                                          head depth (robot pose + torso tilt), one fit_slab
+                                                                          -> obs.slab for policies, logged to the same rerun
+```
+
+```bash
+# 1. external camera (the gmcam daemon must NOT be running: only one process can open the GM461)
+uv run python scripts/extcam_server.py --port 5700                 # live; add --spawn to watch it on its own
+uv run python scripts/extcam_server.py --from-rrd ~/recordings/gm461/2026-11-28_17-1*_booth_*   # no camera: replay clips
+
+# 2. robot loop with the world model (add --camera remote --lidar --box etc. as usual)
+uv run python run_policy.py --policy hold --iface eth0 --tags config/tags_box.json --camera remote --slab --extcam 127.0.0.1:5700 --connect 127.0.0.1:9877
+uv run python run_policy.py --policy hold --sim --tags config/tags_box.json --slab --extcam 127.0.0.1:5700 --duration 30   # no robot
+```
+
+- **`obs.slab`** (for policies): `top` (m vs rim, 0 = flush), `dx` / `dy` (offset from the cavity centre),
+  `yaw`, `tilt_u` / `tilt_v`, `in_tray`, `sources` (`head`, `ext`), `t`. It is `None` until the first fit.
+- **In rerun:**
+  - `world/box/slab_fused` (yellow block; the label lists the sources), `world/box/ext_cam` (pose + RGB),
+    `world/box/ext_cloud`, `slab/fused_heightmap`.
+  - `stats/slab/*` (fused); `stats/ext/*` (external camera's own fit, lag and processing time).
+- **Head camera in the world model:** each frame is placed with the robot pose and the torso tilt (IMU +
+  waist + `TORSO_TILT_OFFSET`), then levelled on the rim. The torso height above the rim is learned from the
+  rim; it took about 20 s of walking on walk03 to settle within ~1 cm of the tags. Frames are only mapped once
+  the correction is under 4 cm.
+- **External camera:**
+  - The camera pose is re-solved every 3 s from pooled tag sightings. If new sightings stop fitting
+    (15 frames at more than 12 px), the pool resets, so moving the tripod is fine as long as tags stay in view.
+  - Messages arrive about 0.3 s after exposure. Device clocks are not synced: the server stamps frames with
+    host time minus `--latency`.
+  - Live mode uses the camera's own depth (640×400 mm), which is not yet verified against SGBM; `--stereo`
+    switches to the IR pair + SGBM on the laptop. Replay always uses SGBM, about 130 ms per frame.
+- **Also changed in `g1/robot.py`:**
+  - The box frame is the world when `--tags` is given (`box_world` = origin).
+  - The lidar scan is now taken before the box fit, transformed into the levelled torso frame (it was the
+    raw livox frame), and weighted 5 cm + 4 cm/m.
+  - EKF odometry noise is 30 % of distance, and it grows with time while standing.
+- **Tested so far without hardware:**
+  - sim + replayed clips: 50 Hz loop kept, about 3 fused fits per second, fused top +6.6 cm vs +6.5 cm from
+    the server's own fit;
+  - walk03 head frames through `submit_head`: +4.4 to +5.0 cm, matching the offline replay.
+- **Not yet tested:** the live GM461 (on-camera depth, frame rate on the 100 Mbit link) and the full robot run.
+
 ## How it works
 
 ### `replay_fused.py`
