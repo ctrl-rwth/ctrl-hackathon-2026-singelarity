@@ -77,7 +77,7 @@ def add_level_b_scene(cfg, slab_model="biaxial-firm", friction=SLAB_TRAY_FRICTIO
 def run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
                 along_cm, across_cm, yaw_deg, sweeps, finish_press=True,
                 press_passes=2, press_force=35.0, friction=SLAB_TRAY_FRICTION,
-                record_out=None, spawn=False):
+                record_out=None, spawn=False, router=None, skills=None):
     import g1_arms as g
     import press
     import slab_policy
@@ -133,28 +133,74 @@ def run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
 
     prev_pose, last_act = None, np.zeros(4, dtype=np.float32)
     aligned = False
+    consecutive_aborts = 0
+    recent_sweeps = []
     for k in range(1, sweeps + 1):
         pose = read_pose()
-        if slab_policy.ready_to_press(pose[:2], pose[2]):
+        is_ready = slab_policy.ready_to_press(pose[:2], pose[2])
+        active_pol = policy
+        use_sample = False
+        skill_label = ""
+        if router is not None and skills:
+            state = {
+                "along_cm": pose[0] * 100.0,
+                "across_cm": pose[1] * 100.0,
+                "yaw_deg": float(np.degrees(pose[2])),
+                "ready_to_press": is_ready,
+                "sweeps_used": k - 1,
+                "max_sweeps": sweeps,
+                "consecutive_aborts": consecutive_aborts,
+                "adjacent_tray_filled": False,
+                "recent_sweeps": recent_sweeps[-3:],
+            }
+            dec = router.route(state)
+            print(f"  [router:{dec.source}] skill={dec.skill} conf={dec.confidence:.2f} qual={dec.alignment_quality} sample={dec.use_stochastic_sample}", flush=True)
+            if dec.skill == "finish_press" and is_ready:
+                print(f"sweep {k}: router -> finish_press!", flush=True)
+                aligned = True
+                break
+            if dec.skill == "abort":
+                print(f"sweep {k}: router -> abort ({dec.reason})", flush=True)
+                break
+            if dec.skill == "recover_hover":
+                player.target = player.robot.state()[0].copy()
+                player.move([layout["transit"][-1]], label="recover")
+                continue
+            active_pol = skills.get(dec.skill, policy)
+            use_sample = dec.use_stochastic_sample
+            skill_label = f"[{dec.skill}] "
+        elif is_ready:
             print(f"sweep {k}: slab aligned -> ready_to_press!", flush=True)
             aligned = True
             break
         hist = (np.zeros(4), np.zeros(2), 0.0) if prev_pose is None else (
             last_act, np.array(pose[:2]) - np.array(prev_pose[:2]), pose[2] - prev_pose[2])
-        choice = slab_policy.decide(policy, *pose, sweeps_left=1 - (k - 1) / 14.0, history=hist)
+        choice = slab_policy.decide(active_pol, *pose, sweeps_left=1 - (k - 1) / 14.0,
+                                    sample=use_sample, history=hist)
         sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
         kind = ("two-hand " if choice["bimanual"] else "") + ("drag" if choice["on_top"] else "push")
-        print(f"sweep {k}: {kind} start=({sweep[0]:+.2f},{sweep[1]:+.2f}) len={sweep[4]*100:.1f}cm", flush=True)
+        print(f"sweep {k}: {skill_label}{kind} start=({sweep[0]:+.2f},{sweep[1]:+.2f}) len={sweep[4]*100:.1f}cm", flush=True)
         sweeps_done += 1
         try:
             planner = press.plan_bimanual_sweep if choice["bimanual"] else press.plan_sweep
             planned = planner(hand, plan_checker, cfg, layout, sweep, rng)
             res = press.run_sweep(player, hand, cfg, planned)
             after = read_pose()
+            consecutive_aborts = 0
+            recent_sweeps.append({
+                "skill": skill_label.strip("[] ") or "default",
+                "delta_along_cm": round((after[0] - pose[0]) * 100.0, 2),
+                "delta_across_cm": round((after[1] - pose[1]) * 100.0, 2),
+                "delta_yaw_deg": round(float(np.degrees(after[2] - pose[2])), 2),
+                "covered_cm": res["covered_cm"],
+                "stopped": res["stopped"],
+            })
             print(f"  G1 {res['side']} covered={res['covered_cm']}cm stopped={res['stopped']} -> "
                   f"pose=({after[0]*100:+.1f},{after[1]*100:+.1f})cm yaw={np.degrees(after[2]):+.1f}deg", flush=True)
         except g.Abort as exc:
             aborts += 1
+            consecutive_aborts += 1
+            recent_sweeps.append({"skill": skill_label.strip("[] ") or "default", "delta_along_cm": 0.0, "delta_across_cm": 0.0, "stopped": str(exc)})
             print(f"  planner abort: {exc}", flush=True)
             try:
                 player.target = player.robot.state()[0].copy()
@@ -205,6 +251,8 @@ def main():
     parser.add_argument("--overpress", type=float, default=0.02, help="Finishing press depth below rim (m)")
     parser.add_argument("--inward", type=float, default=0.06, help="Finishing press inward distance from near inner face (m)")
     parser.add_argument("--friction", type=float, default=SLAB_TRAY_FRICTION, help="Timber tray friction mu")
+    parser.add_argument("--router", choices=("none", "heuristic", "decisions"), default="none",
+                        help="Optional multi-skill router (uses deployment/slab.json skills)")
     parser.add_argument("--suite", action="store_true", help="Run a 6-start Level B benchmark (toward, diagonal, along)")
     parser.add_argument("--out", type=Path, default=REPO / "runs/rerun/level-b-g1.rrd")
     parser.add_argument("--spawn", action="store_true")
@@ -249,6 +297,15 @@ def main():
         return 0
 
     policy = slab_policy.load_policy(str(args.policy))
+    router = None
+    skills = None
+    if args.router != "none":
+        sys.path.insert(0, str(REPO / "deployment"))
+        from policies.router import build_router
+        slab_cfg = json.loads((REPO / "deployment/slab.json").read_text())
+        skills = {name: slab_policy.load_policy(str(REPO / path))
+                  for name, path in slab_cfg.get("skills", {}).items() if (REPO / path).is_file()}
+        router = build_router({"router": {"mode": args.router, "timeout_s": 3.0}}, list(skills.keys()))
 
     if args.suite:
         cases = [
@@ -266,7 +323,7 @@ def main():
                               along_cm, across_cm, yaw_deg, args.sweeps,
                               finish_press=not args.no_finish_press,
                               press_passes=args.press_passes, press_force=args.press_force,
-                              friction=args.friction)
+                              friction=args.friction, router=router, skills=skills)
             results.append((name, res))
         ok = sum(1 for _, r in results if r["aligned"])
         zero_abort = sum(1 for _, r in results if r["aborts"] == 0)
@@ -282,7 +339,8 @@ def main():
                 args.along_cm, args.across_cm, args.yaw_deg, args.sweeps,
                 finish_press=not args.no_finish_press,
                 press_passes=args.press_passes, press_force=args.press_force,
-                friction=args.friction, record_out=args.out, spawn=args.spawn)
+                friction=args.friction, record_out=args.out, spawn=args.spawn,
+                router=router, skills=skills)
     return 0
 
 
