@@ -74,7 +74,7 @@ def sim(variant):
     result["after the push"] = profile()
     for u in env.hands_u:
         m.actuator_forcerange[u[:2]] = (-25.0, 25.0)
-    for force, name in ((20.0, "press 20 N"), (35.0, "press 35 N")):
+    for force, name in ((20.0, "press 20 N"), (35.0, "press 35 N"), (50.0, "press 50 N")):
         sc.hands(env, sp, force)
         y = d.qpos[env.slab_q + 1] - sp.SLAB[1] + 0.08
         env.sweep_both([(x, y, -0.08, 0.0, 0.001) for x in (-0.25, 0.25)], ["move", "move"])
@@ -87,6 +87,9 @@ VARIANTS = {"old mix (x0.7, 60 N/m, -4 mm, mu 1.3)": ("full", 60.0, -4, 0.7, 1.3
             "calibrated (x2, 250 N/m, +6 mm, mu 2.0)": ("full", 250.0, 6, 2.0, 2.0),
             "calibrated, mu 1.3": ("full", 250.0, 6, 2.0, 1.3)}
 
+if "--best" in sys.argv:                                   # wall grip from 10 mm oversize, timber 1.3
+    VARIANTS = {"calibrated +6 mm, mu 1.3": ("full", 250.0, 6, 2.0, 1.3), "+10 mm, mu 1.3": ("full", 250.0, 10, 2.0, 1.3),
+                "+10 mm, squeeze 500, mu 1.3": ("full", 500.0, 10, 2.0, 1.3)}
 if "--push" in sys.argv:                                   # push force per hand needed at each friction
     VARIANTS = {f"mu {mu}, push {f:.0f} N/hand": ("full", 250.0, 6, 2.0, mu, f) for mu in (1.5, 1.7, 2.0) for f in (25.0, 40.0, 60.0)}
 
@@ -96,7 +99,7 @@ if __name__ == "__main__":
     with Pool(min(len(VARIANTS), 12), maxtasksperchild=1) as pool:
         sims = dict(zip(VARIANTS, [r for _, r in pool.map(sim, VARIANTS.values())]))
     print(f"recorded rails read {100 * offset:+.1f} cm before correction")
-    pairs = [("too close, settled", "too close, settled"), ("after the push", "after the push"), ("seated", "press 20 N"), ("seated", "press 35 N")]
+    pairs = [("too close, settled", "too close, settled"), ("after the push", "after the push"), ("seated", "press 20 N"), ("seated", "press 35 N"), ("seated", "press 50 N")]
     inside = np.abs(YS) < 0.25
     for rec_phase, sim_phase in pairs:
         print(f"\n== recorded '{rec_phase}' vs sim '{sim_phase}'   (cm above the rim; y from the near rail side)")

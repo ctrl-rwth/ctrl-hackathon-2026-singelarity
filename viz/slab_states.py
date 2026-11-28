@@ -1,6 +1,6 @@
 """The slab model in the situations that matter, side by side in the browser player.
 
-Each scene is its own slab_env world (mix slab, tray give, timber friction 2.0 by default, two block hands):
+Each scene is its own slab_env world (mix slab, tray give, timber friction 1.3 by default, two block hands):
 the slab is dropped at a start pose, settles, and in some scenes the hands then act. Scene names
 say what to look for.
 
@@ -20,8 +20,8 @@ recorder = web.Recorder(fps=30, scenes=12).install()
 import slab_env as se          # noqa: E402  (after install, so every step is recorded)
 import slab_policy as sp       # noqa: E402
 
-PRESS, PUSH = 20.0, 25.0
-FRICTION = float(sys.argv[sys.argv.index("--friction") + 1]) if "--friction" in sys.argv else 2.0   # timber
+PRESS, PUSH = 35.0, 25.0
+FRICTION = float(sys.argv[sys.argv.index("--friction") + 1]) if "--friction" in sys.argv else 1.3   # timber
 STILLS = []                    # (label, image) of each reported state, for a contact sheet next to the recording
 
 
@@ -81,7 +81,7 @@ def press(env, stream, xs=(-0.25, 0.25)):
     """Both hands come down on the near part of the slab and press with 20 N (a finishing press)."""
     y = min(near_edge(env) + 0.06, sp.front_span(0.25)[1] - sp.HALF_BLOCK - 0.005)
     env.sweep_both([(x, y, -0.08, 0.0, 0.001) for x in xs], ["move", "move"])
-    report(env, stream, "after a 20 N press")
+    report(env, stream, f"after a {PRESS:.0f} N press")
 
 
 def drag_along(env, stream, distance):
@@ -109,4 +109,4 @@ for i, image in enumerate(STILLS):
     sheet.paste(image, ((i % columns) * 520, (i // columns) * 300))
 out.mkdir(parents=True, exist_ok=True)
 sheet.save(out / "stills.png")
-recorder.finish(out, title=f"Slab model: key situations (calibrated mix slab, timber {FRICTION}, 20 N press)", layout="grid", spacing=2.4)
+recorder.finish(out, title=f"Slab model: key situations (calibrated mix slab, timber {FRICTION}, {PRESS:.0f} N press)", layout="grid", spacing=2.4)

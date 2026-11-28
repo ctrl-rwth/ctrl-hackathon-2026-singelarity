@@ -128,14 +128,17 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model=N
             parent = section(parent, center + direction * offset, direction)
 
 
-# Calibrated 2026-11-28 against what the rig does (runs/tests/slab_calib.py, calib_render.py): a square slab put
-# on the rails stays up; a slab 3 cm too close with its near edge up, pushed square from the near face, sits
-# angled (about 10 deg) and barely sinks; pressing on top (20 N per hand) then seats it. The earlier values
-# (width factor 0.7, squeeze 60 N/m, slab 4 mm narrower than the cavity) let the slab drop in by itself.
+# Calibrated 2026-11-28 against the rig and the human recordings (runs/tests/slab_calib.py, plastic.py,
+# replay_booth18.py): a square slab put on the rails stays up and does not sink into the cavity; a slab too
+# close, pushed square from the near face, sits wedged at about the recorded angle (booth_18: 0.5 cm mean gap
+# in cross-section) and a press on top (35 N per hand at +-25 cm) seats it; across it stays a straight plate,
+# as recorded. All at timber friction 1.3, which also gives the rig's 54 deg tilt test. The wall grip that
+# keeps it from sinking comes from the oversize pressing the edges on the walls, not from higher friction.
+# The earlier values (width factor 0.7, squeeze 60 N/m, slab 4 mm narrower) let the slab drop in by itself.
 # The probe's dent (0.6 cm at 6 N) is matched without change (runs/tests/dent.py).
 MIX_WIDTH_FACTOR = 2.0       # crosswise hinge stiffness, times Derck's biaxial value (with his 0.3 calibration)
 MIX_LENGTH_FACTOR = 0.8      # lengthwise hinge stiffness, times Derck's biaxial value (overhang tests: 7.0 cm at 40 cm)
-MIX_OVERSIZE = 0.006         # the slab is this much wider than the cavity, as a batt cut to fit is
+MIX_OVERSIZE = 0.010         # the slab is this much wider than the cavity, as a batt cut to fit is
 
 SQUEEZE_STIFFNESS = 250.0    # N/m per outer lane of each section: ~32 N to squeeze a whole edge 1 cm
 SQUEEZE_RANGE = 0.015        # metres each long edge may give inwards
