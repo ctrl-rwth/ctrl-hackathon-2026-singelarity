@@ -1,1 +1,1 @@
-{"policy": "runs/slab_ppo/pinned-0303.zip", "sample": false, "max_sweeps": 10, "pose_timeout": 60, "press": ["--standoff", "0.20", "--lean-deg", "12"]}
+{"policy": "runs/5090_live/v2_single_ready_iter50.npz", "sample": false, "max_sweeps": 14, "pose_timeout": 60, "finish_press": true, "finish_press_passes": 1, "press": ["--standoff", "0.20", "--lean-deg", "12"]}

@@ -76,7 +76,8 @@ def add_level_b_scene(cfg, slab_model="biaxial-firm", friction=SLAB_TRAY_FRICTIO
 
 def run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
                 along_cm, across_cm, yaw_deg, sweeps, finish_press=True,
-                press_passes=2, press_force=35.0, record_out=None, spawn=False):
+                press_passes=2, press_force=35.0, friction=SLAB_TRAY_FRICTION,
+                record_out=None, spawn=False):
     import g1_arms as g
     import press
     import slab_policy
@@ -89,7 +90,7 @@ def run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
         mjrr.start(application="singelarity_level_b", out=None if spawn else record_out, spawn=spawn)
         recorder = mjrr.Recorder(fps=30).install()
 
-    robot = g.SimRobot(directory, add_level_b_scene(cfg), viewer=False, fingers=cfg.sim_fingers, face=cfg.face)
+    robot = g.SimRobot(directory, add_level_b_scene(cfg, friction=friction), viewer=False, fingers=cfg.sim_fingers, face=cfg.face)
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     tray1_center = np.array([cfg.standoff + dims["outer_width"] / 2, cfg.shift])
     slab_id = robot.model.body("slab").id
@@ -200,6 +201,7 @@ def main():
     parser.add_argument("--no-finish-press", action="store_true", help="Skip the finishing press pass when aligned")
     parser.add_argument("--press-passes", type=int, default=2, help="Number of G1 finishing press passes when aligned")
     parser.add_argument("--press-force", type=float, default=35.0, help="Finishing press force limit (N)")
+    parser.add_argument("--friction", type=float, default=SLAB_TRAY_FRICTION, help="Timber tray friction mu")
     parser.add_argument("--suite", action="store_true", help="Run a 6-start Level B benchmark (toward, diagonal, along)")
     parser.add_argument("--out", type=Path, default=REPO / "runs/rerun/level-b-g1.rrd")
     parser.add_argument("--spawn", action="store_true")
@@ -235,7 +237,8 @@ def main():
             res = run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
                               along_cm, across_cm, yaw_deg, args.sweeps,
                               finish_press=not args.no_finish_press,
-                              press_passes=args.press_passes, press_force=args.press_force)
+                              press_passes=args.press_passes, press_force=args.press_force,
+                              friction=args.friction)
             results.append((name, res))
         ok = sum(1 for _, r in results if r["aligned"])
         zero_abort = sum(1 for _, r in results if r["aborts"] == 0)
@@ -251,7 +254,7 @@ def main():
                 args.along_cm, args.across_cm, args.yaw_deg, args.sweeps,
                 finish_press=not args.no_finish_press,
                 press_passes=args.press_passes, press_force=args.press_force,
-                record_out=args.out, spawn=args.spawn)
+                friction=args.friction, record_out=args.out, spawn=args.spawn)
     return 0
 
 
