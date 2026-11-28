@@ -4,7 +4,9 @@ import time
 import numpy as np
 
 from .backends import Backend, DdsBackend, SimBackend
+from .aruco import ArucoLocalizer
 from .camera import make_camera
+from .localizer import Localizer
 from .logger import RerunLogger
 from .types import Action, Obs
 
@@ -13,17 +15,27 @@ class G1Robot:
     def __init__(self, backend: str = "sim", iface: str | None = None, send: bool = False,
                  hz: float = 50.0, weight_ramp_s: float = 2.0, camera: str = "none", cam_hz: float = 15.0,
                  lidar: bool = False, lidar_hz: float = 5.0,
+                 walk: bool = False, tags: str | None = None, goal: tuple | None = None,
+                 max_vel: tuple = (0.3, 0.2, 0.5),
                  save: str | None = None, spawn: bool = False, connect: str | None = None, app_id: str = "g1"):
         self.hz = hz
         self.dt = 1.0 / hz
         self.weight_ramp_s = weight_ramp_s
         self.send = send if backend == "dds" else True
         self.log = RerunLogger(app_id=app_id, save=save, spawn=spawn, connect=connect)
-        self.backend: Backend = SimBackend(hz=hz) if backend == "sim" else DdsBackend(iface, send, lidar=lidar)
+        self.backend: Backend = SimBackend(hz=hz) if backend == "sim" else DdsBackend(iface, send, lidar=lidar, walk=walk)
         self.lidar = lidar and backend == "dds"
         self.lidar_period = 1.0 / lidar_hz
         self._t_last_lidar = -1e9
         self.camera = make_camera(camera)
+        self.max_vel = max_vel
+        self.aruco = ArucoLocalizer(tags) if tags else None
+        self.localizer = Localizer()
+        self._last_intr = None
+        if self.aruco:
+            self.log.tags_static(self.aruco.tags, self.aruco.size)
+        if goal is not None:
+            self.log.goal(*goal)
         self.cam_period = 1.0 / cam_hz
         self._t_last_cam = -1e9
         self.log.meta(backend=backend, iface=iface, send=self.send, hz=hz, camera=camera, lidar=lidar, started=time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -54,6 +66,18 @@ class G1Robot:
                 o.rgb, o.depth = rgb, depth
                 self.log.cam(o, intr)
                 self._t_last_cam = o.t
+                if self.aruco and intr is not None:
+                    sightings = self.aruco.detect(rgb, intr)
+                    fix = self.aruco.torso_in_world(sightings)
+                    if fix is not None and o.odom_xyyaw is not None:
+                        self.localizer.update_fix(fix, o.odom_xyyaw)
+                    self.log.aruco(o, sightings, fix)
+        if self.aruco and self.camera is None and o.odom_xyyaw is not None and isinstance(self.backend, SimBackend):
+            self.localizer.update_fix(o.odom_xyyaw, o.odom_xyyaw)     # sim without camera: pretend world == odom
+        if o.odom_xyyaw is not None and self.localizer.have_fix:
+            o.world_xyyaw = self.localizer.world_pose(o.odom_xyyaw)
+            o.fix_fresh = not self.localizer.stale()
+        self.log.pose(o)
         if self.lidar and o.t - self._t_last_lidar >= self.lidar_period:
             scan = self.backend.take_lidar()
             if scan is not None:
@@ -75,6 +99,10 @@ class G1Robot:
             self.backend.send_arm(a.arm_q, a.arm_kp, a.arm_kd, a.arm_tau_ff, w)
         if a.hand_q is not None:
             self.backend.send_hand(a.hand_q)
+        if a.vel is not None:
+            vx, vy, vyaw = (float(np.clip(v, -m, m)) for v, m in zip(a.vel, self.max_vel))
+            a.vel = (vx, vy, vyaw)
+            self.backend.send_vel(vx, vy, vyaw)
         self.log.act(a, o, sent=self.send, weight_applied=w)
         self.step += 1
         return w

@@ -13,6 +13,8 @@ class Backend:
     def read(self) -> Obs | None: ...
     def send_arm(self, q, kp, kd, tau_ff, weight: float): ...
     def send_hand(self, q12): ...
+    def send_vel(self, vx, vy, vyaw): ...
+    def stop_walk(self): ...
     def close(self): ...
 
 
@@ -29,10 +31,27 @@ class SimBackend(Backend):
         self._arm_target = None
         self._hand_target = None
         self._weight = 0.0
+        self._vel = np.zeros(3)
+        self._odom = np.zeros(3)   # x, y, yaw
+        self._t_prev = None
+
+    def send_vel(self, vx, vy, vyaw):
+        self._vel = np.array([vx, vy, vyaw], dtype=float)
+
+    def stop_walk(self):
+        self._vel[:] = 0
 
     def read(self) -> Obs:
         o = self.obs
         o.t = time.time() - self.t0
+        dt = 0.0 if self._t_prev is None else o.t - self._t_prev
+        self._t_prev = o.t
+        x, y, yaw = self._odom
+        vx, vy, vyaw = self._vel
+        self._odom = np.array([x + dt * (vx * math.cos(yaw) - vy * math.sin(yaw)),
+                               y + dt * (vx * math.sin(yaw) + vy * math.cos(yaw)), yaw + dt * vyaw])
+        o.odom_xyyaw = tuple(float(v) for v in self._odom)
+        o.odom_vel = self._vel.copy()
         if self._arm_target is not None:
             cur = o.q[ARM_SDK_JOINTS]
             o.q[ARM_SDK_JOINTS] = cur + self.alpha * self._weight * (self._arm_target - cur)
@@ -64,7 +83,7 @@ class DdsBackend(Backend):
     arm + waist targets. Never touches rt/lowcmd.
     """
 
-    def __init__(self, iface: str | None, send: bool, lidar: bool = False):
+    def __init__(self, iface: str | None, send: bool, lidar: bool = False, walk: bool = False):
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher, ChannelSubscriber
         from unitree_sdk2py.idl.default import unitree_go_msg_dds__MotorCmd_, unitree_hg_msg_dds__LowCmd_
         from unitree_sdk2py.idl.unitree_go.msg.dds_ import MotorCmds_, MotorStates_
@@ -84,6 +103,19 @@ class DdsBackend(Backend):
         self.low_sub.Init(self._on_low, 10)
         self.hand_sub = ChannelSubscriber("rt/inspire/state", MotorStates_)
         self.hand_sub.Init(self._on_hand, 10)
+
+        from unitree_sdk2py.idl.unitree_go.msg.dds_ import SportModeState_
+        self.odom_sub = ChannelSubscriber("rt/odommodestate", SportModeState_)
+        self.odom_sub.Init(self._on_odom, 5)
+        self.n_odom = 0
+        self._odom = None
+        self._odom_vel = None
+
+        self.loco = None
+        self._t_last_vel = 0.0
+        if walk and send:
+            from unitree_sdk2py.g1.loco.g1_loco_client import LocoClient
+            self.loco = LocoClient(); self.loco.SetTimeout(1.0); self.loco.Init()
 
         self.lidar_seq = 0
         self._lidar_taken = 0
@@ -131,6 +163,28 @@ class DdsBackend(Backend):
             self.obs.hand_q[:] = qs[:12]
             self.n_hand += 1
 
+    def _on_odom(self, msg):
+        p = msg.position
+        yaw = msg.imu_state.rpy[2]
+        with self.lock:
+            self._odom = (float(p[0]), float(p[1]), float(yaw))
+            self._odom_vel = np.array([msg.velocity[0], msg.velocity[1], msg.yaw_speed], dtype=np.float32)
+            self.n_odom += 1
+
+    def send_vel(self, vx, vy, vyaw, period: float = 0.1):
+        """LocoClient.Move is an RPC, ~ms each. Rate-limited to 10 Hz; duration 1 s is the built-in deadman."""
+        if self.loco is None:
+            return
+        now = time.time()
+        if now - self._t_last_vel < period:
+            return
+        self._t_last_vel = now
+        self.loco.Move(float(vx), float(vy), float(vyaw))
+
+    def stop_walk(self):
+        if self.loco is not None:
+            self.loco.StopMove()
+
     def _on_lidar(self, msg):
         # Livox Mid-360 via unitree: point_step 22 = x,y,z,intensity float32 + ring u16 + time float32
         raw = np.frombuffer(bytes(msg.data), dtype=np.uint8)
@@ -158,7 +212,8 @@ class DdsBackend(Backend):
             o = self.obs
             return Obs(t=o.t, q=o.q.copy(), dq=o.dq.copy(), tau=o.tau.copy(), quat_xyzw=o.quat_xyzw.copy(),
                        gyro=o.gyro.copy(), accel=o.accel.copy(), rpy=o.rpy.copy(), hand_q=o.hand_q.copy(),
-                       motor_temp=o.motor_temp.copy(), tick=o.tick)
+                       motor_temp=o.motor_temp.copy(), tick=o.tick, odom_xyyaw=self._odom,
+                       odom_vel=None if self._odom_vel is None else self._odom_vel.copy())
 
     def send_arm(self, q, kp, kd, tau_ff, weight):
         if not self.send:
@@ -182,6 +237,7 @@ class DdsBackend(Backend):
         self.hand_pub.Write(self.hand_cmd)
 
     def close(self):
+        self.stop_walk()
         # hand arm_sdk back to the built-in controller: weight -> 0 while holding current pose
         if self.send and self.n_low > 0:
             o = self.read()

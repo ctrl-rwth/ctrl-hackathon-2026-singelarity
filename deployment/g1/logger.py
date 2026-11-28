@@ -8,6 +8,7 @@ import numpy as np
 import rerun as rr
 
 from .blueprint import default_blueprint
+from .geometry import T_2d, quat_xyzw
 from .joints import ARM_SDK_NAMES, GROUPS, HAND_NAMES, JOINT_NAMES
 from .types import Action, Obs
 
@@ -54,6 +55,12 @@ class RerunLogger:
         rr.log("obs/lidar", rr.Transform3D(translation=MID360_XYZ, rotation=rr.Quaternion(xyzw=rpy_to_quat_xyzw(*MID360_RPY))), static=True)
         rr.log("obs/cam", rr.Transform3D(translation=D435_XYZ, rotation=rr.Quaternion(xyzw=rpy_to_quat_xyzw(*D435_RPY))), static=True)
         rr.log("obs/torso", rr.TransformAxes3D(0.2), static=True)
+        rr.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+        rr.log("world/robot", rr.TransformAxes3D(0.3), static=True)
+        rr.log("world/odom", rr.TransformAxes3D(0.15), static=True)
+        rr.log("world/robot/xy", rr.SeriesLines(names=["x", "y", "yaw"]), static=True)
+        rr.log("act/vel", rr.SeriesLines(names=["vx", "vy", "vyaw"]), static=True)
+        self._trail = []
         for group, idxs in GROUPS.items():
             names = [JOINT_NAMES[i] for i in idxs]
             for f in ("q", "dq", "tau"):
@@ -104,6 +111,45 @@ class RerunLogger:
         if o.depth is not None:
             rr.log("obs/cam/depth", rr.DepthImage(o.depth, meter=1000.0, depth_range=(0.2, 3.0)))
 
+    def tags_static(self, tags: dict, size: float):
+        for i, T in tags.items():
+            rr.log(f"world/tags/{i}", rr.Transform3D(translation=T[:3, 3], rotation=rr.Quaternion(xyzw=quat_xyzw(T[:3, :3]))), static=True)
+            rr.log(f"world/tags/{i}/marker", rr.Boxes3D(half_sizes=[[size / 2, size / 2, 0.002]], labels=[f"tag {i}"]), static=True)
+
+    def goal(self, x, y, yaw):
+        rr.log("world/goal", rr.Transform3D(translation=[x, y, 0], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, yaw)[:3, :3]))), static=True)
+        rr.log("world/goal/marker", rr.Points3D([[0, 0, 0]], radii=0.08, colors=[[0, 255, 0]], labels=["goal"]), static=True)
+
+    def pose(self, o: Obs):
+        rr.set_time("t", duration=o.t)
+        if o.odom_xyyaw is not None:
+            x, y, yaw = o.odom_xyyaw
+            rr.log("world/odom", rr.Transform3D(translation=[x, y, 0], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, yaw)[:3, :3]))))
+        if o.world_xyyaw is not None:
+            x, y, yaw = o.world_xyyaw
+            rr.log("world/robot", rr.Transform3D(translation=[x, y, 0], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, yaw)[:3, :3]))))
+            rr.log("world/robot/xy", rr.Scalars([x, y, yaw]))
+            rr.log("world/fix_fresh", rr.Scalars([1.0 if o.fix_fresh else 0.0]))
+            if not self._trail or abs(self._trail[-1][0] - x) + abs(self._trail[-1][1] - y) > 0.02:
+                self._trail.append((x, y, 0.0))
+                self._trail = self._trail[-2000:]
+                rr.log("world/trail", rr.LineStrips3D([self._trail], colors=[[80, 160, 255]]))
+
+    def aruco(self, o: Obs, sightings, fix):
+        rr.set_time("t", duration=o.t)
+        if sightings:
+            rr.log("obs/cam/rgb/aruco", rr.Boxes2D(mins=[s.corners.min(0) for s in sightings],
+                                                   sizes=[s.corners.max(0) - s.corners.min(0) for s in sightings],
+                                                   labels=[f"{s.id} {s.dist:.2f}m" for s in sightings], colors=[[255, 200, 0]]))
+            for s in sightings:
+                Tt = s.T_opt_tag
+                rr.log(f"obs/cam/tags/{s.id}", rr.Transform3D(translation=Tt[:3, 3], rotation=rr.Quaternion(xyzw=quat_xyzw(Tt[:3, :3]))))
+                rr.log(f"obs/cam/tags/{s.id}/axes", rr.TransformAxes3D(0.1), static=True)
+        else:
+            rr.log("obs/cam/rgb/aruco", rr.Clear(recursive=False))
+        if fix is not None:
+            rr.log("world/fix", rr.Points3D([[fix[0], fix[1], 0.0]], radii=0.03, colors=[[255, 80, 80]]))
+
     def lidar(self, o: Obs, max_points: int = 20000):
         if o.lidar is None:
             return
@@ -121,6 +167,8 @@ class RerunLogger:
         if a.hand_q is not None:
             rr.log("act/hand/right", rr.Scalars(a.hand_q[:6]))
             rr.log("act/hand/left", rr.Scalars(a.hand_q[6:]))
+        if a.vel is not None:
+            rr.log("act/vel", rr.Scalars(list(a.vel)))
         rr.log("act/weight", rr.Scalars([weight_applied]))
         rr.log("act/sent", rr.Scalars([1.0 if sent else 0.0]))
         if a.info:
