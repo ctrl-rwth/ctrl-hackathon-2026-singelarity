@@ -98,6 +98,7 @@ RANGES = {"timber_friction": (1.1, 1.5),      # slab on the rims and walls. Tilt
                                               # meets 20 N on its way down, and its force estimate is rough
           "push_force": (12.0, 25.0)}         # newtons a hand pushes sideways with. With the real arm in the scene
                                               # (sim/level_b_eval.py) a push puts about 20 N on the fingers
+TRAY_GIVE = {"solimp": (0.3, 0.95, 0.02, 0.5, 2.0), "solref": (0.02, 1.0)}     # see build_model, slab "mix"
 STAND_CLEAR = 0.10                            # metres: with the robot 20 cm from the tray, a slab that hangs further
                                               # than this over the tray's near edge is in the robot's own space
 NOISE = (0.004, np.radians(1.0))              # what a camera adds to the pose: metres, radians
@@ -205,6 +206,13 @@ def build_model(rim_height=0.798, slab="bends", hands=1, filled_tray=False):
     # stay put up to 8.7 N crept 13 mm in 10 s at half that force and slid away when pulled diagonally at
     # 80% of it. With these two settings it moves 1 to 2 mm in 10 s and the direction no longer matters.
     model.opt.cone, model.opt.impratio = mujoco.mjtCone.mjCONE_ELLIPTIC, 10.0
+    if slab == "mix":
+        # Real wool crushes where a corner presses on timber; rigid boxes cannot, and then a lined-up slab
+        # jams on its cross-section diagonal and no press seats it. So the mixed slab's contacts with the
+        # trays give by about 2 cm. The tray geoms take priority, so their numbers are the ones that count.
+        # A guess until the rig's push-in force is measured.
+        trays = [geom for geom in range(model.ngeom) if model.geom(geom).name.startswith("panel_")]
+        model.geom_solimp[trays], model.geom_solref[trays] = TRAY_GIVE["solimp"], TRAY_GIVE["solref"]
     return model
 
 
@@ -804,7 +812,9 @@ def main():
               + f"          in line by true pose at some point {sum(r[2] for r in results)}/{len(results)}   |   "
               + f"stop rule on the seen pose: stops in line {stops['in line']}"
               + (f" after {np.mean(right):.1f} sweeps" if right else "")
-              + f", stops out of line {stops['out of line']}, never stops {stops['never']}" + by_kind, flush=True)
+              + f", stops out of line {stops['out of line']}, never stops {stops['never']}" + by_kind
+              + f"\n          far edge in, or stopped in line: "
+              + f"{sum(r[0] in SUCCESS or (r[3] is not None and r[3][0] == 'in line') for r in results)}/{len(results)}", flush=True)
     return 0
 
 
