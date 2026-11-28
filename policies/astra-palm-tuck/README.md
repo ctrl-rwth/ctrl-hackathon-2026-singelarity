@@ -1,5 +1,23 @@
 # Two-palm tuck on the G1
 
+## Camera-guided tuck with flexible side edges
+
+[Watch the two-angle replay](../../assets/previews/astra-flex-edge-tuck.mp4). The camera caption shows the median surface height above the rim at the left and right edges of the reachable end. The G1 leads with one hand, withdraws, then uses three overhead RGB-D readings to set the next palm heights. When the readings differ by more than 4 mm it commands the higher side 20 mm lower than the other hand. On a missing reading it uses equal heights. The controller assumes a fixed, surveyed tray and clean rendered images. Only the evaluator can inspect the underside and true contact forces.
+
+| 27 mm start | First camera reading, left / right | Lower palm target | Worst final underside error | Peak leading thumb |
+| --- | --- | --- | --- | --- |
+| Left hand first | 54 / 80 mm | Right | 0.45 mm | 37.7 N |
+| Right hand first | 85 / 61 mm | Left | 0.27 mm | 39.5 N |
+
+Both starts passed one second seated with hands clear. Repeating each start with equal palm targets also passed, so these two cases establish that the camera steers the hands but give no evidence of a success-rate gain. At the last hand load the edge was still 9–10 mm proud. A shallower left-leading stroke (80 mm pelvis-relative height and 0.66 rad wrist roll) reduced peak thumb load to 7.5 N, but left a 2.44 mm underside error and missed the seating check. The recorded successful stroke is a simulation comparison. Allowable physical thumb loads remain unverified.
+
+```sh
+python -m sim.astra_operator --material flex-edge --inspect-edges left --offset-mm 27 --output .build/edge-left
+python -m sim.terra_replay .build/edge-left --ffmpeg ffmpeg
+```
+
+[Left-first trace and report](flex-edge-left/) · [Right-first report](flex-edge-left/mirrored-right.json)
+
 ## Encoder-triggered follow-through
 
 [Watch the two-angle replay](../../assets/previews/astra-follow-through.mp4). During the inward sweep the controller checks the two palm heights every half second using joint positions and fixed-base forward kinematics. If both palms are initially above 85 mm relative to the pelvis and then descend below that level, the G1 changes wrist pitch and follows the slab down with both palms farther inside the tray. Otherwise it finishes the sweep and withdraws. The controller uses a known tray pose. Simulator contact loads and slab geometry are used for evaluation.

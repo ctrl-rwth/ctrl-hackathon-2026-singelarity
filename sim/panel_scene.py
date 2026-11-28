@@ -165,7 +165,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rim-height", type=float, default=.798, help="Initial top-rim height, metres (measured .798)")
     parser.add_argument("--headless", action="store_true", help="Simulate five seconds without a window")
-    parser.add_argument("--material", choices=("cut-face", "fitted", "firm", "legacy"), default="firm")
+    parser.add_argument("--material", choices=("flex-edge", "cut-face", "fitted", "firm", "legacy"), default="firm")
     parser.add_argument("--rigid", action="store_true", help="Use the original rigid slab for comparison")
     parser.add_argument("--slab-tray-friction", type=float, default=SLAB_TRAY_FRICTION)
     args = parser.parse_args()

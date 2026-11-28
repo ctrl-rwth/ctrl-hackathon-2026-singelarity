@@ -1,5 +1,6 @@
 """Check breakaway on one timber rim, and hands-off settling inside the tray."""
 
+import argparse
 import json
 import xml.etree.ElementTree as ET
 
@@ -10,7 +11,7 @@ from .flexible_slab import add_flexible_slab
 from .panel_scene import ASSETS, SLAB_TRAY_FRICTION, load_model
 
 
-def incline(dims):
+def incline(dims, material="cut-face"):
     # One horizontal rail in tray coordinates. Rotate gravity quasi-statically
     # along its length, keeping the batt centred across the 50 mm contact strip.
     root = ET.Element("mujoco")
@@ -22,7 +23,7 @@ def incline(dims):
                   size=f"{dims['outer_length'] / 2} {dims['rim_width'] / 2} .05", pos="0 0 -.05")
     slab = ET.SubElement(world, "body", name="slab", pos=f"0 0 {dims['cavity_depth'] / 2}")
     ET.SubElement(slab, "freejoint")
-    add_flexible_slab(slab, dims, material="cut-face")
+    add_flexible_slab(slab, dims, material=material)
     contacts = ET.SubElement(root, "contact")
     for geom in slab.iter("geom"):
         ET.SubElement(contacts, "pair", geom1="rim", geom2=geom.get("name"), condim="3",
@@ -67,10 +68,13 @@ def tray_release(dims, material, top_above_rim):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--material", choices=("cut-face", "flex-edge", "fitted"))
+    args = parser.parse_args()
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     measured = dims["slab_timber_tilt_test"]["breakaway_angle_deg"]
-    print(f"Breakaway on one {dims['rim_width'] * 100:.0f} cm rim: {incline(dims)} deg simulated, "
+    print(f"Breakaway on one {dims['rim_width'] * 100:.0f} cm rim: {incline(dims, args.material or 'cut-face')} deg simulated, "
           f"{measured} deg measured (effective static coefficient {np.tan(np.deg2rad(measured)):.3f})")
-    for material in ("fitted", "cut-face"):
+    for material in ([args.material] if args.material else ["fitted", "cut-face"]):
         for height in (dims["cavity_depth"] + .020, .025):
             print(json.dumps(tray_release(dims, material, height)))

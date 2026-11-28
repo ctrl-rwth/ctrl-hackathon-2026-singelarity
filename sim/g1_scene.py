@@ -88,6 +88,8 @@ class G1Scene:
         radii, half_lengths = model.geom_size[capsules, :2].T
         self.geom_half_extents[capsules] = np.column_stack((radii, radii, radii + half_lengths))
         self.bases = [model.geom(f"base_{i}").id for i in range(SEGMENTS)]
+        self.bottom_geoms = self.bases + [g for g in sorted(self.slab_geoms)
+                                        if model.geom(g).name.startswith("wing_base_")]
         self.robot_dofs = np.flatnonzero(model.dof_bodyid >= model.body("pelvis").id)
         self.yaw = model.actuator("waist_yaw").id
         self.pitch = model.actuator("waist_pitch").id
@@ -152,7 +154,7 @@ class G1Scene:
         tray = data.body(panel)
         rotation = tray.xmat.reshape(3, 3)
         corners = (self.corners(sorted(self.slab_geoms), BOX_CORNERS) - tray.xpos) @ rotation
-        bottoms = (self.corners(self.bases, BOTTOM_CORNERS) - tray.xpos) @ rotation
+        bottoms = (self.corners(self.bottom_geoms, BOTTOM_CORNERS) - tray.xpos) @ rotation
         backing = model.geom(f"{panel}_backing")
         floor = backing.pos[2] + backing.size[2]
         length_rail = model.geom(f"{panel}_end_rail_1")

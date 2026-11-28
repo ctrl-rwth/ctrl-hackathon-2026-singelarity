@@ -10,7 +10,7 @@ import mujoco
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .raised_edge import HAND_PARTS, SETTLE, RaisedEdge, build, model_directory
+from .raised_edge import HAND_PARTS, PANEL, SETTLE, RaisedEdge, build, model_directory
 from .terra_control import HOLD_TICKS, RAMP_TICKS, SIDES, TrialMeter
 from .terra_practice import SensorPolicy
 
@@ -58,6 +58,9 @@ def main():
     opts = mujoco.MjvOption()
     opts.sitegroup[:] = 0
     font = ImageFont.load_default(size=20)
+    edge_reads = {r["step"]: r for r in report.get("edge_observations", [])}
+    edge_caption = ""
+    caption_end = 0
     time_tick = 0
     meter = TrialMeter(sim)
     path = args.run / "palm-loads.mp4"
@@ -69,6 +72,8 @@ def main():
                 renderer.update_scene(sim.data, camera=cam, scene_option=opts)
                 image.paste(Image.fromarray(renderer.render()), (640*i, 32))
                 draw.text((640*i+12, 4), title, font=font)
+            if edge_caption:
+                draw.text((188, 4), edge_caption, fill="#8cebd9", font=font)
             overhang, height = sim.edge_mm()
             draw.text((12, 520), f"{time_tick/100:.2f} s    {label}", font=font)
             draw.text((420, 520), f"Overhang {overhang:.0f} mm    Above rim {height:.0f} mm", font=font)
@@ -88,6 +93,18 @@ def main():
 
         draw_frame("Starting pose", np.zeros_like(meter.peak_load), True, False)
         for index, record in enumerate(records):
+            if index in edge_reads:
+                reading = edge_reads[index]
+                caption_end = index + 3
+                heights = reading["rim_relative_mm"]
+                if heights:
+                    left, right = reading["left_target_z_m"], reading["right_target_z_m"]
+                    lower = "both level" if left == right else ("left lower" if left < right else "right lower")
+                    edge_caption = f'RGB-D  L {heights["left"]:.0f} / R {heights["right"]:.0f} mm   {lower}'
+                else:
+                    edge_caption = "RGB-D unavailable   both level"
+            elif index >= caption_end:
+                edge_caption = ""
             if direct:
                 measured = SensorPolicy.read(sim)
                 if json.loads(json.dumps(measured)) != record["observation"]:
@@ -103,6 +120,8 @@ def main():
         for _ in range(100):
             advance("Final hold")
     np.testing.assert_allclose(sim.edge_mm(), report["final_overhang_height_mm"], atol=1e-6)
+    if "max_backing_error_mm" in report:
+        np.testing.assert_allclose(1000 * sim.check_seating(PANEL)[1], report["max_backing_error_mm"])
     if (meter.clear_seated_ticks >= 100) != report["seated_hands_off_1s"]:
         raise ValueError("Final seating differs from recorded outcome")
     if "both_palms_at_least_1N_s" in report:

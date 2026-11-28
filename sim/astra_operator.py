@@ -20,7 +20,7 @@ class Operator:
             fitted = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "pad_edge_0_1") >= 0
             material = "fitted" if fitted else "firm"
             if fitted and model.geom("pad_edge_0_1").type[0] == mujoco.mjtGeom.mjGEOM_CAPSULE:
-                material = "cut-face"
+                material = "flex-edge" if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "wing_base_0_0") >= 0 else "cut-face"
         else:
             model = tc.build(tc.model_directory(None), encoders=True, material=material)
         self.sim = tc.RaisedEdge(model, "wait", offset_mm)
@@ -44,6 +44,7 @@ class Operator:
         self.substep_hand_peaks = np.zeros_like(self.meter.peak_load)
         self.count = 0
         self.finished = False
+        self.edge_observations = []
         self.base = self.sim.data.body("pelvis").xpos.copy()
         self.hover_rotation = self.sim.data.site_xmat[self.sim.palms[1]].reshape(3, 3).copy()
 
@@ -87,7 +88,7 @@ class Operator:
                 image.paste(Image.fromarray(renderer.render()), (i * 480, 0))
         return image
 
-    def go(self, x, z, roll=0., pitch=0., *, y=-.13, slots=1, yield_height=None):
+    def go(self, x, z, roll=0., pitch=0., *, y=-.13, left_z=None, slots=1, yield_height=None):
         """Roll raises the right thumb side; negative pitch raises the fingers. Metres/radians."""
         if self.finished or not 1 <= slots <= 50 - self.count:
             raise ValueError("Motion budget exceeded or trial ended")
@@ -102,6 +103,15 @@ class Operator:
         arm = self.arms[1]
         right = sim.ik.qpos[sim.qpos_addresses[arm]]
         desired = np.array([right * [1, -1, -1, 1, -1, 1, -1], right])
+        if left_z is not None:
+            # Start from the mirrored right IK solution, preserving the left
+            # tool's native axes when the hand models use different site frames.
+            left = self.arms[0]
+            sim.ik.qpos[sim.qpos_addresses[left]] = desired[0]
+            mujoco.mj_kinematics(sim.model, sim.ik)
+            left_rotation = sim.ik.site_xmat[sim.palms[0]].reshape(3, 3).copy()
+            sim.solve_palm(0, self.base + [x, -y, left_z], left_rotation)
+            desired[0] = sim.ik.qpos[sim.qpos_addresses[left]]
         bounds = sim.model.actuator_ctrlrange[self.arms]
         desired = np.clip(desired, bounds[:, :, 0], bounds[:, :, 1])
         if self.practice:
@@ -152,6 +162,9 @@ class Operator:
                       peak_nonhand_slab_normal_N=self.peak_nonhand_slab_normal_N,
                       peak_normal_2ms_N={s: dict(zip(tc.HAND_PARTS, self.substep_hand_peaks[i]))
                                          for i, s in enumerate(tc.SIDES)}, **self.meter.result())
+        report["max_backing_error_mm"] = 1000 * self.sim.check_seating(tc.PANEL)[1]
+        if self.edge_observations:
+            report["edge_observations"] = self.edge_observations
         if self.directory:
             (self.directory / "result.json").write_text(json.dumps(report, indent=2) + "\n")
         return report
@@ -185,7 +198,7 @@ def tuck(operator, *, follow=True):
     # Once both palms descend with the yielding edge, continue inward past
     # the rim. Heights come from fixed-base forward kinematics.
     sweep = operator.go(end, .072, roll=.48, pitch=-.2, slots=5, yield_height=.085)
-    if operator.material == "cut-face":
+    if operator.material in ("cut-face", "flex-edge"):
         # Follow the inward sweep with a lower press and move the open palms
         # 40 mm back toward the near edge before lifting.
         operator.go(.485, .035, roll=.48, pitch=.17, slots=5)
@@ -208,17 +221,50 @@ def pulse_tuck(operator):
     execute(operator, ((.35, .27, 4),), pitch=-.2)
 
 
+def inspect_tuck(operator, first_side):
+    """Stage one edge first, then adjust open-palm heights using the overhead camera."""
+    from .edge_depth import read_edges
+
+    execute(operator, ((.35, .26, 6), (.365, .17, 4), (.365, .12, 4)), pitch=-.2)
+    left, right = (.05, .22) if first_side == "left" else (.22, .05)
+    for x, slots in ((.385, 4), (.43, 3)):
+        operator.go(x, right, left_z=left, roll=.48, pitch=-.2, slots=slots)
+    operator.go(.415, .17, roll=.48, pitch=-.2, slots=3)
+
+    presses = ((.43, .065, .17, -.2, 3, 3), (.46, .035, .17, .17, 4, 3),
+               (.445, .020, .24, .25, 5, 4))
+    for x, z, lift, pitch, down_slots, up_slots in presses:
+        heights = read_edges(operator.sim)
+        left = right = z
+        if heights and abs(heights["left"] - heights["right"]) > 4:
+            if heights["left"] > heights["right"]:
+                right += .020
+            else:
+                left += .020
+        operator.edge_observations.append(dict(step=operator.count, rim_relative_mm=heights,
+                                               left_target_z_m=left, right_target_z_m=right))
+        operator.go(x, right, left_z=left if left != right else None, roll=.48, pitch=pitch, slots=down_slots)
+        operator.go(x, lift, roll=.48, pitch=pitch, slots=up_slots)
+    operator.go(.35, .27, roll=.48, pitch=-.2, slots=4)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offset-mm", type=int, choices=range(10, 41), default=27, metavar="10..40")
-    parser.add_argument("--material", choices=("cut-face", "fitted", "firm"), default="cut-face")
+    parser.add_argument("--material", choices=("flex-edge", "cut-face", "fitted", "firm"), default="cut-face")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inspect-edges", choices=("left", "right"), metavar="FIRST_SIDE",
+                      help="Start with one side leading, then guide both palms with RGB-D (flex-edge)")
     mode.add_argument("--pulsed", action="store_true", help="Lift and replant both hands during insertion")
     mode.add_argument("--sweep-only", action="store_true", help="Use the earlier fitted-batt controller")
     parser.add_argument("--output", type=Path, required=True, help="New directory for the trace and score")
     args = parser.parse_args()
+    if args.inspect_edges and args.material != "flex-edge":
+        parser.error("--inspect-edges requires --material flex-edge")
     operator = Operator(args.offset_mm, directory=args.output, material=args.material)
-    if args.pulsed:
+    if args.inspect_edges:
+        inspect_tuck(operator, args.inspect_edges)
+    elif args.pulsed:
         pulse_tuck(operator)
     else:
         tuck(operator, follow=not args.sweep_only)

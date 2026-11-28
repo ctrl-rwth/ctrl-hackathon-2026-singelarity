@@ -1,0 +1,102 @@
+{
+  "controller": "Codex-operated bimanual pose skill",
+  "interface": "astra_pose_remote",
+  "material": "flex-edge",
+  "offset_mm": 27,
+  "steps": 50,
+  "initial_overhang_height_mm": [
+    27.52591038511387,
+    117.88793984786128
+  ],
+  "peak_robot_tray_normal_N": 0.0,
+  "peak_nonhand_slab_normal_N": 0.0,
+  "peak_normal_2ms_N": {
+    "left": {
+      "palm": 40.20817116630144,
+      "thumb": 3.155784890949872,
+      "other_fingers": 13.630602044641954
+    },
+    "right": {
+      "palm": 64.96195609749313,
+      "thumb": 39.49320550817475,
+      "other_fingers": 15.906798361342624
+    }
+  },
+  "final_seat_both_palms_s": 0.0,
+  "last_loaded_overhang_height_mm": [
+    0.0,
+    9.312179535739388
+  ],
+  "both_palms_at_least_1N_s": 9.19,
+  "final_overhang_height_mm": [
+    0.0,
+    0.04708774355247081
+  ],
+  "bimanual_loaded_s": 9.34,
+  "seated_hands_off_1s": true,
+  "hand_slab_contact": {
+    "left": {
+      "palm": {
+        "peak_normal_N": 39.007874519467734,
+        "normal_impulse_Ns": 112.71735347400436
+      },
+      "thumb": {
+        "peak_normal_N": 2.863997448911906,
+        "normal_impulse_Ns": 2.516138876774744
+      },
+      "other_fingers": {
+        "peak_normal_N": 13.346713087952535,
+        "normal_impulse_Ns": 15.12970541863257
+      }
+    },
+    "right": {
+      "palm": {
+        "peak_normal_N": 62.56330491376445,
+        "normal_impulse_Ns": 318.75986279153193
+      },
+      "thumb": {
+        "peak_normal_N": 38.958894826582124,
+        "normal_impulse_Ns": 57.700674043452615
+      },
+      "other_fingers": {
+        "peak_normal_N": 14.425667016979638,
+        "normal_impulse_Ns": 14.956297700185996
+      }
+    }
+  },
+  "palm_impulse_fraction": {
+    "left": 0.8646409063498155,
+    "right": 0.8143744332562424
+  },
+  "broad_palm_seat": true,
+  "max_backing_error_mm": 0.27440045790508294,
+  "edge_observations": [
+    {
+      "step": 24,
+      "rim_relative_mm": {
+        "left": 84.5,
+        "right": 60.9
+      },
+      "left_target_z_m": 0.065,
+      "right_target_z_m": 0.085
+    },
+    {
+      "step": 30,
+      "rim_relative_mm": {
+        "left": 91.2,
+        "right": 90.0
+      },
+      "left_target_z_m": 0.035,
+      "right_target_z_m": 0.035
+    },
+    {
+      "step": 37,
+      "rim_relative_mm": {
+        "left": 81.0,
+        "right": 81.3
+      },
+      "left_target_z_m": 0.02,
+      "right_target_z_m": 0.02
+    }
+  ]
+}
