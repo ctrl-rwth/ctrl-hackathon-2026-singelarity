@@ -206,6 +206,64 @@ def _build_edge_readers(model, dims):
     return "single", bodies, full_half
 
 
+def measure_corner_heights_cm(model, data, edge_reader, seated_z: float, tray1_center: np.ndarray) -> dict:
+    """Measure 4-quadrant/corner heights above seated_z (cm) + highest popped point in tray frame.
+
+    Returns dict with keys:
+      near_L, near_R, far_L, far_R (cm above seated_z),
+      max_edge_cm, min_edge_cm,
+      peak_along_m, peak_inward_m (clamped into G1's verified reachable press envelope).
+    """
+    mode, items, half_w = edge_reader
+    pts = []
+    if mode == "split":
+        for bid0, bid2 in items:
+            y0 = data.xmat[bid0].reshape(3, 3)[:, 1]
+            y2 = data.xmat[bid2].reshape(3, 3)[:, 1]
+            pts.append(data.xpos[bid0] - half_w * y0)
+            pts.append(data.xpos[bid2] + half_w * y2)
+    else:
+        for bid in items:
+            y_axis = data.xmat[bid].reshape(3, 3)[:, 1]
+            pts.append(data.xpos[bid] - half_w * y_axis)
+            pts.append(data.xpos[bid] + half_w * y_axis)
+
+    quads = {"near_L": [], "near_R": [], "far_L": [], "far_R": []}
+    peak_z = -1e9
+    peak_xy = None
+    zs = []
+    for p in pts:
+        z_cm = (float(p[2]) - seated_z) * 100.0
+        zs.append(z_cm)
+        rel_x = float(p[0] - tray1_center[0])   # - = near robot, + = far from robot
+        rel_y = float(p[1] - tray1_center[1])   # + = robot's left, - = robot's right
+        side_lr = "L" if rel_y >= 0.0 else "R"
+        side_nf = "far" if rel_x >= 0.0 else "near"
+        quads[f"{side_nf}_{side_lr}"].append(z_cm)
+        if z_cm > peak_z:
+            peak_z = z_cm
+            peak_xy = (rel_x, rel_y)
+
+    # Convert peak_xy to press.tray_point (along = +left, inward = distance from near inner face).
+    # Verified G1 back-of-hand reach: inward=0.06 -> |along|<=0.36; inward=0.10 -> |along|<=0.30; inward=0.14 -> |along|<=0.20.
+    raw_along = peak_xy[1] if peak_xy else 0.0
+    raw_inward = (peak_xy[0] + 0.25875) if peak_xy else 0.06
+    peak_inward = float(np.clip(raw_inward, 0.06, 0.14))
+    max_along = 0.36 if peak_inward <= 0.08 else (0.30 if peak_inward <= 0.12 else 0.20)
+    peak_along = float(np.clip(raw_along, -max_along, max_along))
+
+    return {
+        "near_L": round(max(quads["near_L"]) if quads["near_L"] else 0.0, 2),
+        "near_R": round(max(quads["near_R"]) if quads["near_R"] else 0.0, 2),
+        "far_L": round(max(quads["far_L"]) if quads["far_L"] else 0.0, 2),
+        "far_R": round(max(quads["far_R"]) if quads["far_R"] else 0.0, 2),
+        "max_edge_cm": round(max(zs), 2),
+        "min_edge_cm": round(min(zs), 2),
+        "peak_along_m": round(peak_along, 3),
+        "peak_inward_m": round(peak_inward, 3),
+    }
+
+
 def measure_max_edge_cm(model, data, edge_reader, seated_z: float) -> tuple[float, float]:
     """Return (max_edge_cm, min_edge_cm) across both long edges of all 13 sections above seated_z."""
     mode, items, half_w = edge_reader
@@ -562,33 +620,70 @@ def run_curriculum_setting(
                 )
                 if after_edge <= group.max_edge_pass_cm:
                     break
-                # Stage 2: if an outer end or mid-slab is still popped up, run verified reachable taps
-                # (inward=0.06m reaches ±0.36m; inward=0.14m reaches ±0.20m).
+                # Stage 2 (3D closed-loop corner press): read 4-quadrant heights (z_near_L, z_near_R,
+                # z_far_L, z_far_R) and target the exact highest popped region up to 2 iterations.
                 try:
-                    from sim.motion_primitives import top_taps
-                    top_taps(
-                        player, hand, plan_checker, cfg, layout,
-                        points=(0.36, -0.36), taps=1, tap_depth=0.095,
-                        rng=rng, inward=0.06,
-                    )
-                    top_taps(
-                        player, hand, plan_checker, cfg, layout,
-                        points=(0.20, -0.20), taps=1, tap_depth=0.095,
-                        rng=rng, inward=0.14,
-                    )
+                    from sim.motion_primitives import bimanual_pull_back, top_taps
+                    for _c_it in range(2):
+                        ch = measure_corner_heights_cm(robot.model, robot.data, edge_reader, seated_z, tray1_center)
+                        if ch["max_edge_cm"] <= group.max_edge_pass_cm:
+                            break
+                        near_max = max(ch["near_L"], ch["near_R"])
+                        far_max = max(ch["far_L"], ch["far_R"])
+                        left_min = min(ch["near_L"], ch["far_L"])
+                        right_min = min(ch["near_R"], ch["far_R"])
+                        left_max = max(ch["near_L"], ch["far_L"])
+                        right_max = max(ch["near_R"], ch["far_R"])
+                        cur_pose = read_pose()
+                        # Case A (End-rail perch): one full end is perched (+5cm+) while the opposite half is seated (<2cm).
+                        # Pull sideways toward the seated half so the perched tip drops off the ±60cm end rail!
+                        if left_min > 5.0 and right_max < 2.5:
+                            try:
+                                # Left tip (+along) perched -> drag in -along (heading = 0 -> +x = robot's right = -along in tray)
+                                sw = press.plan_sweep(
+                                    hand, plan_checker, cfg, layout,
+                                    (-0.22, -0.44, sp.DEPTH - 0.015, 0.0, 0.10), rng, on_top=True,
+                                )
+                                press.run_sweep(player, hand, cfg, sw)
+                            except g.Abort:
+                                pass
+                            ch = measure_corner_heights_cm(robot.model, robot.data, edge_reader, seated_z, tray1_center)
+                        elif right_min > 5.0 and left_max < 2.5:
+                            try:
+                                # Right tip (-along) perched -> drag in +along (heading = pi -> -x = robot's left)
+                                sw = press.plan_sweep(
+                                    hand, plan_checker, cfg, layout,
+                                    (0.22, -0.44, sp.DEPTH - 0.015, float(np.pi), 0.10), rng, on_top=True,
+                                )
+                                press.run_sweep(player, hand, cfg, sw)
+                            except g.Abort:
+                                pass
+                            ch = measure_corner_heights_cm(robot.model, robot.data, edge_reader, seated_z, tray1_center)
+                        # Case B (Far-rail seesaw): far edge hung while near edge is down -> nudge toward robot.
+                        elif far_max > near_max + 3.0 and cur_pose[1] >= -0.005:
+                            try:
+                                bimanual_pull_back(player, hand, plan_checker, cfg, layout, across_m=0.02, length=0.06, rng=rng)
+                            except g.Abort:
+                                pass
+                            ch = measure_corner_heights_cm(robot.model, robot.data, edge_reader, seated_z, tray1_center)
+                        top_taps(
+                            player, hand, plan_checker, cfg, layout,
+                            points=(ch["peak_along_m"],), taps=2, tap_depth=0.10,
+                            rng=rng, inward=ch["peak_inward_m"],
+                        )
                     after = read_pose()
-                    after_edge, _ = edge_metrics()
+                    ch_after = measure_corner_heights_cm(robot.model, robot.data, edge_reader, seated_z, tray1_center)
+                    after_edge = ch_after["max_edge_cm"]
                     print(
-                        f"  stage-2 reachable taps done -> "
-                        f"pose=({after[0]*100:+.1f},{after[1]*100:+.1f})cm yaw={np.degrees(after[2]):+.1f}deg "
-                        f"max_edge={after_edge:+.1f}cm",
+                        f"  3D corner-press done -> corners=(nL:{ch_after['near_L']:+.1f}, nR:{ch_after['near_R']:+.1f}, "
+                        f"fL:{ch_after['far_L']:+.1f}, fR:{ch_after['far_R']:+.1f})cm max_edge={after_edge:+.1f}cm",
                         flush=True,
                     )
                     if after_edge <= group.max_edge_pass_cm:
                         break
                 except g.Abort as exc:
                     aborts += 1
-                    print(f"  stage-2 flatten abort: {exc}", flush=True)
+                    print(f"  3D corner-press abort: {exc}", flush=True)
             except g.Abort as exc:
                 aborts += 1
                 print(f"  finishing press abort: {exc}", flush=True)

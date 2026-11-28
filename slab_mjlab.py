@@ -104,7 +104,7 @@ class SlabBatch:
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
                  seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_cut=True, cases=None,
                  drags=True, noise_model="fixed", stop_rule=False, ranges=None, stop_tolerance=None, hands=1,
-                 slab="bends", filled_tray=False, with_history=False, bimanual=False, rewards=None,
+                 slab="bends", filled_tray=False, with_history=False, with_corners=False, bimanual=False, rewards=None,
                  continue_on=(), grip_turn_reward=False):
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
@@ -117,7 +117,7 @@ class SlabBatch:
             hands = 2
         extra = {"filled_tray": True} if filled_tray else {}
         self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise, hands=hands, slab=slab, **extra)
-        self.filled_tray, self.with_history, self.bimanual = filled_tray, with_history, bimanual
+        self.filled_tray, self.with_history, self.with_corners, self.bimanual = filled_tray, with_history, bool(with_corners), bimanual
         self.grip_turn_reward = bool(grip_turn_reward)
         if filled_tray:
             nconmax, njmax = max(nconmax, 512), max(njmax, 2200)
@@ -146,7 +146,7 @@ class SlabBatch:
         self.cfg = {"task": "slab", "stance": stance, "horizon": horizon, "noise": noise, "rim_height": rim_height,
                     "arm_cut": self.arm_cut, "cases": self.cases,
                     "drags": drags, "noise_model": noise_model, "stop_rule": stop_rule,
-                    "filled_tray": filled_tray, "with_history": with_history, "bimanual": bimanual,
+                    "filled_tray": filled_tray, "with_history": with_history, "with_corners": bool(with_corners), "bimanual": bimanual,
                     "hands": hands, "slab": slab, "rewards": None,
                     "ranges": self.ranges, "stop_tolerance": self.stop_tolerance}
         self.rng = np.random.default_rng(seed)
@@ -308,6 +308,28 @@ class SlabBatch:
         """The stop rule on the pose the actor sees."""
         return self._lined_up(self.seen_offset, self.seen_yaw)
 
+    def _corners(self):
+        """(n, 4) normalized corner heights above seated_z: (z_near_L, z_near_R, z_far_L, z_far_R) / DEPTH."""
+        xpos, xmat = self.sim.data.xpos, self.sim.data.xmat
+        rows = []
+        if self.sides is not None:
+            for left, right in (self.sides[0].tolist(), self.sides[2].tolist()):
+                a = xpos[:, left] - self.strip / 2 * xmat[:, left].reshape(-1, 3, 3)[:, :, 1]
+                b = xpos[:, right] + self.strip / 2 * xmat[:, right].reshape(-1, 3, 3)[:, :, 1]
+                first = a[:, 1] <= b[:, 1]
+                near = torch.where(first, a[:, 2], b[:, 2])
+                far = torch.where(first, b[:, 2], a[:, 2])
+                rows.append(torch.stack([near, far], 1))
+        else:
+            for body in (self.ends[0], self.ends[1]):
+                rotation, centre = xmat[:, body].reshape(-1, 3, 3), xpos[:, body]
+                sign = torch.sign(rotation[:, 1, 1])
+                across = rotation[:, :, 1] * torch.where(sign == 0, torch.ones_like(sign), sign)[:, None]
+                rows.append(torch.stack([centre[:, 2] - sp.SLAB[1] * across[:, 2], centre[:, 2] + sp.SLAB[1] * across[:, 2]], 1))
+        edges = torch.stack(rows, 1) - self.seated_z                 # (n, 2 ends [L, R], 2 [near, far])
+        corners = torch.stack([edges[:, 0, 0], edges[:, 1, 0], edges[:, 0, 1], edges[:, 1, 1]], 1)
+        return (corners / sp.DEPTH).float()
+
     def _observations(self):
         offset, yaw = self._pose()
         left = (1 - self.episode_length_buf.float() / self.horizon)[:, None]
@@ -316,6 +338,13 @@ class SlabBatch:
         if self.noise_model == "confidence":
             confidence = (1 - 0.9 * self.quality)[:, None]
             true, seen = true + [confidence], seen + [confidence]
+        if self.with_corners:
+            c_true = self._corners()
+            if self.noise:
+                c_seen = c_true + torch.randn(c_true.shape, generator=self.gen, device=self.device) * (0.005 / sp.DEPTH)
+            else:
+                c_seen = c_true
+            true, seen = true + [c_true], seen + [c_seen]
         if self.with_history:
             true, seen = true + [self.last_action, self.moved_true], seen + [self.last_action, self.moved_seen]
         return TensorDict({"actor": torch.cat(seen, 1), "critic": torch.cat(true, 1)}, batch_size=[self.num_envs])
@@ -768,7 +797,7 @@ def train(args):
                       arm_cut=not args.no_arm_cut, cases=args.cases,
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
-                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
+                      filled_tray=args.filled_tray, with_history=args.with_history, with_corners=args.with_corners, bimanual=args.bimanual,
                       rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on),
                       grip_turn_reward=args.grip_turn_reward)
     # one folder for all processes (only rank 0 writes): RUN_STAMP from the launcher, else the time
@@ -792,7 +821,7 @@ def evaluate(args):
                       arm_cut=not args.no_arm_cut, cases=args.cases,
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
-                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
+                      filled_tray=args.filled_tray, with_history=args.with_history, with_corners=args.with_corners, bimanual=args.bimanual,
                       rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on),
                       grip_turn_reward=args.grip_turn_reward)
     if args.checkpoint:
@@ -912,6 +941,8 @@ def main():
     parser.add_argument("--filled-tray", action="store_true", help="Scenario 2: far tray filled, starts across the seam")
     parser.add_argument("--with-history", action="store_true",
                         help="Derck's history inputs: last action (4), seen change (2) and turn (1)")
+    parser.add_argument("--with-corners", action="store_true",
+                        help="3D-aware inputs: 4 tray-corner heights above seated (z_near_L, z_near_R, z_far_L, z_far_R)")
     parser.add_argument("--push-only", action="store_true", help="Same as --no-drags")
     parser.add_argument("--no-away", action="store_true", help="Start kinds diagonal,toward,along")
     parser.add_argument("--slab", default="bends",

@@ -50,16 +50,20 @@ def wrap(yaw):
     return (yaw + np.pi / 2) % np.pi - np.pi / 2
 
 
-def observation(offset, yaw, sweeps_left, confidence=None, history=None):
+def observation(offset, yaw, sweeps_left, confidence=None, history=None, corner_heights=None):
     """The policy's input from a slab pose: offset (m) along and across, yaw (rad), share of sweeps
     left. Policies trained with the camera model take a sixth number, `confidence`: how good the
     pose is, from 1 (about half a centimetre and one degree) down to 0.1 (about 3 cm and 8 degrees).
     Policies from derck/generate-mesh with 12 inputs take `history` instead: (the first four numbers
     of the last action, how far the seen pose moved since the last look in metres, and how far it
-    turned in radians); all zeros before the first sweep."""
+    turned in radians); all zeros before the first sweep.
+    Optional `corner_heights` adds 4 tray-corner heights above seated `(z_near_L, z_near_R,
+    z_far_L, z_far_R)` in metres (normalized by `DEPTH`), giving 9D or 16D (with history)."""
     values = [offset[0] / POSE_SCALE, offset[1] / POSE_SCALE, np.sin(2 * yaw), np.cos(2 * yaw), sweeps_left]
     if confidence is not None:
         values.append(confidence)
+    if corner_heights is not None:
+        values += [float(z) / DEPTH for z in np.asarray(corner_heights, float).reshape(4)]
     if history is not None:
         last_action, moved, turned = history
         values += [*np.asarray(last_action, float).reshape(4), moved[0] / POSE_SCALE, moved[1] / POSE_SCALE, wrap(float(turned)) / 0.5]
