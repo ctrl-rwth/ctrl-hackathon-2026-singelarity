@@ -32,7 +32,7 @@ SCHEMA = {
 }
 
 
-def decode(reply):
+def decode(reply, *, absolute=False):
     if not isinstance(reply, dict) or set(reply) != set(SIDES):
         raise ValueError("Expected left and right joint increments")
     for side in SIDES:
@@ -42,12 +42,21 @@ def decode(reply):
         ):
             raise ValueError(f"Expected seven numeric {side} arm increments")
     delta = np.array([reply[side] for side in SIDES], dtype=float)
-    if not np.isfinite(delta).all() or np.any(np.abs(delta) > MAX_DELTA_RAD):
+    if not np.isfinite(delta).all() or (not absolute and np.any(np.abs(delta) > MAX_DELTA_RAD)):
         raise ValueError("Non-finite or excessive joint increment")
     return delta
 
 
-def query(image, observation, step, steps):
+PALM_INSTRUCTION = (
+    "Press with both broad palm pads simultaneously. The thumb tips can touch first and carry "
+    "the entire load even when the hands look flat. While hovering, orient both wrists so the "
+    "heels of the palms lead and the thumbs clear the edge. Place both palm bases over the slab, "
+    "then press inward and down through those surfaces. If the thumbs lead, unload and reposition. "
+    "Lift both hands after the tuck. Keep fingers in their fixed open posture."
+)
+
+
+def query(image, observation, step, steps, *, broad_palms=False):
     prompt = (
         f"Control a fixed-base G1 in simulation. Decision {step + 1} of {steps}. "
         "Use both open palms to move the caught near short edge of the brown insulation into the wooden "
@@ -60,17 +69,23 @@ def query(image, observation, step, steps):
         "Use the camera and this encoder-derived kinematics to choose the increments yourself. "
         "Return the JSON action only.\n" + json.dumps(observation, allow_nan=False)
     )
+    if broad_palms:
+        prompt = PALM_INSTRUCTION + "\n" + prompt
+    return decode(ask_terra(prompt, [image], SCHEMA))
+
+
+def ask_terra(prompt, images, schema_spec):
     with tempfile.TemporaryDirectory(prefix="g1-joint-query-") as scratch:
         schema = Path(scratch) / "schema.json"
         answer = Path(scratch) / "action.json"
-        schema.write_text(json.dumps(SCHEMA))
+        schema.write_text(json.dumps(schema_spec))
         command = [
             "codex", "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
             "--sandbox", "read-only", "-c", 'forced_login_method="chatgpt"',
             "-c", 'model_reasoning_effort="low"', "-c", 'web_search="disabled"',
             "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps",
             "--disable", "plugins", "--disable", "hooks", "-m", MODEL,
-            "--output-schema", str(schema), "-o", str(answer), "-i", str(image.resolve()), "-",
+            "--output-schema", str(schema), "-o", str(answer), *[arg for image in images for arg in ("-i", str(image.resolve()))], "-",
         ]
         env = {k: v for k, v in os.environ.items() if k not in
                ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL")}
@@ -81,7 +96,7 @@ def query(image, observation, step, steps):
             raise RuntimeError("Codex returned no action. " + (errors[-1][:500] if errors else
                                f"Exit code {result.returncode}"))
         reply = json.loads(answer.read_text())
-    return decode(reply)
+    return reply
 
 
 def snapshot(sim, arms):
@@ -105,8 +120,8 @@ def snapshot(sim, arms):
     return obs
 
 
-def run(args, output):
-    model = build(model_directory(args.model_dir))
+def run(args, output, sensor_policy=None):
+    model = build(model_directory(args.model_dir), encoders=sensor_policy is not None, material=args.material)
     sim = RaisedEdge(model, "wait", args.offset_mm)
     for _ in range(SETTLE):
         sim.step()
@@ -124,11 +139,12 @@ def run(args, output):
     initial = sim.edge_mm().tolist()
     bimanual_ticks = 0
     clear_seated_ticks = 0
+    simultaneous_palm_ticks = 0
     peak_load = np.zeros((2, len(HAND_PARTS)))
     impulse = np.zeros_like(peak_load)
 
     def advance():
-        nonlocal bimanual_ticks, clear_seated_ticks
+        nonlocal bimanual_ticks, clear_seated_ticks, simultaneous_palm_ticks
         before = sim.data.time
         sim.advance_physics()
         if sim.data.warning.number.any() or not np.isfinite(sim.data.qpos).all():
@@ -137,6 +153,7 @@ def run(args, output):
         np.maximum(peak_load, loads, out=peak_load)
         impulse[:] += loads * (sim.data.time - before)
         bimanual_ticks += int(np.all(loads.sum(axis=1) >= 1))
+        simultaneous_palm_ticks += int(np.all(loads[:, HAND_PARTS.index("palm")] >= 1))
         seated, _ = sim.check_seating(PANEL)
         clear_seated_ticks = clear_seated_ticks + 1 if seated and not contacts & sim.robot_geoms else 0
 
@@ -150,17 +167,24 @@ def run(args, output):
         with (output / "steps.jsonl").open("x") as log:
             for step in range(args.steps):
                 path = frame(step)
-                obs = snapshot(sim, arms)
-                started = time.monotonic()
-                delta = (query(path, obs, step, args.steps) if args.controller == "terra"
-                         else np.zeros((2, 7)))
-                elapsed = time.monotonic() - started
                 previous = sim.data.ctrl[arms].copy()
+                started = time.monotonic()
+                if sensor_policy is None:
+                    obs = snapshot(sim, arms)
+                    delta = (query(path, obs, step, args.steps, broad_palms=args.broad_palms)
+                             if args.controller == "terra" else np.zeros((2, 7)))
+                    requested = {"requested_delta": delta.tolist()}
+                else:
+                    obs = sensor_policy.read(sim)
+                    goal = sensor_policy.decide(path, obs, step, args.steps)
+                    requested = {"requested_target_rad": goal.tolist()}
+                    delta = np.clip(goal - previous, -MAX_DELTA_RAD, MAX_DELTA_RAD)
+                elapsed = time.monotonic() - started
                 target = np.clip(previous + delta, low, high)
                 for tick in range(1, RAMP_TICKS + HOLD_TICKS + 1):
                     sim.data.ctrl[arms] = previous + min(tick / RAMP_TICKS, 1) * (target - previous)
                     advance()
-                record = dict(step=step, frame=path.name, observation=obs, requested_delta=delta.tolist(),
+                record = dict(step=step, frame=path.name, observation=obs, **requested,
                               target_rad=target.tolist(), latency_s=round(elapsed, 2))
                 log.write(json.dumps(record, allow_nan=False) + "\n")
                 log.flush()
@@ -169,10 +193,15 @@ def run(args, output):
             for _ in range(100):
                 advance()
             frame(args.steps)
-    report = dict(controller=args.controller, model=MODEL if args.controller == "terra" else None,
+            if sensor_policy is not None:
+                (output / "final-encoders.json").write_text(json.dumps(sensor_policy.read(sim)))
+    report = dict(material=args.material, controller=args.controller, model=MODEL if args.controller == "terra" else None,
+                  broad_palms=args.broad_palms, both_palms_at_least_1N_s=simultaneous_palm_ticks * .01,
                   steps=args.steps, offset_mm=args.offset_mm, initial_overhang_height_mm=initial,
                   final_overhang_height_mm=sim.edge_mm().tolist(), bimanual_loaded_s=bimanual_ticks * .01,
                   seated_hands_off_1s=bool(clear_seated_ticks >= 100))
+    if sensor_policy is not None:
+        report["interface"] = "rgb_encoders_to_absolute_joint_targets"
     report["hand_slab_contact"] = {
         side: {
             part: {"peak_normal_N": peak_load[i, j], "normal_impulse_Ns": impulse[i, j]}
@@ -180,6 +209,13 @@ def run(args, output):
         }
         for i, side in enumerate(SIDES)
     }
+    palm_impulse = impulse[:, HAND_PARTS.index("palm")]
+    total_impulse = impulse.sum(axis=1)
+    palm_fraction = np.divide(palm_impulse, total_impulse, out=np.zeros(2), where=total_impulse > 0)
+    report["palm_impulse_fraction"] = dict(zip(SIDES, palm_fraction))
+    # Task-quality criteria only. A simulated contact score cannot certify hand loading.
+    report["broad_palm_seat"] = bool(report["seated_hands_off_1s"] and simultaneous_palm_ticks >= 10
+                                      and np.all(palm_fraction > .5))
     (output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report), flush=True)
 
@@ -189,6 +225,8 @@ def main():
     parser.add_argument("--controller", choices=("terra", "hold"), default="terra")
     parser.add_argument("--steps", type=int, choices=range(1, 65), default=6, metavar="1..64")
     parser.add_argument("--offset-mm", type=int, default=25, choices=range(10, 41), metavar="10..40")
+    parser.add_argument("--broad-palms", action="store_true", help="Explicitly request simultaneous palm-pad loading")
+    parser.add_argument("--material", choices=("firm", "legacy"), default="firm")
     parser.add_argument("--model-dir")
     args = parser.parse_args()
     root = Path(".build/terra")

@@ -20,14 +20,22 @@ PANEL = "panel_2"
 HAND_PARTS = ("palm", "thumb", "other_fingers")
 
 
-def build(directory, friction=SLAB_TRAY_FRICTION, hands=2):
-    xml = scene_xml(RIM, split_stands=True, slab_tray_friction=friction)
+def build(directory, friction=SLAB_TRAY_FRICTION, hands=2, *, encoders=False, material="legacy"):
+    xml = scene_xml(RIM, split_stands=True, slab_tray_friction=friction, material=material)
     add_robot(xml, directory)
     pelvis = xml.find(".//body[@name='pelvis']")
     position = np.fromstring(pelvis.get("pos"), sep=" ")
     # Centre the two-arm stance on the short end. The earlier single-arm fixture was offset.
     position[:2] = (-.99, .53 if hands == 2 else .61)
     pelvis.set("pos", vec(position))
+    if encoders:
+        sensors = ET.SubElement(xml, "sensor")
+        for motor in xml.findall("actuator/position"):
+            name = motor.get("name")
+            if name.startswith(("left_shoulder", "right_shoulder", "left_elbow", "right_elbow",
+                                "left_wrist", "right_wrist", "L_", "R_")):
+                ET.SubElement(sensors, "jointpos", name=name + "_q", joint=motor.get("joint"))
+                ET.SubElement(sensors, "jointvel", name=name + "_dq", joint=motor.get("joint"))
     return mujoco.MjModel.from_xml_string(ET.tostring(xml, encoding="unicode"))
 
 
@@ -216,6 +224,7 @@ class RaisedEdge(G1Scene):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir")
+    parser.add_argument("--material", choices=("firm", "legacy"), default="firm")
     parser.add_argument("--watch", choices=ACTIONS, help="Open one interactive replay")
     parser.add_argument("--offset-mm", type=float, choices=range(10, 41), default=25, metavar="10..40",
                         help="Initial release offset for the replay")
@@ -223,7 +232,7 @@ def main():
     parser.add_argument("--slab-tray-friction", type=float, default=SLAB_TRAY_FRICTION)
     parser.add_argument("--hands", type=int, choices=(1, 2), default=2)
     args = parser.parse_args()
-    model = build(model_directory(args.model_dir), args.slab_tray_friction, args.hands)
+    model = build(model_directory(args.model_dir), args.slab_tray_friction, args.hands, material=args.material)
     if args.watch:
         sim = RaisedEdge(model, args.watch, args.offset_mm, args.aim_shift_mm, args.hands)
         return run_demo(sim, False, sim.end_tick * .01 - .001, f"Raised edge ({args.hands} hands)", (-.40, .53, .84), (1.65, 158, -30))

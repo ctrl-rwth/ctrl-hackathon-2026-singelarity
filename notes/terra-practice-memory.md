@@ -1,0 +1,7 @@
+Joint order: shoulder pitch, roll, yaw, elbow, wrist roll, pitch, yaw. Targets are absolute; references slew at most 0.18 rad per decision. Check the next image and encoders for lag. Keep hands open.
+
+Earlier arm practice: frames 1–2 increased pitch and elbow together, moving hands toward the tray. Frames 2–5 decreased pitch while increasing elbow, moving hands outward and changing orientation. Frames 6–12 used increasing elbow with pitch changes to reach and spread toward the near edges. These coupled moves do not isolate joint effects.
+
+Earlier wrist practice: frames 1–4 reduced left roll and increased right roll while pitch alternated, changing orientation. Frames 5–6 reduced wrist pitch at roughly fixed roll; compare those views. Probe wrists separately in hover; palm-heel orientation remains uncertain.
+
+This practice: frames 2–6 reduced wrist pitch; frames 7–10 continued reducing it near the tray. After the frame 11 command decreased elbow, frame 12 showed index and middle deflection. The final hold followed decreased shoulder pitch; its hand encoders returned near zero. The camera does not establish broad palm contact. Joint deflections may indicate contact but identify neither the object nor force. Practice withdrawal cautiously while watching for renewed deflection.

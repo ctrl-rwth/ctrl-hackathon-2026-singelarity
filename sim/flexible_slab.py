@@ -15,7 +15,7 @@ def values(array):
     return " ".join(map(str, array.ravel()))
 
 
-def add_flexible_slab(body, dims, deformable=None):
+def add_flexible_slab(body, dims, deformable=None, *, material="legacy"):
     """The caller owns the central body's free joint and world pose."""
     length = (dims["inner_length"] - .004) / SEGMENTS
     width = (dims["inner_width"] - .004) / PADS_ACROSS
@@ -24,6 +24,15 @@ def add_flexible_slab(body, dims, deformable=None):
     bottle = dims["slab_bottle_test"]
     drop = next(s["reported_indentation_m"] for s in bottle["samples"] if s["location"] == "center")
     pad_stiffness = bottle["water_mass_kg"] * 9.81 / drop
+    if material not in ("legacy", "firm"):
+        raise ValueError(f"Unknown slab material {material!r}")
+    firm = material == "firm"
+    # Keep the small-load springs fitted to the rig. Resist deep local dimples
+    # and tight creases under a hand. The high-load limits are provisional.
+    bend_limit = np.deg2rad(7.0)
+    bend_range = f"{-bend_limit} {bend_limit}" if firm else "-55 55"
+    pad_travel = 0.022 if firm else depth * .34
+    stop = {"solreflimit": ".005 1", "solimplimit": ".95 .99 .001"} if firm else {}
     center = SEGMENTS // 2
 
     skin = None
@@ -56,7 +65,7 @@ def add_flexible_slab(body, dims, deformable=None):
             parent = ET.SubElement(parent, "body", name=f"section_{index}", pos=f"{direction * length} 0 0")
             ET.SubElement(parent, "joint", type="hinge", axis="0 1 0",
                           pos=f"{-direction * length / 2} 0 0", stiffness=str(BENDING_RIGIDITY / length),
-                          damping=str(BEND_DAMPING), limited="true", range="-55 55")
+                          damping=str(3.0 if firm else BEND_DAMPING), limited="true", range=bend_range, **stop)
         # Slab elements contact the tray and external objects, including a test load.
         contact = dict(type="box", material="insulation", contype="2", conaffinity="1",
                        friction=".8 .01 .001", solref=".01 1")
@@ -72,8 +81,8 @@ def add_flexible_slab(body, dims, deformable=None):
             if skin is not None:
                 wy = np.maximum(0, 1 - np.abs(across - col))
                 bind(pad.get("name"), x, (col - 1) * width, wx * wy * top)
-            ET.SubElement(pad, "joint", type="slide", axis="0 0 1", range=f"{-depth*.34} 0",
-                          stiffness=str(pad_stiffness), damping="2")
+            ET.SubElement(pad, "joint", type="slide", axis="0 0 1", range=f"{-pad_travel} 0",
+                          stiffness=str(pad_stiffness), damping="5" if firm else "2", **stop)
             ET.SubElement(pad, "geom", name=f"pad_surface_{index}_{col}", size=f"{length/2} {width/2} {depth*.21}",
                           pos=f"0 0 {depth*.29}", mass=str(mass * .15 / PADS_ACROSS), **contact)
         return parent

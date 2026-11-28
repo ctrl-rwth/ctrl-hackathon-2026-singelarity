@@ -24,7 +24,7 @@ def vec(values):
     return " ".join(str(float(x)) for x in values)
 
 
-def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_friction=SLAB_TRAY_FRICTION):
+def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_friction=SLAB_TRAY_FRICTION, material="legacy"):
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     root = ET.Element("mujoco", model="measured_insulation_trays")
     ET.SubElement(root, "compiler", angle="radian")
@@ -61,8 +61,8 @@ def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_fri
         centers.append(center)
         body = ET.SubElement(world, "body", name=name, pos=vec(center))
         ET.SubElement(body, "freejoint", name=f"{name}_free")
-        for material in ("timber", "osb"):
-            ET.SubElement(body, "geom", type="mesh", mesh=f"tray_{material}", material=material,
+        for surface in ("timber", "osb"):
+            ET.SubElement(body, "geom", type="mesh", mesh=f"tray_{surface}", material=surface,
                           contype="0", conaffinity="0", density="0", group="1")
         for part in dims["components"]:
             density = 650 if part["material"] == "osb" else 450
@@ -88,7 +88,7 @@ def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_fri
                       mass=str(float(np.mean(dims["slab_mass_samples_kg"]))), rgba="0 0 0 0", group="3",
                       friction=".8 .01 .001", solref=".01 1")
     else:
-        add_flexible_slab(slab, dims, ET.SubElement(root, "deformable"))
+        add_flexible_slab(slab, dims, ET.SubElement(root, "deformable"), material=material)
     ET.SubElement(world, "body", name="slab_handle", pos=vec(slab_center), mocap="true")
     ET.SubElement(equality, "weld", name="slab_hold", body1="slab_handle", body2="slab",
                   relpose="0 0 0 1 0 0 0", active="false", solref=".01 1")
@@ -105,8 +105,8 @@ def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_fri
     return root
 
 
-def load_model(rim_height=.798, *, rigid=False, slab_tray_friction=SLAB_TRAY_FRICTION):
-    root = scene_xml(rim_height, rigid=rigid, slab_tray_friction=slab_tray_friction)
+def load_model(rim_height=.798, *, rigid=False, slab_tray_friction=SLAB_TRAY_FRICTION, material="firm"):
+    root = scene_xml(rim_height, rigid=rigid, slab_tray_friction=slab_tray_friction, material=material)
     return mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
 
 
@@ -158,12 +158,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rim-height", type=float, default=.798, help="Initial top-rim height, metres (measured .798)")
     parser.add_argument("--headless", action="store_true", help="Simulate five seconds without a window")
+    parser.add_argument("--material", choices=("firm", "legacy"), default="firm")
     parser.add_argument("--rigid", action="store_true", help="Use the original rigid slab for comparison")
     parser.add_argument("--slab-tray-friction", type=float, default=SLAB_TRAY_FRICTION)
     args = parser.parse_args()
     if not np.isfinite(args.rim_height) or args.rim_height < .20:
         parser.error("Rim height must be finite and at least .20 m for the display stand")
-    scene = Scene(load_model(args.rim_height, rigid=args.rigid, slab_tray_friction=args.slab_tray_friction))
+    scene = Scene(load_model(args.rim_height, rigid=args.rigid, slab_tray_friction=args.slab_tray_friction, material=args.material))
     print("1/2: select tray | 3: select slab | WASD/QE: move | Arrows: tilt | Z/X: yaw",
           "\nH: hold/release | R: reset | Space: pause. Lift an object before tilting it.", flush=True)
     print("Tray and slab dimensions confirmed. Slab mass uses the sample mean. Stand shape, timber densities and friction are estimates.", flush=True)

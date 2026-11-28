@@ -15,7 +15,7 @@ The fixed G1 faces the short end of a level tray. The slab settles under gravity
 .venv/bin/python -m sim.raised_edge --aim-shift-mm 25
 ```
 
-Press **R** to replay. Use `--hands 1` for the earlier right-hand diagnostic. With the revised friction and bend damping, none of the three baselines seated the slab across the five release offsets. In the nominal 25 mm sweep, the hands carried load together for 1.76 s. The edge was still 110 mm above the rim after withdrawal. In `recover` mode the controller checks seating after withdrawal. If it fails, it changes wrist pitch for a sustained two-handed tuck, then tries a short finishing press if needed. This hand-coded controller seated 4 of the 5 starts in native MuJoCo 3.2.7. For the 25 mm release, successive post-release heights were 110, 38 and 0 mm. The largest offset failed the full one-second seating check. These are deterministic fixed-pelvis trials assessed with simulator state. For the trained one-hand press and two-hand raised-edge controllers, see the [policy guide](../policies/README.md).
+Press **R** to replay. Use `--hands 1` for the earlier right-hand diagnostic. With the legacy material (use `--material legacy` to reproduce these results), none of the three baselines seated the slab across the five release offsets. In the nominal 25 mm sweep, the hands carried load together for 1.76 s. The edge was still 110 mm above the rim after withdrawal. In `recover` mode the controller checks seating after withdrawal. If it fails, it changes wrist pitch for a sustained two-handed tuck, then tries a short finishing press if needed. This hand-coded controller seated 4 of the 5 starts in native MuJoCo 3.2.7. For the 25 mm release, successive post-release heights were 110, 38 and 0 mm. The largest offset failed the full one-second seating check. These are deterministic fixed-pelvis trials assessed with simulator state. For the trained one-hand press and two-hand raised-edge controllers, see the [policy guide](../policies/README.md).
 
 ![Two-hand sweep, tuck and finishing press with left and right hand contact forces](../assets/previews/g1-raised-edge.gif)
 
@@ -192,7 +192,7 @@ reading refers to the bottle base and the unloaded surface was flush with the
 rim at that spot, the remaining local thickness was about 9.6 cm. The total
 bottle mass and contact footprint are still unknown.
 
-Run `.venv/bin/python -m sim.check_slab` to compare the model with these experiments.
+Run `.venv/bin/python -m sim.check_slab --material legacy` to reproduce the original material comparison below.
 The overhang check lets the whole slab settle on a straight table edge under gravity,
 then measures the free tip. A single effective bending rigidity of 1.15 N m² gives
 tip drops of 2.1, 6.1 and 14.8 cm for the three overhangs. This underestimates the
@@ -277,8 +277,8 @@ and the organizers' robot model available, run a matched pair:
 
 ```bash
 codex login status
-python -m sim.terra_control --controller hold --steps 6
-python -m sim.terra_control --controller terra --steps 6
+python -m sim.terra_control --controller hold --material legacy --steps 6
+python -m sim.terra_control --controller terra --material legacy --steps 6
 ```
 
 Use the Python interpreter from the simulation environment. If the CLI needs
@@ -339,3 +339,111 @@ for each hand's palm link, thumb links and remaining fingers at 100 Hz.
 These sum contact-normal magnitudes on the slab. A wrist sensor would measure
 a resultant wrench. Evaluate the contact distribution alongside seating when
 selecting a motion for a broad palm press.
+
+## Firmer insulation for the Terra trials
+
+The default Terra and interactive tray fixtures use the `firm` profile. It
+keeps the small-load bending and compression springs. Local thickness travel
+enters a stiff stop at 22 mm, and each lengthwise hinge enters a stiff stop
+at 7°. Both limits and the damping under rapid loading are provisional.
+`--material legacy` reproduces the earlier Terra videos. The whole batt still
+bends and compresses as one piece.
+
+| Test | Original | Firmer | Rig measurement |
+|---|---:|---:|---:|
+| 30 cm overhang, tip drop | 20.8 mm | 20.8 mm | 35 mm |
+| 40 cm overhang, tip drop | 61.0 mm | 61.0 mm | 70 mm |
+| 50 cm overhang, tip drop | 147.6 mm | 146.4 mm | 150 mm |
+| 500 g load, local indentation | 22.1 mm | 22.1 mm | 20 mm |
+| 2 kg load, same assumed footprint | 47.0 mm | 29.8 mm | Unmeasured |
+
+Run `python -m sim.check_slab --material firm` and repeat with `legacy`.
+The original 50-command successful tuck was replayed open-loop on both
+materials. Peak local bend fell from 12.9° to 7.6° and deepest pad compression
+from 27.7 mm to 23.0 mm. With the firmer batt the edge ended 110.5 mm above
+the rim. [Matched side-view replay](../assets/previews/terra-material-comparison.mp4)
+
+## Practice with direct sensor input and saved memory
+
+Terra sees the fixed RGB camera, the two arms' encoder angles and velocities,
+and six driven finger angles per hand. From the second decision onward it
+also sees the preceding image and its previous requested joint targets. It
+selects 14 absolute arm-joint targets in radians. The simulator interpolates
+and limits the targets, and keeps the fingers' open references fixed. MuJoCo
+contact labels and loads go only to the evaluator and the replay. The
+[robot reference used in every call](terra_robot_reference.md) describes the
+organizers' fixture and the Unitree and Inspire interfaces.
+
+From the worktree root:
+
+```bash
+python -m sim.terra_practice --practice-episodes 4 --practice-steps 12 --steps 50
+python -m sim.terra_practice --practice-episodes 0 --memory PATH/TO/memory.md --steps 50
+python -m sim.terra_replay PATH/TO/evaluation
+```
+
+Install FFmpeg or pass its executable path with `--ffmpeg` to render the MP4.
+The replay checks the logged observations, final seating and contact scores.
+Each practice episode resets the sim, runs a focused movement exercise, then
+gives Terra a numbered camera contact sheet and the applied commands and
+encoders. Its cumulative written notes carry into the next episode. The
+evaluation starts in a fresh scene with those notes frozen. The [saved four-episode memory](../notes/terra-practice-memory.md) can be supplied with `--memory`. The session
+directory contains each intermediate memory and the raw sensor/action trace.
+Increasing `--practice-episodes` repeats the four exercises. Omit
+`--memory` and set `--practice-episodes 0` for an empty-memory comparison.
+
+The `broad_palm_seat` score requires a hands-off seat, at least 0.10 s with
+both palms carrying at least 1 N apiece, and more than half of each hand's
+slab-contact normal impulse through its palm. These are task-quality criteria.
+The force needed to damage the physical thumb depends on the point and
+direction of application, posture and linkage. A supplier lists 6 N of
+active thumb grip for the RH56DFQ-2L/2R. We found no verified external
+thumb-bending load rating for our setup. [DFQ part specifications](https://stokesrobotics.com/repair-parts/inspire-dfq-dexterous-hand-for-h2/)
+
+During the explicit palm-prompt trial with the earlier kinematic inputs, the
+peak simulated external slab-contact moment about the proximal thumb yaw
+axis was 1.23 N·m on the left and 1.33 N·m on the right. These estimates
+include the contact lever arms and tangential forces. The joint actuator
+clamp of ±1 N·m in the organizer model limits motor effort. Passive joint
+constraints can carry additional load. The model has no linkage damage or
+overload release. [Palm and thumb force replay](../assets/previews/terra-broad-palms.mp4)
+
+### Recorded 50-decision trials
+
+All three direct joint trials used the same initial offset. Each row is one
+rollout. Peak forces below are simulated slab-contact normals in newtons,
+listed left/right. The four non-thumb fingers are summed per hand at each
+physics step before taking the peak.
+
+| Material and practice memory | Palms | Thumbs | Other fingers | Hands off for 1 s with slab seated |
+| --- | --- | --- | --- | --- |
+| Legacy, empty | 0 / 0 | 0 / 0 | 69.1 / 68.7 | No |
+| Legacy, four episodes | 0 / 0 | 5.3 / 3.6 | 30.1 / 29.9 | No |
+| Firm, same four episodes | 0 / 0 | 0 / 0 | 65.3 / 65.4 | Yes |
+
+The firm run finished with zero overhang and zero height above the rim.
+Its other fingers delivered 113.1 and 112.9 N·s of normal impulse. It
+failed the two-palm criterion. These three trials leave the independent
+effect of practice on the firm material unknown. [Verified side-view replay](../assets/previews/terra-calibrated-firm.mp4)
+
+### RoboCurve control interfaces
+
+The Inspect Robots observation builder puts measured state beside held
+setpoints so an agent can see tracking error. A published YAM run shows a
+top camera, two wrist views, joint effort and measured angles. The standard
+agent requests a motion and the backend generates and checks intermediate
+commands. [Agent implementation](https://github.com/robocurve/inspect-robots/blob/772019598e42ccc7921a043dee3a2ea2692020ea/plugins/inspect-robots-agent/src/inspect_robots_agent/policy.py) · [YAM robot adapter](https://github.com/robocurve/inspect-robots-yam) · [Annotated real-robot run](https://openai.robocurve.org/gpt-6-astra/runs/transcripts/rig-3_198ac66c)
+
+On the bottle task, RoboCurve tested a version that could issue several
+moves per turn using tools originally written by Codex. With the same
+200-call allowance it stood all three bottles in 10/10 trials, compared
+with 5/10 using the standard interface. Multiple changes were tested
+together. [RoboCurve's controlled comparison](https://robocurve.org/blog/codex-vs-inspect-robots/)
+
+For a G1 comparison, keep the existing single-target baseline and test
+short, interruptible sequences of absolute joint targets. Expose the applied
+setpoint, encoder readback and tracking error, including how much the rate
+limiter changed the request. Use fresh observations during contact. Compare
+on the same tray starts with equal simulated motion time and model-call
+budgets. Add effort or extra camera views only if the physical setup can
+supply them. Reserve anatomical contact loads for scoring.
