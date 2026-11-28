@@ -266,3 +266,10 @@ The short-end press logs the estimated gap from each palm and the nearest non-pa
 A deeper 117 mm release started 49.9 mm proud at both ends after the five-second reset. Four presses reduced the near end to 20.4 mm, compared with 23.4 mm hands off. The fourth press delivered zero palm impulse. The far end differed from idle by 0.1 mm and both trials failed strict seating.
 
 On the 50 mm release, the first unloaded third stroke ended 9.6 and 10.2 mm above the sampled surface. Later unloaded strokes ended progressively farther from it. The last two attempted strokes were obstructed by the wrist pitch link at the short rail. Trial subdivisions down to one eighth of the joint increment could not clear the rail. Longer strokes, inboard targets, and the closer stance variants did not restore late palm contact, so the production stroke and clearance limits remain as tested for the earlier loaded press.
+
+### Demo clips and oblique standing trials
+
+- [Complete two-hand insertion](../../assets/previews/astra-cut-face-tuck.mp4) used a fixed-base G1 in MuJoCo.
+- [Standing G1 against hands off](../../assets/previews/astra-standing-caught-near-comparison.mp4) shows guarded palm contact and withdrawal. The edge stays caught.
+
+Use `--end-lateral-offset -.40 --heading-offset-deg 48 --end-distance .85` with `--stance left-end` to reproduce the oblique planted stance. The four wide-start families finished without strict seating. On the wide toward case, halving and then taking one eighth of a descent increment brought the right palm's depth-based gap from 1.7 mm to −1.2 mm while keeping the existing clearance checks. Measured palm impulse was zero and the slab matched the hands-off result.
