@@ -249,6 +249,13 @@ class OpenAIDecisionsRouter:
 
     def _resolve_api_key(self) -> str | None:
         key = self._explicit_api_key if self._explicit_api_key is not None else os.environ.get("OPENAI_API_KEY")
+        if not (key and key.strip()):
+            key_file = Path.home() / ".config/openai/api_key"
+            if key_file.is_file():
+                try:
+                    key = key_file.read_text(encoding="utf-8")
+                except OSError:
+                    key = None
         return key.strip() if key and key.strip() else None
 
     def _fallback_decision(self, state: Mapping[str, Any], prefix: str) -> RouteDecision:
@@ -285,42 +292,56 @@ class OpenAIDecisionsRouter:
 
         image_path = state.get("image_file") or self.image_file
         image_data_url = _encode_fresh_jpeg(image_path, max_age_s=self.image_max_age_s)
+        input_items: list[dict[str, Any]] = [
+            {"type": "input_text", "text": json.dumps(evidence, separators=(",", ":"))}
+        ]
         if image_data_url is not None:
-            evidence["camera_image_jpeg_data_url"] = image_data_url
+            input_items.append({"type": "input_image", "image_url": image_data_url})
+
+        choice_descriptions = {
+            "align_front": "General front-stance alignment policy (use when across_cm <= 0.5 and adjacent tray is not filled).",
+            "pull_back": "Pull-back / longitudinal specialist policy (use when across_cm > 0.5 and <= 12.0).",
+            "seam_bridge": "Bimanual across-seam policy (use when adjacent_tray_filled is true or across_cm > 12.0).",
+            "finish_press": "Press the aligned batt into the cavity (use ONLY when ready_to_press is true).",
+            "recover_hover": "Lift arms back to hover pose to recover from a guard or jam.",
+            "abort": "Stop and retreat home immediately on visual hazard, snag, or repeated unrecoverable aborts.",
+        }
+        level_descriptions = {
+            "very_poor": "Far from cavity or large yaw error.",
+            "poor": "Clearly misaligned; needs multiple sweeps.",
+            "fair": "Partially aligned; moderate offset remains.",
+            "good": "Close to aligned; 1-2 fine sweeps left.",
+            "ready": "Aligned within ready_to_press tolerances.",
+        }
 
         questions = [
             {
-                "id": "next_skill",
                 "type": "choice",
-                "prompt": (
-                    "Select the best next skill for placing the insulation slab into the target cavity. "
-                    "Use 'align_front' for general front alignment, 'pull_back' when across_cm > 0.5, "
-                    "'seam_bridge' when adjacent_tray_filled or across_cm > 12, 'finish_press' only when "
-                    "aligned and ready to press, 'recover_hover' if arms need to reset to hover, or 'abort' on hazard/failure."
-                ),
-                "choices": choices,
+                "name": "next_skill",
+                "instructions": "Select the best next skill for placing the insulation slab into the target cavity.",
+                "choices": [{"value": c, "description": choice_descriptions.get(c, c)} for c in choices],
             },
             {
-                "id": "use_stochastic_sample",
                 "type": "predicate",
-                "prompt": "Should the chosen sweep policy sample stochastically (e.g. to escape a stall or repeated low-progress sweeps)?",
+                "name": "use_stochastic_sample",
+                "instructions": "Return true ONLY if recent_sweeps has >= 2 sweeps that each made < 0.5 cm progress (stalled); otherwise return false.",
             },
             {
-                "id": "visual_hazard_or_snag",
                 "type": "predicate",
-                "prompt": "Is there a visual hazard, collision risk, human interference, or slab snag that requires aborting?",
+                "name": "visual_hazard_or_snag",
+                "instructions": "Is there a visual hazard, collision risk, human interference, or slab snag that requires aborting?",
             },
             {
-                "id": "alignment_quality",
                 "type": "score",
-                "prompt": "Rate the current slab alignment quality relative to the target cavity.",
-                "scale": list(ALIGNMENT_SCALE),
+                "name": "alignment_quality",
+                "instructions": "Rate the current slab alignment quality relative to the target cavity.",
+                "levels": [{"label": lv, "description": level_descriptions.get(lv, lv)} for lv in ALIGNMENT_SCALE],
             },
         ]
 
         return {
             "model": self.model,
-            "evidence": evidence,
+            "input": [{"role": "user", "content": input_items}] if image_data_url else json.dumps(evidence, separators=(",", ":")),
             "questions": questions,
         }
 
@@ -423,7 +444,7 @@ class OpenAIDecisionsRouter:
         if isinstance(entry, str) and entry in ALIGNMENT_SCALE:
             return entry
         if isinstance(entry, Mapping):
-            for key in ("label", "value", "choice", "answer"):
+            for key in ("level", "label", "value", "choice", "answer"):
                 val = entry.get(key)
                 if isinstance(val, str) and val in ALIGNMENT_SCALE:
                     return val
