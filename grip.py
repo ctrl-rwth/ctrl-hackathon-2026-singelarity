@@ -1,0 +1,359 @@
+"""Grip test: can the G1's hand hold the slab well enough to pull or push it?
+
+    python grip.py hands --robot IF                                  fingers only: open, claw, hold, open
+    python grip.py run --robot IF [--side right] [--distance -0.08]  the full test, below
+    python grip.py run                                               the same in simulation (motion check only)
+
+`run`: the arm(s) go over the tray (press.py's way out and transit), then each gripping hand to a hover
+pose: palm down, fingers open and pointing into the tray, --hover above the rim at --along / --inward.
+The operator places the slab under the hand(s) and presses Enter. Each hand comes down until it presses on
+the slab with --press newtons (press.py's touch guard), the fingers close into the grip (--fingers,
+--thumb-bend, --thumb-rotation; default a claw: four fingers curled, thumb open), and after Enter the arm(s)
+move --distance along the tray's depth (negative = towards the robot, a pull) at constant height, stopping
+if the slab holds back more than --pull-limit newtons per hand. Then the fingers open, the hand lifts and the
+arms go back the way they came. The operator is asked how far the slab moved; with the arm's force trace
+that says how much a grip can pull. Ctrl-C at any point: the fingers open first, then the arms retrace.
+
+Inspire hands on rt/inspire/{cmd,state} (as deployment/g1/backends.py): 12 motors, 0-5 right, 6-11 left,
+in the order pinky, ring, middle, index, thumb bend, thumb rotation; q from 0 (closed) to 1 (open). The
+hand service must be running on the robot, as for the deployment loop.
+
+Settings of press.py (--standoff, --lean-deg, --speed, --press-speed, --press-gain, --robot, ...) apply;
+the same stance rules hold: run press.py stance first and do not move the feet.
+"""
+
+import argparse
+import json
+import sys
+import time
+from datetime import datetime, timezone
+
+import numpy as np
+
+import g1_arms as g
+import press as P
+
+FINGERS = ("pinky", "ring", "middle", "index", "thumb_bend", "thumb_rotation")
+OFFSET = {"right": 0, "left": 6}
+OPEN = np.ones(6)
+
+
+def grip_pose(args):
+    return np.array([args.fingers] * 4 + [args.thumb_bend, args.thumb_rotation], float)
+
+
+class RealHands:
+    """Commands and reads the Inspire hands over DDS (the channel factory is already up from RealRobot)."""
+
+    def __init__(self):
+        from unitree_sdk2py.core.channel import ChannelPublisher, ChannelSubscriber
+        from unitree_sdk2py.idl.default import unitree_go_msg_dds__MotorCmd_
+        from unitree_sdk2py.idl.unitree_go.msg.dds_ import MotorCmds_, MotorStates_
+        self.q = np.ones(12)
+        self.msg = MotorCmds_()
+        self.msg.cmds = [unitree_go_msg_dds__MotorCmd_() for _ in range(12)]
+        self.pub = ChannelPublisher("rt/inspire/cmd", MotorCmds_)
+        self.pub.Init()
+        self.state, self.stamp = None, 0.0
+        self.sub = ChannelSubscriber("rt/inspire/state", MotorStates_)
+        self.sub.Init(self._on_state, 10)
+        deadline = time.monotonic() + 3.0
+        while self.state is None:
+            if time.monotonic() > deadline:
+                raise g.Abort("no rt/inspire/state within 3 s: is the hand service running on the robot?")
+            time.sleep(0.05)
+
+    def _on_state(self, msg):
+        states = list(msg.states)[:12]
+        self.state = (np.array([s.q for s in states]), np.array([getattr(s, "tau_est", np.nan) for s in states]))
+        self.stamp = time.monotonic()
+
+    def set(self, side, q6):
+        self.q[OFFSET[side]:OFFSET[side] + 6] = np.clip(q6, 0.0, 1.0)
+        for i in range(12):
+            self.msg.cmds[i].q = float(self.q[i])
+        self.pub.Write(self.msg)
+
+    def read(self):
+        if self.state is None or time.monotonic() - self.stamp > 0.5:
+            return np.full(12, np.nan), np.full(12, np.nan)
+        return self.state
+
+
+class SimHands:
+    """The same interface on the simulated hand: Inspire q (1 open .. 0 closed) to the model's finger motors."""
+
+    def __init__(self, scene):
+        self.scene = scene
+        self.q = np.ones(12)
+
+    def set(self, side, q6):
+        self.q[OFFSET[side]:OFFSET[side] + 6] = np.clip(q6, 0.0, 1.0)
+        prefix = "L" if side == "left" else "R"
+        pinky, ring, middle, index, bend, rotation = self.q[OFFSET[side]:OFFSET[side] + 6]
+        targets = {"pinky_proximal": pinky, "ring_proximal": ring, "middle_proximal": middle, "index_proximal": index,
+                   "thumb_proximal_pitch": bend, "thumb_proximal_yaw": rotation}
+        for motor, value in targets.items():
+            self.scene.data.ctrl[self.scene.model.actuator(f"{prefix}_{motor}").id] = 1.7 * (1.0 - value)
+
+    def read(self):
+        return self.q.copy(), np.full(12, np.nan)
+
+
+class HandLog:
+    def __init__(self):
+        self.rows = []
+
+    def add(self, t, label, hands):
+        q, tau = hands.read()
+        self.rows.append((t, label, hands.q.copy(), q, tau))
+
+    def save(self, path):
+        if self.rows:
+            t, label, cmd, q, tau = zip(*self.rows)
+            np.savez_compressed(path, time=np.array(t), label=np.array(label), command=np.array(cmd), q=np.array(q),
+                                tau=np.array(tau), names=np.array([f"{s}_{f}" for s in ("right", "left") for f in FINGERS]))
+
+
+def ramp(player, hands, log, sides, start, goal, seconds, label, gain=None):
+    """Move the fingers of `sides` from `start` to `goal` (6 values each) while the arms hold their pose."""
+    steps = max(1, int(seconds / player.robot.dt))
+    for step in range(steps):
+        a = (step + 1) / steps
+        for side in sides:
+            hands.set(side, start + a * (goal - start))
+        player.hold(player.robot.dt, label=label, gain=gain)
+        log.add(player.clock, label, hands)
+
+
+def line_knots(palm, checker, side, base, start_point, delta, cfg, args, step=0.01):
+    """Arm poses that move the palm point from `start_point` by `delta` (metres, robot frame) in `step` pieces,
+    keeping the hand palm down; stops early where the arm cannot follow or would touch the tray."""
+    knots, pose = [], base.copy()
+    count = max(1, int(np.ceil(np.linalg.norm(delta) / step)))
+    for k in range(1, count + 1):
+        q, error, _ = palm.solve(side, start_point + delta * k / count, pose, fingers_up=np.radians(args.fingers_up),
+                                 bank=np.radians(8), heading=np.array([1.0, 0.0]), posture=pose)
+        candidate = P.with_arm(pose, q, side)
+        if error > 0.01 or not checker.clear_line(pose, candidate, slab=False):
+            break
+        knots.append(candidate)
+        pose = candidate
+    return knots
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], add_help=True)
+    parser.add_argument("command", choices=("hands", "run"))
+    parser.add_argument("--side", choices=("left", "right", "both"), default="right")
+    parser.add_argument("--along", type=float, default=0.20, help="metres from the tray centre along its near edge; "
+                        "the left hand goes to +along (robot's left), the right hand to -along")
+    parser.add_argument("--inward", type=float, default=0.10, help="metres from the near inner face into the tray")
+    parser.add_argument("--hover", type=float, default=0.22, help="palm height above the rim while waiting, metres")
+    parser.add_argument("--floor", type=float, default=0.0, help="lowest the palm goes looking for the slab, metres above the rim")
+    parser.add_argument("--press", type=float, default=8.0, help="downward force that ends the descent (on the slab), N")
+    parser.add_argument("--distance", type=float, default=-0.08, help="metres to move along the tray's depth while gripping; "
+                        "negative = towards the robot (pull)")
+    parser.add_argument("--pull-limit", type=float, default=30.0, help="stop the move when the slab holds back this hard, N per hand")
+    parser.add_argument("--fingers", type=float, default=0.3, help="grip: pinky..index position, 0 closed .. 1 open")
+    parser.add_argument("--thumb-bend", type=float, default=1.0, help="grip: thumb bend, 0 closed .. 1 open")
+    parser.add_argument("--thumb-rotation", type=float, default=1.0, help="grip: thumb rotation, 0 .. 1")
+    parser.add_argument("--grip-time", type=float, default=1.5, help="seconds to close the fingers")
+    parser.add_argument("--palm-along", type=float, default=0.06, help="the hand's reference point, metres from the hand base "
+                        "towards the fingers (mid palm)")
+    parser.add_argument("--fingers-up", type=float, nargs=2, default=(-5.0, 10.0), metavar=("LOW", "HIGH"),
+                        help="degrees the fingers may point above level at the grip")
+    own, rest = parser.parse_known_args(argv)
+    cfg = P.parse(["ready"] + rest)
+    return own, cfg
+
+
+def main(argv=None):
+    args, cfg = parse(sys.argv[1:] if argv is None else argv)
+    on_robot = cfg.robot is not None
+    sides = ("left", "right") if args.side == "both" else (args.side,)
+    goal = grip_pose(args)
+
+    if args.command == "hands":
+        if not on_robot:
+            raise SystemExit("hands needs --robot INTERFACE")
+        g.RealRobot(cfg.robot, cfg.domain)                     # brings up DDS; the arms are not touched
+        hands = RealHands()
+        log = HandLog()
+        input(f"The {' and '.join(sides)} hand(s) will open, close into the grip and open again. Hands clear? Enter. ")
+        for label, target, seconds in (("open", OPEN, 1.0), ("grip", goal, args.grip_time), ("hold", goal, 2.0), ("open", OPEN, 1.5)):
+            start = hands.q[OFFSET[sides[0]]:OFFSET[sides[0]] + 6].copy()
+            steps = max(1, int(seconds / 0.02))
+            for step in range(steps):
+                for side in sides:
+                    hands.set(side, start + (step + 1) / steps * (target - start))
+                time.sleep(0.02)
+                log.add(time.monotonic(), label, hands)
+            q, tau = hands.read()
+            for side in sides:
+                part = slice(OFFSET[side], OFFSET[side] + 6)
+                print(f"{label:5s} {side:5s} command {np.round(hands.q[part], 2)}  state {np.round(q[part], 2)}  tau {np.round(tau[part], 2)}")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        log.save(g.REPO / "runs" / f"{stamp}-grip-hands-robot-hands.npz")
+        return 0
+
+    cfg.face = "palm"                                          # the hands travel palm down the whole way
+    directory = g.model_directory(cfg.model_dir)
+    body = g.Body(directory, cfg.face)
+    scene = P.TrayScene(directory, cfg, viewer=cfg.viewer and not on_robot)
+    checker = P.Checker(scene, cfg)
+    layout = P.plan(body, checker, cfg)
+    if layout is None:
+        raise SystemExit("No clear way to bring the arms over the tray from here (see press.py).")
+    palm = g.Body(directory, "palm", along=args.palm_along)
+    transit = layout["transit"]
+    base = transit[-1]
+    along = {side: (abs(args.along) if side == "left" else -abs(args.along)) for side in sides}
+    hover = base.copy()
+    for side in sides:
+        q, error, _ = palm.solve(side, P.tray_point(cfg, along[side], args.inward, args.hover), hover,
+                                 fingers_up=np.radians(args.fingers_up), bank=np.radians(8), heading=np.array([1.0, 0.0]),
+                                 posture=base)
+        if error > P.REACHED:
+            raise SystemExit(f"The {side} hand cannot reach the hover point at {along[side]:+.2f} m along, {args.inward:.2f} m in, "
+                             f"{args.hover:.2f} m above the rim (error {100 * error:.1f} cm). Try a smaller --inward or --along.")
+        hover = P.with_arm(hover, q, side)
+    to_hover = checker.route(base, hover, slab=False)
+    if to_hover is None:
+        raise SystemExit("No clear way from the transit pose to the hover pose.")
+    downs = {}
+    for side in sides:
+        start = palm.contact(side, hover)[0]
+        drop = P.tray_point(cfg, along[side], args.inward, args.floor)[2] - start[2]
+        downs[side] = line_knots(palm, checker, side, hover, start, np.array([0.0, 0.0, drop]), cfg, args, step=0.02)
+        if not downs[side]:
+            raise SystemExit(f"The {side} hand cannot go down from the hover pose.")
+        print(f"{side} hand: hover {100 * args.hover:.0f} cm above the rim, can go down to "
+              f"{100 * (palm.contact(side, downs[side][-1])[0][2] - cfg.rim_height - cfg.height_offset):+.0f} cm")
+
+    robot = g.RealRobot(cfg.robot, cfg.domain) if on_robot else scene
+    hands = RealHands() if on_robot else SimHands(scene)
+    player = g.Player(robot, body, speed=cfg.speed)
+    log = HandLog()
+    soft = np.ones(17)
+    for side in sides:
+        soft[g.SIDES[side]] = cfg.press_gain
+
+    def pause(message):
+        if on_robot:
+            input(f"{message} Enter to go on, Ctrl-C to go back and stop. ")
+
+    result, problem = {"sides": list(sides), "distance_cm": 100 * args.distance}, None
+    try:
+        pause("About to take over the arms. They swing back, then out sideways: 0.75 m free on both sides, 0.5 m behind?")
+        player.engage()
+        for side in sides:
+            hands.set(side, OPEN)
+        player.move(transit, label="transit")
+        player.move(to_hover, label="hover")
+        log.add(player.clock, "hover", hands)
+        pause("Hand(s) over the tray, palm down, fingers open. Place the slab under the hand(s) now, then step back.")
+        for side in sides:
+            touch = P.Touch(palm, cfg, side, args.press)
+            outcome = player.move(downs[side], label=f"down {side}", speed=cfg.press_speed, gain=soft, guard=touch, settle=0.3)
+            if outcome != "guard":
+                raise g.Abort(f"the {side} hand went all the way down without pressing {args.press:.0f} N on anything")
+            result[f"{side}_contact_cm"] = None if touch.contact is None else round(100 * touch.contact, 1)
+            result[f"{side}_press_n"] = round(touch.peak, 1)
+        ramp(player, hands, log, sides, OPEN, goal, args.grip_time, "grip", gain=soft)
+        q, _ = hands.read()
+        result["fingers_after_grip"] = {side: [round(float(v), 2) for v in q[OFFSET[side]:OFFSET[side] + 6]] for side in sides}
+        player.hold(0.5, label="grip hold", gain=soft)
+        pause(f"Gripped. Next: move {100 * abs(args.distance):.0f} cm {'towards the robot' if args.distance < 0 else 'away from the robot'}.")
+
+        yaw = np.radians(cfg.yaw_deg)
+        direction = np.array([np.cos(yaw), np.sin(yaw), 0.0]) * np.sign(args.distance)   # robot frame
+        moves, pose = [], player.target.copy()
+        for side in sides:                                     # both arms move together: plan them on one pose list
+            start = palm.contact(side, pose)[0]
+            knots = line_knots(palm, checker, side, pose, start, direction * abs(args.distance), cfg, args)
+            moves.append(knots)
+        count = min(len(k) for k in moves)
+        if count == 0:
+            raise g.Abort("the arm(s) cannot move the hand that way from here")
+        path = []
+        for i in range(count):
+            pose_i = player.target.copy()
+            for side, knots in zip(sides, moves):
+                pose_i = P.with_arm(pose_i, knots[i], side)
+            path.append(pose_i)
+        zero, peak, trace = [], [0.0], []
+
+        def holding_back(q, q_des, kp):
+            force = sum(-palm.push_force(s, q, (kp * (q_des - q))[g.SIDES[s]], direction) for s in sides)
+            if len(zero) < 10:
+                zero.append(force)
+                return 0.0, False
+            net = force - float(np.median(zero))
+            trace.append(net)
+            peak[0] = max(peak[0], net)
+            return net, net > args.pull_limit * len(sides)
+
+        before = {side: palm.contact(side, robot.state()[0])[0] for side in sides}
+        outcome = player.move(path, label="pull" if args.distance < 0 else "push", speed=cfg.press_speed, gain=soft,
+                              guard=holding_back, settle=0.3)
+        after = {side: palm.contact(side, robot.state()[0])[0] for side in sides}
+        depth = np.array([np.cos(yaw), np.sin(yaw)])           # + away from the robot
+        result["hand_moved_cm"] = {side: round(100 * float((after[side] - before[side])[:2] @ depth), 1) for side in sides}
+        result["planned_cm"] = round(100 * count * abs(args.distance) / max(1, int(np.ceil(abs(args.distance) / 0.01))), 1)
+        result["stopped_by_force"] = outcome == "guard"
+        result["peak_holding_back_n"] = round(peak[0], 1)
+        log.add(player.clock, "moved", hands)
+        if on_robot:
+            typed = input("How far did the SLAB move, in cm (as measured, + away from the robot)? Enter to skip. ")
+            try:
+                result["slab_moved_cm"] = float(typed.replace(",", "."))
+            except ValueError:
+                pass
+        pause("Next: the fingers open and the hand(s) lift.")
+        ramp(player, hands, log, sides, goal, OPEN, 1.0, "open", gain=soft)
+        lifted = player.target.copy()
+        for side in sides:
+            up = line_knots(palm, checker, side, lifted, palm.contact(side, lifted)[0], np.array([0, 0, 0.08]), cfg, args, step=0.02)
+            if up:
+                lifted = up[-1]
+        player.move([lifted], label="lift", gain=soft)
+        back = checker.route(lifted, hover, slab=False)
+        if back is not None:
+            player.move(back, label="back to hover")
+    except (g.Abort, KeyboardInterrupt) as stop:
+        problem = str(stop) or "stopped from the keyboard"
+        print(f"\nSTOPPED: {problem}\nOpening the fingers, then going back the way the arms came.")
+    finally:
+        try:
+            for side in sides:
+                hands.set(side, OPEN)
+            if player.target is not None:
+                player.hold(0.8, label="open")
+        except BaseException:
+            pass
+        player.release()
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        base_path = g.REPO / "runs" / f"{stamp}-grip-{'robot' if on_robot else 'sim'}"
+        player.save(base_path.with_suffix(".npz"))
+        log.save(base_path.parent / (base_path.name + "-hands.npz"))
+    summary = {"grip": {k: v for k, v in vars(args).items()}, "settings": {k: str(v) for k, v in vars(cfg).items()},
+               "result": result, "stopped": problem}
+    base_path.with_suffix(".json").write_text(json.dumps(summary, indent=2))
+    print(json.dumps(result, indent=1))
+    print(f"Run saved: {base_path.with_suffix('.npz').relative_to(g.REPO)}")
+    if not on_robot:
+        print("Simulation: touched the slab with " + (", ".join(sorted(scene.touched)) or "nothing") + ".")
+        if scene.unwanted:
+            print("Contacts that should not happen:")
+            for pair, label in scene.unwanted.items():
+                print(f"  {pair[0]}  with  {pair[1]}  (first during '{label}')")
+            problem = problem or "unwanted contacts in simulation"
+        else:
+            print("No contact other than hands on the slab.")
+        scene.close()
+    return 1 if problem else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
