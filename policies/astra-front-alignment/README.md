@@ -176,3 +176,11 @@ In local variants of the exposed-face probe, the standing G1 tracked the planned
 When the next face-probe command would bring a finger or wrist within the clearance margin, the controller now checks smaller joint increments before holding that arm. The paired standard and wide runs use the same commands above. In the separate curled-finger run at 0.715 rad knee flexion, the shorter increments reduced the final left-palm gap from 1.3 mm to 0.1 mm. The slab still matched the hands-off pose and the palm impulse measured zero. [Shorter-increment trials](front-face-short-steps.jsonl)
 
 A 5 mm higher target reported a −2.0 mm minimum geom distance to a narrow slab edge strip. The simulator registered no contact for that pair and no palm impulse. Contact and manipulation scores use the simulated impulses and released slab pose.
+
+#### Native collision detection
+
+The simulation requirements now pin MuJoCo 3.3.7. On the saved pose from the higher face target, the native solver measured 31.2 mm of clearance between the palm and the thin edge strip. Disabling native collision detection reproduced the legacy −2.0 mm distance signal. Both runs reported zero contact at that pose. [MuJoCo geom-distance documentation](https://mujoco.readthedocs.io/en/3.3.7/computation/index.html#geom-distance)
+
+The measured 54° breakaway on the 50 mm timber strip reproduced on 3.2.7 and 3.3.7. Both release checks in `sim.check_rim_friction --material exact-fit --elliptic` also reproduced the same final heights. The legacy fixed-pelvis recovery benchmark hit the same shoulder speed guard in both versions.
+
+Eight paired standing trials used front-face probes on seed 108 and wide palm slides on seed 110, with one run of each reset family for each motion. Two additional trials repeated the earlier toward edge glide at 0.56 m and the caught-end tuck. All ten withdrew with zero thumb impulse. The diagonal face probe recorded 98.2 N·s of left-palm impulse and finished within 0.7 mm of its hands-off comparison on both horizontal axes. All ten slabs remained unseated. [Native collision trials](native-collision-trials.jsonl)
