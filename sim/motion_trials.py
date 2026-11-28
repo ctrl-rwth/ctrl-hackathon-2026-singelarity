@@ -8,6 +8,7 @@ import numpy as np
 from .edge_pat import push_or_pat
 from .front_alignment import FrontGym, KINDS
 from .joint_guard import JointStop
+from .palm_sweep import palm_sweep
 from .panel_scene import set_rim_test_solver
 
 MOTIONS = ("park", "press", "sweep", "pivot")
@@ -51,17 +52,21 @@ def attempt(gym, renderer, motion, decisions):
         gym.move(goals, ticks=500, increment=.18)
 
 
-def trial(seed, kind, motion, decisions, stance=None, standing=True):
+def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False, matched_idle=False):
     end = kind == "caught-end" or motion in ("push-only", "push-or-pat")
     stance = stance or ("left-end" if end else "front")
     gym = FrontGym(1.4, camera_background=True, gentle=stance!="front", stance=stance, end_distance=.98, standing=standing)
     set_rim_test_solver(gym.model)
-    row = dict(seed=seed, family=kind, stance=stance, base="standing" if standing else "fixed", motion=motion, completed=False)
+    row = dict(seed=seed, family=kind, stance=stance, base="standing" if standing else "fixed", motion=motion, start_range="wide" if wide else "standard", completed=False)
     try:
-        gym.reset_case(np.random.default_rng(seed), kind)
+        gym.reset_case(np.random.default_rng(seed), kind, wide=wide)
         row["start"] = gym.score()
+        start_time = gym.data.time
         with mujoco.Renderer(gym.model, height=360, width=540) as renderer:
-            if motion in ("push-only", "push-or-pat"):
+            if motion == "palm-sweep":
+                row["actions"] = []
+                palm_sweep(gym, renderer, decisions, row["actions"])
+            elif motion in ("push-only", "push-or-pat"):
                 row["actions"] = []
                 push_or_pat(gym, renderer, decisions, allow_pat=motion=="push-or-pat", trace=row["actions"])
             else:
@@ -82,8 +87,24 @@ def trial(seed, kind, motion, decisions, stance=None, standing=True):
                    hands_clear=clear, final=gym.score())
     except JointStop as exc:
         row["stop"] = str(exc)
+    final = row.get("final", {})
+    row["in_cavity"] = bool(row["completed"] and final.get("outcome") in ("seated","near edge up"))
+    ready = any(action.get("result") == "ready to press" for action in row.get("actions", []))
+    row["ready_on_rails"] = bool(row["completed"] and ready and final.get("aligned") and final.get("outcome") == "on top")
     if standing:
         row["balance"] = gym.joint_guard.standing.report()
+    if "start" in row:
+        ticks = round((gym.data.time - start_time)/gym.model.opt.timestep)
+        row["elapsed_ticks"] = ticks
+        if matched_idle:
+            try:
+                gym.reset_case(np.random.default_rng(seed), kind, wide=wide)
+                if gym.score() != row["start"]:
+                    raise RuntimeError("Passive comparison did not reproduce the initial pose")
+                gym.advance(ticks)
+                row["matched_idle"] = gym.score()
+            except JointStop as exc:
+                row["matched_idle_stop"] = str(exc)
     return row
 
 
@@ -92,12 +113,16 @@ def main():
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--seeds", type=int, default=1)
     parser.add_argument("--decisions", type=int, default=12)
-    parser.add_argument("--motions", choices=(*MOTIONS, "push-only", "push-or-pat"), nargs="+", default=MOTIONS)
+    parser.add_argument("--motions", choices=(*MOTIONS, "palm-sweep", "push-only", "push-or-pat"), nargs="+", default=MOTIONS)
     parser.add_argument("--families", choices=(*KINDS, "caught-end"), nargs="+", default=KINDS)
     parser.add_argument("--stance", choices=("front", "left-end", "right-end"))
+    parser.add_argument("--matched-idle", action="store_true", help="Replay each start with hands parked for the same number of accepted physics ticks")
+    parser.add_argument("--wide-starts", action="store_true", help="Use the RL any-stance training ranges with the selected G1 stance")
     parser.add_argument("--fixed-base", action="store_true", help="Run the isolated hand-contact benchmark")
     args = parser.parse_args()
     end_motion = any(m.startswith("push-") for m in args.motions)
+    if "palm-sweep" in args.motions and (end_motion or "caught-end" in args.families or args.stance in ("left-end","right-end")):
+        parser.error("Run palm-sweep from the front stance")
     if args.stance == "front" and (end_motion or "caught-end" in args.families):
         parser.error("Short-end skills and fixtures require an end stance")
     if args.seed < 0 or min(args.seeds, args.decisions) < 1:
@@ -105,7 +130,7 @@ def main():
     for seed in range(args.seed, args.seed+args.seeds):
         for family in args.families:
             for motion in args.motions:
-                print(json.dumps(trial(seed, family, motion, args.decisions, args.stance or ("left-end" if family=="caught-end" or end_motion else "front"), standing=not args.fixed_base)), flush=True)
+                print(json.dumps(trial(seed, family, motion, args.decisions, args.stance or ("left-end" if family=="caught-end" or end_motion else "front"), standing=not args.fixed_base, wide=args.wide_starts, matched_idle=args.matched_idle)), flush=True)
 
 
 if __name__ == "__main__":

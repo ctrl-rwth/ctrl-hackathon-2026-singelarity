@@ -81,3 +81,14 @@ The caught-end fixture starts with the opposite end inside the tray and lets the
 Across seeds 51–53 the standing G1 withdrew from all three pat sequences. All three edges remained caught. In the seed 51 replay the first pat contacted through both palms, with peak sampled normal loads of 4.0 N per hand and zero thumb impulse during descent. The second descent produced a small right-thumb contact. After equal elapsed time the edge was 87.80 mm above the rim with pats and 87.71 mm without. The four other start families produced two completed pivots and ten protection stops across twelve motions, with zero strict seats.
 
 [Full-body and side-view replay](../../assets/previews/astra-standing-edge-pat.mp4) · [Matched replay measurements](standing-replay.json) · [Randomized trial records](standing-trials.jsonl)
+
+## Long-side palm sweep
+
+The long-side skill estimates two surface patches, approaches an overhang from above, and uses a short lateral stroke with both hands. Each trial reports the RL branch’s in-cavity outcome and whether the controller stopped on a camera estimate that matched the true on-rail alignment after withdrawal. Strict seating is recorded separately. The optional wide starts reproduce the RL branch's wider pose ranges while keeping the physical G1 at the selected stance.
+
+```sh
+python -m sim.motion_trials --seed 71 --families toward --motions palm-sweep --decisions 2 --matched-idle
+python -m sim.motion_trials --seed 72 --seeds 2 --wide-starts --motions palm-sweep --decisions 3
+```
+
+In the first trial, both palms contacted the slab during both sweeps with zero measured thumb impulse. The final transverse displacement was −86.8 mm, compared with −86.7 mm after the same 23,800 ticks at rest. The eight wide starts yielded five guarded returns to park and three protection stops. Zero reached the cavity or the verified on-rail stopping pose. [Trial records](palm-sweep.jsonl)

@@ -15,18 +15,19 @@ from .reach_demo import model_directory
 KINDS = ("diagonal", "toward", "away", "along")
 
 
-def sample_pose(rng, kind):
+def sample_pose(rng, kind, *, wide=False):
+    scale = 1.6 if wide else 1.0
     signs = rng.choice([-1, 1], size=2)
     along, across = rng.uniform(-.05, .05), rng.uniform(-.06, .04)
     yaw = signs[0] * rng.uniform(0, 6)
     if kind == "diagonal":
-        yaw = signs[0] * rng.uniform(10, 30)
+        yaw = signs[0] * rng.uniform(10, 30*scale)
     elif kind == "toward":
         across = -rng.uniform(.06, .22)
     elif kind == "away":
-        across = rng.uniform(.05, .15)
+        across = rng.uniform(.05, .15*scale)
     elif kind == "along":
-        along = signs[1] * rng.uniform(.06, .20)
+        along = signs[1] * rng.uniform(.06, .20*scale)
     else:
         raise ValueError(kind)
     return along, across, np.radians(yaw)
@@ -84,7 +85,7 @@ class FrontGym(G1Scene):
         if self.data.warning.number.any():
             raise RuntimeError("MuJoCo warning")
 
-    def reset_case(self, rng, kind):
+    def reset_case(self, rng, kind, *, wide=False):
         for _ in range(40):
             self.joint_guard.reset()
             mujoco.mj_resetData(self.model, self.data)
@@ -98,7 +99,7 @@ class FrontGym(G1Scene):
                 self.data.qpos[q:q+7] = [*(self.target+[along, across]), z,
                                          np.cos(tilt/2), 0, np.sin(tilt/2), 0]
             else:
-                along, across, yaw = sample_pose(rng, kind)
+                along, across, yaw = sample_pose(rng, kind, wide=wide)
                 self.data.qpos[q:q+7] = [*(self.target + [along, across]), self.rim+.068,
                                          np.cos(yaw/2), 0, 0, np.sin(yaw/2)]
             self.data.ctrl[self.pitch] = 0. if self.joint_guard.standing else .20
