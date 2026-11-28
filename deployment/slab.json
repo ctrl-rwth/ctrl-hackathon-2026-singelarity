@@ -1,6 +1,7 @@
 {
   "policy": "runs/5090_live/v4_g1_safe_tight_iter125.npz",
   "router": "decisions",
+  "primitives": true,
   "skills": {
     "align_front": "runs/5090_live/v4_g1_safe_tight_iter125.npz",
     "pull_back": "runs/5090_live/v3_single_tight_pull_iter125.npz",

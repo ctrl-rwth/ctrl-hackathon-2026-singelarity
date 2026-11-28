@@ -471,6 +471,30 @@ def flatten_press(player, wrist, cfg, layout, force=35.0):
     return {"primitive": "flatten_press", "force_limit_n": float(force), "segments": results}
 
 
+def execute_primitive(name, player, hand, checker, cfg, layout, pose, rng=None):
+    """Dispatch a router-selected physical motion primitive by name."""
+    along, across, yaw = float(pose[0]), float(pose[1]), float(pose[2])
+    if name == "couple_turn_cw":
+        return couple_turn(player, hand, checker, cfg, layout, direction="cw", length=0.14, rng=rng)
+    if name == "couple_turn_ccw":
+        return couple_turn(player, hand, checker, cfg, layout, direction="ccw", length=0.14, rng=rng)
+    if name == "scoop_lift_slide":
+        # Pick the overhanging side from the slab's current along offset and slide toward cavity centre.
+        side = "right" if along >= 0.0 else "left"
+        x = 0.18 if side == "right" else -0.18
+        dx = float(np.clip(-along, -0.10, 0.10))
+        if abs(dx) < 0.04:
+            dx = -0.08 if side == "right" else 0.08
+        dy = float(np.clip(-across, -0.06, 0.06))
+        if abs(dy) < 0.03:
+            dy = 0.05
+        return scoop_lift_slide(player, hand, checker, cfg, layout, side=side,
+                                x=x, y=-0.60, dx=dx, dy=dy, lift=0.025, rng=rng)
+    if name == "top_taps":
+        return top_taps(player, hand, checker, cfg, layout, points=(0.15, -0.15), taps=2, tap_depth=0.04, rng=rng)
+    raise ValueError(f"Unknown motion primitive: {name!r}")
+
+
 # ---------------------------------------------------------------------------
 # Synthetic Reference-Motion Generator (compatible with tools/reference_motion.py)
 # ---------------------------------------------------------------------------

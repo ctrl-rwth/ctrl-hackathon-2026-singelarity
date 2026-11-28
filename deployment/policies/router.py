@@ -26,6 +26,7 @@ DEFAULT_MODEL = "gpt-6-luna"
 DEFAULT_BASE_URL = "https://api.openai.com/v1/decisions"
 DEFAULT_TIMEOUT_S = 1.0
 DEFAULT_SKILLS = ("align_front", "pull_back", "seam_bridge")
+PRIMITIVE_SKILLS = ("couple_turn_cw", "couple_turn_ccw", "scoop_lift_slide", "top_taps")
 ALIGNMENT_SCALE = ("very_poor", "poor", "fair", "good", "ready")
 TERMINAL_AND_RECOVERY_SKILLS = ("finish_press", "recover_hover", "abort")
 
@@ -185,6 +186,39 @@ class HeuristicRouter:
                 reason=why,
             )
 
+        if yaw_deg > 10.0 and "couple_turn_cw" in self.available_skills:
+            return RouteDecision(
+                skill="couple_turn_cw",
+                use_stochastic_sample=False,
+                visual_hazard_prob=0.0,
+                alignment_quality=quality,
+                confidence=1.0,
+                source="heuristic",
+                reason=f"large +yaw={yaw_deg:+.1f} deg -> bimanual CW yaw couple",
+            )
+
+        if yaw_deg < -10.0 and "couple_turn_ccw" in self.available_skills:
+            return RouteDecision(
+                skill="couple_turn_ccw",
+                use_stochastic_sample=False,
+                visual_hazard_prob=0.0,
+                alignment_quality=quality,
+                confidence=1.0,
+                source="heuristic",
+                reason=f"large -yaw={yaw_deg:+.1f} deg -> bimanual CCW yaw couple",
+            )
+
+        if use_sample and "scoop_lift_slide" in self.available_skills:
+            return RouteDecision(
+                skill="scoop_lift_slide",
+                use_stochastic_sample=False,
+                visual_hazard_prob=0.0,
+                alignment_quality=quality,
+                confidence=1.0,
+                source="heuristic",
+                reason="stalled on timber friction -> under-edge scoop lift-and-slide",
+            )
+
         if across_cm > 0.5 and "pull_back" in self.available_skills:
             return RouteDecision(
                 skill="pull_back",
@@ -299,9 +333,13 @@ class OpenAIDecisionsRouter:
             input_items.append({"type": "input_image", "image_url": image_data_url})
 
         choice_descriptions = {
-            "align_front": "General front-stance alignment policy (use when across_cm <= 0.5 and adjacent tray is not filled).",
-            "pull_back": "Pull-back / longitudinal specialist policy (use when across_cm > 0.5 and <= 12.0).",
-            "seam_bridge": "Bimanual across-seam policy (use when adjacent_tray_filled is true or across_cm > 12.0).",
+            "align_front": "General front-stance alignment RL policy (use when across_cm <= 0.5 and |yaw_deg| <= 10 and adjacent tray is not filled).",
+            "pull_back": "Pull-back / longitudinal specialist RL policy (use when across_cm > 0.5 and <= 12.0).",
+            "seam_bridge": "Bimanual across-seam RL policy (use when adjacent_tray_filled is true or across_cm > 12.0).",
+            "couple_turn_cw": "Counter-moving two-hand yaw couple (left +y, right -y) to rotate a +yaw slab clockwise in place (use when yaw_deg > +10 deg).",
+            "couple_turn_ccw": "Counter-moving two-hand yaw couple (left -y, right +y) to rotate a -yaw slab counter-clockwise in place (use when yaw_deg < -10 deg).",
+            "scoop_lift_slide": "Open-finger under-edge cup, lift 2.5 cm off high-friction timber, and slide (use when recent_sweeps stalled or edge is snagged on timber).",
+            "top_taps": "Quick vertical palm taps on top of the batt to settle corners after a couple turn or slide (use when nearly aligned with small residual error).",
             "finish_press": "Press the aligned batt into the cavity (use ONLY when ready_to_press is true).",
             "recover_hover": "Lift arms back to hover pose to recover from a guard or jam.",
             "abort": "Stop and retreat home immediately on visual hazard, snag, or repeated unrecoverable aborts.",

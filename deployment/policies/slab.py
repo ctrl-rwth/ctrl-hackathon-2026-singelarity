@@ -57,7 +57,7 @@ import numpy as np
 from g1.joints import ARM_SDK_JOINTS
 from g1.types import Action, Obs
 
-from .router import build_router
+from .router import PRIMITIVE_SKILLS, build_router
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_SKILL_FILES = {
@@ -167,7 +167,10 @@ class SlabSweepPolicy:
         if self.ppo is None and self.skills:
             self.ppo = self.skills.get("align_front") or next(iter(self.skills.values()))
 
-        self.router = build_router(self.cfg, list(self.skills.keys()))
+        avail_skills = list(self.skills.keys())
+        if self.cfg.get("primitives"):
+            avail_skills.extend(PRIMITIVE_SKILLS)
+        self.router = build_router(self.cfg, avail_skills)
 
     def reset(self, obs: Obs):
         sys.path.insert(0, str(REPO))
@@ -312,6 +315,25 @@ class SlabSweepPolicy:
                                 press.run_pass(player, self.wrist, cfg, press_layout, pause=lambda _: None,
                                                limit=cfg.force, hold=cfg.hold)
                         break
+                    if decision.skill in PRIMITIVE_SKILLS:
+                        from sim.motion_primitives import execute_primitive
+                        self._note(f"sweep {number} [primitive:{decision.skill}]: executing physical primitive")
+                        try:
+                            pres = execute_primitive(decision.skill, player, self.hand, self.checker, cfg, self.layout, pose, rng=rng)
+                            consecutive_aborts = 0
+                            recent_sweeps.append({"sweep": number, "skill": decision.skill,
+                                                  "covered_cm": float(pres.get("covered_cm", 0.0)),
+                                                  "stopped": pres.get("stopped"), "aborted": False, "delta_cm": 0.0})
+                        except g.Abort as problem:
+                            consecutive_aborts += 1
+                            recent_sweeps.append({"sweep": number, "skill": decision.skill, "covered_cm": 0.0,
+                                                  "stopped": str(problem), "aborted": True, "delta_cm": 0.0})
+                            self._note(f"sweep {number} primitive guard triggered ({problem}): recovering to hover")
+                            player.target = player.robot.state()[0].copy()
+                            player.move([self.layout["transit"][-1]], label="recover")
+                        prev_pose, last_action = pose, np.zeros(4, dtype=np.float32)
+                        last = time.time()
+                        continue
                     active_skill = decision.skill
                     active_policy = self.skills.get(active_skill, self.ppo)
                     use_sample = bool(self.cfg["sample"]) or bool(decision.use_stochastic_sample)

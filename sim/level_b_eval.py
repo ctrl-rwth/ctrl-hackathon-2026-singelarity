@@ -166,6 +166,35 @@ def run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
                 player.target = player.robot.state()[0].copy()
                 player.move([layout["transit"][-1]], label="recover")
                 continue
+            if dec.skill in ("couple_turn_cw", "couple_turn_ccw", "scoop_lift_slide", "top_taps"):
+                from sim.motion_primitives import execute_primitive
+                print(f"sweep {k}: [primitive:{dec.skill}] executing physical G1 primitive...", flush=True)
+                sweeps_done += 1
+                try:
+                    pres = execute_primitive(dec.skill, player, hand, plan_checker, cfg, layout, pose, rng=rng)
+                    after = read_pose()
+                    consecutive_aborts = 0
+                    recent_sweeps.append({
+                        "skill": dec.skill,
+                        "delta_along_cm": round((after[0] - pose[0]) * 100.0, 2),
+                        "delta_across_cm": round((after[1] - pose[1]) * 100.0, 2),
+                        "delta_yaw_deg": round(float(np.degrees(after[2] - pose[2])), 2),
+                        "covered_cm": float(pres.get("covered_cm", 0.0)),
+                        "stopped": pres.get("stopped"),
+                    })
+                    print(f"  primitive {dec.skill} done -> pose=({after[0]*100:+.1f},{after[1]*100:+.1f})cm yaw={np.degrees(after[2]):+.1f}deg", flush=True)
+                except g.Abort as exc:
+                    aborts += 1
+                    consecutive_aborts += 1
+                    recent_sweeps.append({"skill": dec.skill, "delta_along_cm": 0.0, "delta_across_cm": 0.0, "stopped": str(exc)})
+                    print(f"  primitive abort: {exc}", flush=True)
+                    try:
+                        player.target = player.robot.state()[0].copy()
+                        player.move([layout["transit"][-1]], label="recover")
+                    except g.Abort:
+                        pass
+                prev_pose, last_act = pose, np.zeros(4, dtype=np.float32)
+                continue
             active_pol = skills.get(dec.skill, policy)
             use_sample = dec.use_stochastic_sample
             skill_label = f"[{dec.skill}] "
@@ -254,6 +283,8 @@ def main():
     parser.add_argument("--max-length", type=float, default=None, help="Optional sweep length cap (m), e.g. 0.18 for --g1-safe policies")
     parser.add_argument("--router", choices=("none", "heuristic", "decisions"), default="none",
                         help="Optional multi-skill router (uses deployment/slab.json skills)")
+    parser.add_argument("--with-primitives", action="store_true",
+                        help="Expose G1 motion primitives (couple_turn, scoop_lift_slide, top_taps) to the router")
     parser.add_argument("--suite", action="store_true", help="Run a 6-start Level B benchmark (toward, diagonal, along)")
     parser.add_argument("--out", type=Path, default=REPO / "runs/rerun/level-b-g1.rrd")
     parser.add_argument("--spawn", action="store_true")
@@ -302,11 +333,12 @@ def main():
     skills = None
     if args.router != "none":
         sys.path.insert(0, str(REPO / "deployment"))
-        from policies.router import build_router
+        from policies.router import PRIMITIVE_SKILLS, build_router
         slab_cfg = json.loads((REPO / "deployment/slab.json").read_text())
         skills = {name: slab_policy.load_policy(str(REPO / path))
                   for name, path in slab_cfg.get("skills", {}).items() if (REPO / path).is_file()}
-        router = build_router({"router": {"mode": args.router, "timeout_s": 3.0}}, list(skills.keys()))
+        avail = list(skills.keys()) + (list(PRIMITIVE_SKILLS) if args.with_primitives else [])
+        router = build_router({"router": {"mode": args.router, "timeout_s": 3.0}}, avail)
 
     if args.suite:
         cases = [
