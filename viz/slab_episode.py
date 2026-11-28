@@ -42,6 +42,8 @@ def main():
     parser.add_argument("--stance", default="front")
     parser.add_argument("--candidates", type=int, default=16, help="Planner: sweeps tried per decision")
     parser.add_argument("--policy", type=Path, help="A trained PPO policy instead of the planner")
+    parser.add_argument("--filled-tray", action="store_true", help="Scenario 2: filled far tray + across-seam starts")
+    parser.add_argument("--bimanual", action="store_true", help="Enable two-hand mirrored sweeps")
     parser.add_argument("--fps", type=float, default=30)
     parser.add_argument("--contacts", action="store_true")
     args = parser.parse_args()
@@ -54,9 +56,11 @@ def main():
     recorder = mjrr.Recorder(fps=args.fps, contacts=args.contacts).install()
 
     import slab_env                                                    # after install(): its mujoco calls are wrapped
-    env = slab_env.SlabEnv(args.stance)
-    rim = env.rim
+    import slab_policy
     model = slab_env.load_policy(args.policy) if args.policy else None
+    with_history = model is not None and slab_policy.policy_obs_dim(model) > 5
+    env = slab_env.SlabEnv(args.stance, filled_tray=args.filled_tray, with_history=with_history, bimanual=args.bimanual)
+    rim = env.rim
     draw_static(env, slab_env)
 
     successes = 0

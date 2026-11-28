@@ -142,7 +142,7 @@ class SlabBatch:
     """slab_env.SlabEnv over `num_envs` worlds, behind RSL-RL's VecEnv interface."""
 
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
-                 seed=0, pool_size=None, nconmax=256, njmax=1024, solver=None, arm_reach=None,
+                 seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_reach=None,
                  push_only=False, no_away=False, filled_tray=False, with_history=False):
         import inspect
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg

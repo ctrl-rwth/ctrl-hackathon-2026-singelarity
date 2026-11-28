@@ -94,8 +94,8 @@ REWARD = {"seated": 4.0, "near edge up": 3.0, "in, one end up": 2.0, "far edge u
 SUCCESS = ("seated", "near edge up")
 
 
-def build_model(rim_height=0.798, slab_model="biaxial-firm", filled_tray=False):
-    """The team's tray scene with fixed trays, a free slab and one force-limited hand."""
+def build_model(rim_height=0.798, slab_model="biaxial-firm", filled_tray=False, bimanual=False):
+    """The team's tray scene with fixed trays, a free slab and one (or two) force-limited hands."""
     root = panel_scene.scene_xml(rim_height, slab_model=slab_model)
     # Drop explicit slab-tray contact pairs so per-episode geom_friction randomization
     # on tray_geoms (priority 1) actually takes effect in MuJoCo and MuJoCo Warp.
@@ -140,26 +140,28 @@ def build_model(rim_height=0.798, slab_model="biaxial-firm", filled_tray=False):
         equality.remove(equality.find(f"weld[@name='{name}_hold']"))
     world.remove(world.find("body[@name='slab_handle']"))
     equality.remove(equality.find("weld[@name='slab_hold']"))
-    hand = ET.SubElement(world, "body", name="hand", pos=f"0 0 {rim_height}", gravcomp="1")
+    hand_names = ("hand", "hand2") if bimanual else ("hand",)
     actuator = ET.SubElement(root, "actuator")
-    for axis, vector, limit in (("x", "1 0 0", PUSH), ("y", "0 1 0", PUSH), ("z", "0 0 1", PRESS)):
-        ET.SubElement(hand, "joint", name=f"hand_{axis}", type="slide", axis=vector, damping="20")
-        ET.SubElement(actuator, "position", name=f"hand_{axis}", joint=f"hand_{axis}", kp="1500",
-                      forcerange=f"{-limit} {limit}")
-    ET.SubElement(hand, "geom", name="hand", type="box", size=panel_scene.vec(HAND), mass="0.6", contype="1",
-                  conaffinity="3", rgba=".85 .85 .9 1")
+    for hname, rgba in zip(hand_names, (".85 .85 .9 1", ".75 .85 .95 1")):
+        hand = ET.SubElement(world, "body", name=hname, pos=f"0 0 {rim_height}", gravcomp="1")
+        for axis, vector, limit in (("x", "1 0 0", PUSH), ("y", "0 1 0", PUSH), ("z", "0 0 1", PRESS)):
+            ET.SubElement(hand, "joint", name=f"{hname}_{axis}", type="slide", axis=vector, damping="20")
+            ET.SubElement(actuator, "position", name=f"{hname}_{axis}", joint=f"{hname}_{axis}", kp="1500",
+                          forcerange=f"{-limit} {limit}")
+        ET.SubElement(hand, "geom", name=hname, type="box", size=panel_scene.vec(HAND), mass="0.6", contype="1",
+                      conaffinity="3", rgba=rgba)
     return mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
 
 
 class SlabEnv:
-    """reset() puts the slab somewhere wrong; step(action) sweeps the hand once."""
+    """reset() puts the slab somewhere wrong; step(action) sweeps the hand(s) once."""
 
     def __init__(self, stance="front", rim_height=0.798, horizon=10, noise=True, slab_model="biaxial-firm",
-                 filled_tray=False, with_history=False):
-        self.model = build_model(rim_height, slab_model=slab_model, filled_tray=filled_tray)
+                 filled_tray=False, with_history=False, bimanual=False):
+        self.model = build_model(rim_height, slab_model=slab_model, filled_tray=filled_tray, bimanual=bimanual)
         self.data = mujoco.MjData(self.model)
         self.rim, self.stance, self.horizon, self.noise = rim_height, stance, horizon, noise
-        self.filled_tray, self.with_history = filled_tray, with_history
+        self.filled_tray, self.with_history, self.bimanual = filled_tray, with_history, bimanual
         model = self.model
         self.slab = model.body("slab").id
         self.ends = [model.body("section_0").id, model.body(f"section_{SEGMENTS - 1}").id]
@@ -167,6 +169,14 @@ class SlabEnv:
         self.hand_q = np.array([model.joint(f"hand_{a}").qposadr[0] for a in "xyz"])
         self.hand_v = np.array([model.joint(f"hand_{a}").dofadr[0] for a in "xyz"])
         self.hand_u = np.array([model.actuator(f"hand_{a}").id for a in "xyz"])
+        if bimanual:
+            self.hand2_q = np.array([model.joint(f"hand2_{a}").qposadr[0] for a in "xyz"])
+            self.hand2_v = np.array([model.joint(f"hand2_{a}").dofadr[0] for a in "xyz"])
+            self.hand2_u = np.array([model.actuator(f"hand2_{a}").id for a in "xyz"])
+            self.hand2_geom = model.geom("hand2").id
+            model.geom_priority[self.hand2_geom] = 2
+        else:
+            self.hand2_q = self.hand2_v = self.hand2_u = self.hand2_geom = None
         self.park = 0.45                      # hand height above the rim between sweeps
         self.on_rails, self.seated_z = rim_height + DEPTH / 2, rim_height - DEPTH / 2
         self.steps = 0
@@ -259,9 +269,13 @@ class SlabEnv:
         return reachable(self.stance, x, y)
 
     # ---- episodes
-    def _place_hand(self, x, y):
+    def _place_hand(self, x, y, x2=None, y2=None):
         self.data.qpos[self.hand_q] = self.data.ctrl[self.hand_u] = (x, y, self.park + HAND[2])
         self.data.qvel[self.hand_v] = 0
+        if self.bimanual:
+            px2, py2 = (0.2, -1.2) if x2 is None else (x2, y2)
+            self.data.qpos[self.hand2_q] = self.data.ctrl[self.hand2_u] = (px2, py2, self.park + HAND[2])
+            self.data.qvel[self.hand2_v] = 0
 
     def _draw_physics(self):
         """New friction, mass and stiffness for this episode, from RANGES."""
@@ -271,6 +285,8 @@ class SlabEnv:
         if len(self.installed_geoms):
             model.geom_friction[self.installed_geoms, 0] = self.drawn["batt_friction"]
         model.geom_friction[self.hand_geom, 0] = self.drawn["hand_friction"]
+        if self.bimanual:
+            model.geom_friction[self.hand2_geom, 0] = self.drawn["hand_friction"]
         model.body_mass[self.slab_bodies] = self.nominal["mass"] * self.drawn["mass"]
         model.body_inertia[self.slab_bodies] = self.nominal["inertia"] * self.drawn["mass"]
         model.jnt_stiffness[self.pad_joints] = self.nominal["pad"] * self.drawn["pad_stiffness"]
@@ -318,37 +334,57 @@ class SlabEnv:
         self._delta_obs = (np.zeros(2, dtype=np.float32), 0.0)
         return self.observe()
 
-    def sweep(self, x, y, height, heading, length):
-        """Bring the hand down at (x, y) with its underside `height` above the rim, then move it
-        `length` along `heading`. Returns False, and does nothing, if the hand cannot reach."""
-        end = np.array([x + length * np.cos(heading), y + length * np.sin(heading)])
+    def sweep(self, x, y, height, heading, length, two_hands=False):
+        """Bring the hand(s) down at (x, y) [and (-x, y) if two_hands] with underside `height`
+        above the rim, then move `length` along `heading`."""
+        dx, dy = length * np.cos(heading), length * np.sin(heading)
+        end = np.array([x + dx, y + dy])
         if not (self.reachable(x, y) and self.reachable(*end)):
             return False
+        use_both = bool(two_hands and self.bimanual)
+        if use_both:
+            x2, y2 = -x, y
+            end2 = np.array([x2 + dx, y2 + dy])
+            if not (self.reachable(x2, y2) and self.reachable(*end2)):
+                return False
         top, low = self.park + HAND[2], height + HAND[2]
-        self._place_hand(x, y)
+        self._place_hand(x, y, x2 if use_both else None, y2 if use_both else None)
         start = np.array([x, y, top])
-        for seconds, goal in ((0.5, (x, y, low)), (max(length / SPEED, 0.05) + 0.2, (*end, low)), (0.4, (*end, top))):
+        start2 = np.array([x2, y2, top]) if use_both else None
+        phases = (
+            (0.5, (x, y, low), (x2, y2, low) if use_both else None),
+            (max(length / SPEED, 0.05) + 0.2, (*end, low), (*end2, low) if use_both else None),
+            (0.4, (*end, top), (*end2, top) if use_both else None),
+        )
+        for seconds, goal, goal2 in phases:
             ticks = int(seconds / (10 * self.model.opt.timestep))
             for tick in range(ticks):
                 blend = min(1.0, (tick + 1) / max(ticks - 10, 1))        # arrive a little early, then hold
                 self.data.ctrl[self.hand_u] = start + (np.array(goal) - start) * blend
+                if use_both:
+                    self.data.ctrl[self.hand2_u] = start2 + (np.array(goal2) - start2) * blend
                 mujoco.mj_step(self.model, self.data, nstep=10)
             start = np.array(goal)
+            if use_both:
+                start2 = np.array(goal2)
         self._place_hand(0.0, -1.2)
         mujoco.mj_step(self.model, self.data, nstep=250)
         return True
 
     def step(self, action):
         """One sweep. Returns the usual (observation, reward, terminated, truncated, info)."""
-        self._last_action = np.clip(np.asarray(action, dtype=np.float32), -1, 1).reshape(4)
-        x, y, height, heading, length, on_top = sweep_from_action(action, *self.pose(), self.stance)
+        act = np.clip(np.asarray(action, dtype=np.float32), -1, 1)
+        self._last_action = act[:4].reshape(4)
+        two_hands = bool(self.bimanual and len(act) >= 5 and act[4] > 0.0)
+        x, y, height, heading, length, on_top = sweep_from_action(act[:4], *self.pose(), self.stance)
         before = self.error()
-        valid = self.sweep(x, y, height, heading, length)
+        valid = self.sweep(x, y, height, heading, length, two_hands=two_hands)
         self.steps += 1
         outcome = self.outcome()
         reward = before - self.error() - 0.02 - (0.0 if valid else 0.1) + REWARD.get(outcome, 0.0)
         offset, yaw = self.pose()
         info = {"valid": valid, "outcome": outcome, "success": outcome in SUCCESS, "on_top": on_top,
+                "bimanual": two_hands,
                 "sweep": [round(v, 3) for v in (x, y, height, heading, length)],
                 "offset_cm": (100 * offset).round(1).tolist(), "yaw_deg": round(float(np.degrees(yaw)), 1)}
         return self.observe(), float(reward), outcome != "on top", self.steps >= self.horizon, info
@@ -357,11 +393,16 @@ class SlabEnv:
 def look_ahead(env, rng, candidates=16):
     """Try `candidates` random sweeps in the simulation from the present state; return the best."""
     saved, best, best_reward = env.snapshot(), None, -np.inf
+    dim = 5 if env.bimanual else 4
     for _ in range(candidates):
         for _ in range(50):                                      # only sweeps the hand can actually make
-            action = rng.uniform(-1, 1, 4)
-            x, y, _, heading, length, _ = sweep_from_action(action, *env.pose(), env.stance)
-            if env.reachable(x, y) and env.reachable(x + length * np.cos(heading), y + length * np.sin(heading)):
+            action = rng.uniform(-1, 1, dim)
+            x, y, _, heading, length, _ = sweep_from_action(action[:4], *env.pose(), env.stance)
+            dx, dy = length * np.cos(heading), length * np.sin(heading)
+            ok = env.reachable(x, y) and env.reachable(x + dx, y + dy)
+            if ok and env.bimanual and action[4] > 0:
+                ok = env.reachable(-x, y) and env.reachable(-x + dx, y + dy)
+            if ok:
                 break
         _, reward, _, _, _ = env.step(action)
         env.restore(saved)
