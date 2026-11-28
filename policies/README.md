@@ -46,3 +46,25 @@ The Mac CPU run fitted the policy from 32 stroke outcomes in 12 training rollout
 | 15 mm | 37.0 mm | Pass, 2 strokes | Fail, 3 strokes |
 | 30 mm | 38.1 mm | Pass, 2 strokes | Pass, 3 strokes |
 | 36 mm | 40.8 mm | Pass, 2 strokes | Pass, 3 strokes |
+
+## Near-corner PPO
+
+The [batched mjlab experiment](../sim/README.md#batched-corner-recovery-with-ppo) trains independent palm corrections on paired left- and right-corner catches. The actor takes a tensor of shape `(batch, 4, 66)`, ordered oldest observation first. For each frame, the inputs are five edge points with scaled rim-relative XYZ, visibility and age (25 values), fourteen joint angles, fourteen scaled joint velocities, two tray-relative palm positions (6), previous normalized palm command (6) and normalized stroke time (1). Arm and hand blocks are ordered robot-left first. Apply tanh to the network mean to recover its six normalized deterministic outputs. The simulator interpolates the resulting targets with joint limits. The physical sensor and controller adapters still need calibration.
+
+The saved 5090 run uses the two-stroke controller. To evaluate the trained weights on the exact confirmation starts on a CUDA host, run from the repository root.
+
+```bash
+python -m sim.corner_ppo --checkpoint policies/corner-ppo/checkpoint.pt \
+  --stroke sweep-tuck --worlds 48 --eval-bank policies/corner-ppo/confirmation-starts.npz \
+  --output .build/recheck-corner-ppo
+```
+
+### RTX 5090 result
+
+Across 50 fresh mirrored pairs (seed 499), changing from a right catch to a left catch shifted the requested lateral palm offsets left by 29.3 mm for the left hand and 35.0 mm for the right hand, averaged over the stroke. Swapping only the visual histories reversed those shifts to −37.1 and −30.8 mm. With correct vision, the corresponding **measured, load-weighted contact locations** changed by +24.8 mm and −4.9 mm per hand. Combining both hands, the contact centre shifted −14.2 mm. The fixed stroke shifted −79.7 mm on exactly the same physical starts. The learned correction relative to that passive shift was +65.5 mm (95% paired bootstrap interval +43.3 to +88.4 mm).
+
+All four controllers seated 0/100 after withdrawal. The agent learned to redistribute contact in response to its vision input. Seating remains open. The native starting states also had more than 1 N of upward rail support in the middle 80 cm of the tray in all 100 cases. These are compound jams with a dominant near corner. For the next curriculum, start with a single near-corner snag and the remaining edges already inside, then add long-edge jams.
+
+One training seed, 48 parallel worlds, 80 PPO updates, 3,840 training episodes. The earlier single-sweep experiment scored 0/100 on its separate scouting bank. The final comparison includes 400 held-out rollouts, with all 100 starting corners reconfirmed in the GPU solver. Camera landmarks, missed detections and occlusion are emulated. These results apply to the fixed-pelvis simulation.
+
+[Trained checkpoint](corner-ppo/checkpoint.pt) · [Per-trial measurements](corner-ppo/evaluation.csv) · [Paired contact plot](corner-ppo/paired-contacts.png) · [First held-out pair replay](../assets/previews/g1-corner-ppo.gif)

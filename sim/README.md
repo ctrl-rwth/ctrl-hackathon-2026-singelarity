@@ -261,3 +261,32 @@ The target is a visual marker without collisions.
 The single-arm target experiment controls palm position only. Some
 targets are unreachable, and paths can intersect the robot. The estimated gains
 and gravity compensation are for this simulation; this is not a hardware controller.
+
+## Batched corner recovery with PPO
+
+Generate physically checked mirrored catches on the native MuJoCo model. Separate seeds create disjoint training and evaluation banks. The order in each pair is robot-left, robot-right. The near rail and backing must support the slab while both hands are clear.
+
+```bash
+python -m sim.corner_starts .build/corner-train.npz --pairs 32 --seed 103
+python -m sim.corner_starts .build/corner-test.npz --pairs 50 --seed 211
+python -m sim.corner_ppo --worlds 32 --updates 30 --output .build/corner-ppo
+python -m sim.corner_report .build/corner-ppo
+```
+
+Use the mjlab environment and pass `--model-dir` to model-loading commands if the organizer model is elsewhere. The synchronized batch resets after each complete stroke and release. A 10 Hz actor receives four recent packets of estimated near-edge positions, visibility and age, arm encoder readings, palm positions from kinematics, previous action and stroke phase. Five top-edge points simulate a calibrated RGB-D estimator with millimetre-scale noise, calibration bias, palm occlusion and dropped samples. Their noise parameters are provisional. Hardware still requires the actual timestamped tracker.
+
+Six bounded outputs adjust both palms around a common stroke. Fixed-reference Jacobians map these translations to joint corrections. The critic also sees slab geometry cost and starting rail loads. Reward combines progress in fitting the slab inside the cavity, a small bonus for pushing toward the supported corner, and a terminal bonus for hands-off seating. The scorer checks full-footprint containment, backing support, bottom height, clearance from the robot and rim height every 20 ms across the final second. The pelvis is fixed and the tray is level.
+
+Evaluation reuses each unseen start and sensor seed across four controllers. `fixed` applies the nominal stroke, `edge` uses visible edge asymmetry, `policy` uses the deterministic actor, and `swap` exchanges visual packets within each mirrored pair while preserving each robot's proprioception. CSV contact locations are sampled at 10 Hz and weighted by solver load. Positive lateral coordinates point to the robot's left. The report computes paired left-minus-right differences and the bootstrap interval across complete pairs. A passive contact shift also occurs with a fixed stroke. Inspect the change in commanded targets and the comparison with swapped vision before attributing a shift to learning.
+
+For the longer two-stroke experiment, use the fresh confirmation bank and a new output directory.
+
+```bash
+python -m sim.corner_starts .build/corner-confirm.npz --pairs 50 --seed 499
+python -m sim.corner_ppo --stroke sweep-tuck --worlds 48 --updates 80 \
+  --eval-bank .build/corner-confirm.npz --output .build/corner-ppo-tuck
+python -m sim.corner_report .build/corner-ppo-tuck
+python -m sim.corner_replay .build/corner-ppo-tuck/replay-policy.npz
+```
+
+This variant adds a second nominal tucking stroke and rewards shifting the measured centre of hand load toward the supported corner while both palms have contact. The actor still chooses its six corrections from the same sensor inputs. The paired replay uses simulation states saved on the GPU for the first held-out pair. Render it on a machine with a graphics context.
