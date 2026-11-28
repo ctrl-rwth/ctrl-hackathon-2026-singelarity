@@ -441,11 +441,45 @@ def plan_bimanual_sweep(body, checker, cfg, layout, sweep, rng):
     }
 
 
+def _set_sim_fingers(player, side, grip_01):
+    """Map continuous grip in [0, 1] to Inspire hand finger targets in simulation (0.05 open -> 1.30 closed)."""
+    robot = getattr(player, "robot", None)
+    if robot is None or not hasattr(robot, "model") or not hasattr(robot, "data"):
+        return
+    finger_val = float(np.clip(0.05 + 1.25 * float(grip_01), 0.0, 1.7))
+    t_pitch = float(np.clip(finger_val * 0.40, -0.1, 0.6))
+    t_yaw = float(np.clip(finger_val * 0.70, -0.1, 1.3))
+    prefixes = ("L", "R") if side == "both" else ("L" if side == "left" else "R",)
+    for p in prefixes:
+        targets = {
+            "index_proximal": finger_val,
+            "middle_proximal": finger_val,
+            "ring_proximal": finger_val,
+            "pinky_proximal": finger_val,
+            "thumb_proximal_pitch": t_pitch,
+            "thumb_proximal_yaw": t_yaw,
+        }
+        for name, val in targets.items():
+            full = f"{p}_{name}_joint"
+            if hasattr(robot, "fingers") and hasattr(robot, "model"):
+                try:
+                    aid = robot.model.actuator(full).id
+                    robot.data.ctrl[aid] = val
+                except KeyError:
+                    pass
+                try:
+                    jid = robot.model.joint(full).qposadr[0]
+                    robot.data.qpos[jid] = val
+                except KeyError:
+                    pass
+
+
 def run_sweep(player, body, cfg, plan_):
     """Play one planned sweep (single-arm or bimanual) from the waiting pose and come back to it."""
     body = plan_.get("body", body)                            # the arm model this sweep was planned with
     side = plan_["side"]
     sides = ("left", "right") if side == "both" else (side,)
+    grip = plan_.get("grip", None)
     soft = np.ones(17)
     for s in sides:
         soft[g.SIDES[s]] = cfg.press_gain
@@ -456,11 +490,17 @@ def run_sweep(player, body, cfg, plan_):
         return max(r[0] for r in res), any(r[1] for r in res)
 
     waiting = player.target.copy()
+    if grip is not None:
+        _set_sim_fingers(player, side, 0.0)                   # open fingers on approach
     outcome = player.move(plan_["enter"], label="sweep down", speed=cfg.press_speed, gain=soft, guard=touch_guard, settle=0.3)
     result = {"side": side, "covered_cm": 0.0, "stopped": None}
+    if grip is not None:
+        result["grip"] = round(float(grip), 2)
     if outcome == "guard":
         result["stopped"] = "met resistance on the way down"
     elif plan_["along"]:
+        if grip is not None:
+            _set_sim_fingers(player, side, float(grip))       # curl fingers to policy grip [0..1]
         zero, peak = [], [0.0]
         limit = cfg.push_force * len(sides)
 
@@ -478,6 +518,8 @@ def run_sweep(player, body, cfg, plan_):
             result["stopped"] = "push force limit"
         result["covered_cm"] = round(100 * float(np.linalg.norm((body.contact(lead, player.robot.state()[0])[0] - start)[:2])), 1)
         result["peak_push_n"] = round(peak[0], 1)
+    if grip is not None:
+        _set_sim_fingers(player, side, 0.0)                   # release fingers before lifting off
     if result["stopped"]:
         player.back_to(waiting, label="sweep retreat", gain=soft)   # back the way it came
     else:

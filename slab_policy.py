@@ -345,17 +345,20 @@ def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=F
     action = np.asarray(policy.predict(seen, deterministic=not sample)[0], float)
     names = ("x", "y", "height_above_rim", "heading", "length", "on_top")
     outputs = policy_outputs(policy)
-    if outputs == 12:
+    if outputs in (12, 14):
         a = np.clip(action, -1.0, 1.0)
-        pair_2d = sweeps_from_action(np.concatenate([a[0:4], a[6:10]]), offset, yaw)
+        stride = 7 if outputs == 14 else 6
+        pair_2d = sweeps_from_action(np.concatenate([a[0:4], a[stride:stride + 4]]), offset, yaw)
         sweeps = []
         for h, sweep in enumerate(pair_2d):
             d = dict(zip(names, sweep))
-            z0 = -0.02 + 0.5 * (float(a[6 * h + 4]) + 1.0) * 0.14
-            z1 = -0.02 + 0.5 * (float(a[6 * h + 5]) + 1.0) * 0.14
+            z0 = -0.02 + 0.5 * (float(a[stride * h + 4]) + 1.0) * 0.14
+            z1 = -0.02 + 0.5 * (float(a[stride * h + 5]) + 1.0) * 0.14
             d["height_above_rim"] = float(np.clip(z0, 0.01, DEPTH + 0.04))
             d["z_start"] = z0
             d["z_end"] = z1
+            if outputs == 14:
+                d["grip"] = float(np.clip(0.5 * (float(a[stride * h + 6]) + 1.0), 0.0, 1.0))
             if max_length is not None:
                 d["length"] = min(float(d["length"]), float(max_length))
             d["acts"] = (d["length"] >= SHORTEST) or (abs(z1 - z0) >= SHORTEST)

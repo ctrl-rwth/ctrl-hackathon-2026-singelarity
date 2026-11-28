@@ -547,6 +547,7 @@ def run_curriculum_setting(
             sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
             use_bimanual = bool(choice.get("bimanual", False))
             on_top = bool(choice.get("on_top", False))
+            sweep_grip = None
         else:
             best = max(
                 choice["sweeps"],
@@ -565,16 +566,20 @@ def run_curriculum_setting(
                 sweep = (best["x"], best["y"], best["height_above_rim"], best["heading"], best["length"])
             use_bimanual = False
             on_top = bool(best.get("on_top", False))
+            sweep_grip = best.get("grip", None)
 
         kind = ("two-hand " if use_bimanual else "") + ("drag" if on_top else "push")
+        grip_str = f" grip={sweep_grip:.2f}" if ("sweep_grip" in locals() and sweep_grip is not None) else ""
         print(
-            f"sweep {k}: {skill_label}{kind} start=({sweep[0]:+.2f},{sweep[1]:+.2f}) len={sweep[4]*100:.1f}cm",
+            f"sweep {k}: {skill_label}{kind} start=({sweep[0]:+.2f},{sweep[1]:+.2f}) len={sweep[4]*100:.1f}cm{grip_str}",
             flush=True,
         )
         sweeps_done += 1
         try:
             planner = press.plan_bimanual_sweep if use_bimanual else press.plan_sweep
             planned = planner(hand, plan_checker, cfg, layout, sweep, rng)
+            if "sweep_grip" in locals() and sweep_grip is not None:
+                planned["grip"] = float(sweep_grip)
             res = press.run_sweep(player, hand, cfg, planned)
             after = read_pose()
             consecutive_aborts = 0

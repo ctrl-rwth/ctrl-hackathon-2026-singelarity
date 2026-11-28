@@ -105,7 +105,7 @@ class SlabBatch:
                  seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_cut=True, cases=None,
                  drags=True, noise_model="fixed", stop_rule=False, ranges=None, stop_tolerance=None, hands=1,
                  slab="bends", filled_tray=False, with_history=False, with_corners=False, action_3d=False,
-                 bimanual=False, rewards=None, continue_on=(), grip_turn_reward=False):
+                 action_grip=False, bimanual=False, rewards=None, continue_on=(), grip_turn_reward=False):
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         # slab_env builds the model (with priorities) and its ids; hands=2 adds "hand2", slab="bends"
@@ -117,8 +117,8 @@ class SlabBatch:
             hands = 2
         extra = {"filled_tray": True} if filled_tray else {}
         self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise, hands=hands, slab=slab, **extra)
-        self.filled_tray, self.with_history, self.with_corners, self.action_3d, self.bimanual = (
-            filled_tray, with_history, bool(with_corners), bool(action_3d), bimanual
+        self.filled_tray, self.with_history, self.with_corners, self.action_3d, self.action_grip, self.bimanual = (
+            filled_tray, with_history, bool(with_corners), bool(action_3d), bool(action_grip), bimanual
         )
         self.grip_turn_reward = bool(grip_turn_reward)
         if filled_tray:
@@ -149,7 +149,7 @@ class SlabBatch:
                     "arm_cut": self.arm_cut, "cases": self.cases,
                     "drags": drags, "noise_model": noise_model, "stop_rule": stop_rule,
                     "filled_tray": filled_tray, "with_history": with_history, "with_corners": bool(with_corners),
-                    "action_3d": bool(action_3d), "bimanual": bimanual,
+                    "action_3d": bool(action_3d), "action_grip": bool(action_grip), "bimanual": bimanual,
                     "hands": hands, "slab": slab, "rewards": None,
                     "ranges": self.ranges, "stop_tolerance": self.stop_tolerance}
         self.rng = np.random.default_rng(seed)
@@ -183,7 +183,9 @@ class SlabBatch:
         # One hand block ("hand") or two ("hand", "hand2"), as slab_env built them; ids are (hands, 3).
         names = [h for h in ("hand", "hand2") if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, h) >= 0]
         self.hands = len(names)
-        self.num_actions = 5 if bimanual else (6 if self.action_3d else 4) * self.hands
+        per_hand = (6 if self.action_3d else 4) + (1 if self.action_grip else 0)
+        self.num_actions = 5 if bimanual else per_hand * self.hands
+        self.base_hand_friction = torch.ones((num_envs, self.hands), dtype=torch.float32, device=self.device)
         self.hand_q = ids([[model.joint(f"{h}_{a}").qposadr[0] for a in "xyz"] for h in names])
         self.hand_v = ids([[model.joint(f"{h}_{a}").dofadr[0] for a in "xyz"] for h in names])
         self.hand_u = ids([[model.actuator(f"{h}_{a}").id for a in "xyz"] for h in names])
@@ -361,6 +363,7 @@ class SlabBatch:
         m, w = self.sim.model, worlds[:, None]
         m.geom_friction[w, self.tray_geoms[None, :], 0] = drawn["timber_friction"][:, None]
         m.geom_friction[w, self.hand_geoms[None, :], 0] = drawn["hand_friction"][:, None]
+        self.base_hand_friction[worlds] = drawn["hand_friction"][:, None]
         if len(self.tray_pairs):
             for k in (0, 1):
                 m.pair_friction[w, self.tray_pairs[None, :], k] = drawn["timber_friction"][:, None]
@@ -476,10 +479,14 @@ class SlabBatch:
         self.last_action[worlds], self.moved_true[worlds], self.moved_seen[worlds] = 0.0, 0.0, 0.0
 
     # ---- one sweep in every world
-    def _sweep(self, valid, x, y, height, heading, length, height_end=None):
+    def _sweep(self, valid, x, y, height, heading, length, height_end=None, grip=None):
         """SlabEnv.sweep in all worlds at once, for (n, hands) tensors; valid says which hands act.
         Acting hands come down together, move at SPEED from the same moment (a shorter sweep holds
         at its end until the longest is done) and lift together. Hands that do not act stay parked."""
+        if grip is not None:
+            # Continuous grip in [0, 1] per hand: 0 = open glide (0.75x), 1 = curled/hooked grip (1.45x).
+            scale = (0.75 + 0.70 * grip.to(torch.float32).clamp(0.0, 1.0))
+            self.sim.model.geom_friction[:, self.hand_geoms, 0] = self.base_hand_friction * scale
         ex, ey = x + length * torch.cos(heading), y + length * torch.sin(heading)
         top = torch.full_like(x, self.top)
         low0 = height + se.HAND[2]
@@ -543,7 +550,7 @@ class SlabBatch:
         if self.bimanual:
             return self._plan_mirrored(a, off, yw)
         rows, moving = [], []
-        stride = 6 if self.action_3d else 4
+        stride = (6 if self.action_3d else 4) + (1 if self.action_grip else 0)
         for h in range(self.hands):
             part = a[:, stride * h:stride * h + 4]
             if self.hands == 1:
@@ -564,6 +571,11 @@ class SlabBatch:
             else:
                 height_end = height
                 dz_move = torch.zeros_like(length)
+            if self.action_grip:
+                grip_idx = stride * h + (6 if self.action_3d else 4)
+                grip = 0.5 * (a[:, grip_idx] + 1.0)                          # continuous [0, 1] per hand
+            else:
+                grip = torch.zeros_like(length)
             valid = reachable(self.stance, sx, sy) & reachable(self.stance, sx + length * torch.cos(heading),
                                                                sy + length * torch.sin(heading))
             asked = length
@@ -585,7 +597,7 @@ class SlabBatch:
                 moving.append(valid & moves)
                 valid = valid & (moves | holds)
                 length = torch.where(length >= 0.02, length, 0.0)
-            rows.append((valid, sx, sy, height, height_end, heading, length, on_top, asked))
+            rows.append((valid, sx, sy, height, height_end, heading, length, on_top, asked, grip))
         out = [torch.stack(column, 1) for column in zip(*rows)]
         if moving:                                                   # holds count only beside a moving hand
             out[0] = out[0] & torch.stack(moving, 1).any(1, keepdim=True)
@@ -633,8 +645,10 @@ class SlabBatch:
         top1 = top1 & two
         right = x0 >= 0                                              # left hand first, as slab_policy does
         stack = lambda p, q: torch.stack([torch.where(right, q, p), torch.where(right, p, q)], 1)
+        zeros = torch.zeros_like(length)
         return (stack(valid0, valid1), stack(x0, x1), stack(y0, y1), stack(h0, h1), stack(h0, h1),
-                stack(heading, heading), stack(length, length1), stack(top0, top1), stack(asked, torch.where(two, asked, 0.0)))
+                stack(heading, heading), stack(length, length1), stack(top0, top1), stack(asked, torch.where(two, asked, 0.0)),
+                stack(zeros, zeros))
 
     # ---- RSL-RL VecEnv interface
     def get_observations(self):
@@ -646,8 +660,8 @@ class SlabBatch:
         corners_before = self._corners().clamp(min=0.0).mean(1) if (self.action_3d and self.with_corners) else None
         seen_before = (self.seen_offset.clone(), self.seen_yaw.clone())
         true_before = (offset.clone(), yaw.clone())
-        hands_valid, x, y, height, height_end, heading, length, on_top, asked = self._plan(actions, offset, yaw)
-        self._sweep(hands_valid, x, y, height, heading, length, height_end=height_end)
+        hands_valid, x, y, height, height_end, heading, length, on_top, asked, grip = self._plan(actions, offset, yaw)
+        self._sweep(hands_valid, x, y, height, heading, length, height_end=height_end, grip=(grip if self.action_grip else None))
         valid = hands_valid.any(1)                                   # the sweep did something
         self.episode_length_buf += 1
         # A world whose physics blew up (float32 Warp, about one sweep in 1500 here) ends without
@@ -656,6 +670,10 @@ class SlabBatch:
         outcome = torch.where(broken, 0, self._outcome())
         offset, yaw = self._pose()
         reward = before - self._error(offset, yaw) - 0.02 - 0.1 * (~valid).float() + self.reward_of[outcome]
+        if self.action_grip:
+            # Tiny effort cost so grip stays open unless needed, plus finger-safety penalty on hard downward presses
+            pressing_hard = (height_end < (self.rim + 0.02)).to(grip.dtype)
+            reward = reward - 0.01 * grip.mean(1) - 0.04 * (grip * pressing_hard).mean(1)
         if corners_before is not None:
             corners_after = self._corners().clamp(min=0.0).mean(1)
             reward = reward + 0.35 * (corners_before - corners_after)
@@ -818,7 +836,7 @@ def train(args):
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
                       filled_tray=args.filled_tray, with_history=args.with_history, with_corners=args.with_corners,
-                      action_3d=args.action_3d, bimanual=args.bimanual,
+                      action_3d=args.action_3d, action_grip=args.action_grip, bimanual=args.bimanual,
                       rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on),
                       grip_turn_reward=args.grip_turn_reward)
     # one folder for all processes (only rank 0 writes): RUN_STAMP from the launcher, else the time
@@ -843,7 +861,7 @@ def evaluate(args):
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
                       filled_tray=args.filled_tray, with_history=args.with_history, with_corners=args.with_corners,
-                      action_3d=args.action_3d, bimanual=args.bimanual,
+                      action_3d=args.action_3d, action_grip=args.action_grip, bimanual=args.bimanual,
                       rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on),
                       grip_turn_reward=args.grip_turn_reward)
     if args.checkpoint:
@@ -967,6 +985,8 @@ def main():
                         help="3D-aware inputs: 4 tray-corner heights above seated (z_near_L, z_near_R, z_far_L, z_far_R)")
     parser.add_argument("--action-3d", action="store_true",
                         help="True 3D output per hand: 6D (x, y, dx, dy, z_start, z_end) -> 12D for two hands")
+    parser.add_argument("--action-grip", action="store_true",
+                        help="Continuous [0, 1] hand closeness/grip per hand (+1D per hand -> 14D with --action-3d --hands 2)")
     parser.add_argument("--push-only", action="store_true", help="Same as --no-drags")
     parser.add_argument("--no-away", action="store_true", help="Start kinds diagonal,toward,along")
     parser.add_argument("--slab", default="bends",
