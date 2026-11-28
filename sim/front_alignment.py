@@ -303,15 +303,24 @@ class FrontGym(G1Scene):
                 points.append(g.xpos + g.xmat.reshape(3,3) @ [0,sign*size[1],size[2]])
             rows.append([p[2]-self.rim for p in sorted(points,key=lambda p:p[1])])
         h = np.asarray(rows)
+        support = {
+            b if a in self.slab_geoms else a
+            for a, b in (contact.geom for contact in self.data.contact)
+            if a in self.slab_geoms or b in self.slab_geoms
+        }
+        target_backing = self.model.geom("panel_1_backing").id in support
+        other_backing = self.model.geom("panel_2_backing").id in support
         if h[1].mean() < -.15 or abs(along) > .9 or abs(across) > .7:
             outcome = "off"
-        elif h.max() < .02:
+        elif other_backing and not target_backing:
+            outcome = "wrong tray"
+        elif h.max() < .02 and target_backing:
             outcome = "seated"
-        elif h[1].max() < .02 and min(h[0].max(),h[2].max()) < .02:
+        elif target_backing and h[1].max() < .02 and min(h[0].max(),h[2].max()) < .02:
             outcome = "in, one end up"
-        elif h[:,1].max() < .03 and h[:,0].min() > .05:
+        elif target_backing and h[:,1].max() < .03 and h[:,0].min() > .05:
             outcome = "near edge up"
-        elif h[:,0].max() < .03 and h[:,1].min() > .05:
+        elif target_backing and h[:,0].max() < .03 and h[:,1].min() > .05:
             outcome = "far edge up"
         else:
             outcome = "on top"
