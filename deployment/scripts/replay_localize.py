@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run ArUco localization over the camera frames of an existing recording, offline.
 
-    uv run scripts/replay_localize.py logs/run.rrd --tags config/tags_mockup.json [--out logs/run_loc.rrd] [--max 500]
+    uv run scripts/replay_localize.py logs/run.rrd --tags config/tags_box.json [--out logs/run_loc.rrd] [--max 500]
 
 Reads obs/cam/rgb (jpeg) + obs/cam pinhole from the .rrd through a local `rerun server`, detects tags,
 and writes a NEW recording with the same recording id (so `rerun run.rrd run_loc.rrd` overlays them):
