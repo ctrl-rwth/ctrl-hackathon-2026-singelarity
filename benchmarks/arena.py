@@ -150,7 +150,8 @@ def main(argv: list[str] | None = None) -> int:
         col_counts[grp.group_id] = col_idx + 1
 
         # Pre-place this scene's Rerun root transform into the 2D stadium grid.
-        root_name = "sim" if idx == 0 else f"sim_{idx + 1}"
+        # mjrr.Recorder names extra streams sim2, sim3, ... (no underscore).
+        root_name = "sim" if idx == 0 else f"sim{idx + 1}"
         tx = row_idx * args.row_spacing
         ty = col_idx * args.col_spacing
         rr.log(root_name, rr.Transform3D(translation=[tx, ty, 0.0]), static=True)
