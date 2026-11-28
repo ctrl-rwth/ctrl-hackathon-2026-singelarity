@@ -151,6 +151,14 @@ class HeuristicRouter:
 
         use_sample = _is_stalled(recent_sweeps)
         quality = _estimate_alignment_quality(along_cm, across_cm, yaw_deg, ready_to_press)
+        # Never retry a skill/primitive that just hit a planner/guard abort on the previous sweep.
+        recently_aborted = {
+            str(s.get("skill", ""))
+            for s in recent_sweeps[-2:]
+            if s.get("aborted") or (s.get("stopped") and "cannot" in str(s.get("stopped", "")).lower())
+        }
+        def _ok(skill_name: str) -> bool:
+            return skill_name in self.available_skills and skill_name not in recently_aborted
 
         if consecutive_aborts >= 3:
             return RouteDecision(
@@ -164,8 +172,8 @@ class HeuristicRouter:
             )
 
         if ready_to_press:
-            already_squared = any(s.get("skill") == "square_push" for s in recent_sweeps)
-            if across_cm < -1.5 and "square_push" in self.available_skills and not already_squared:
+            square_count = sum(1 for s in recent_sweeps if s.get("skill") == "square_push")
+            if across_cm < -0.8 and _ok("square_push") and square_count < 2:
                 return RouteDecision(
                     skill="square_push",
                     use_stochastic_sample=False,
@@ -173,7 +181,7 @@ class HeuristicRouter:
                     alignment_quality="good",
                     confidence=1.0,
                     source="heuristic",
-                    reason=f"wedge-trap guard: across_cm={across_cm:.1f} < -1.5 -> square_push before finish_press",
+                    reason=f"wedge-trap guard: across_cm={across_cm:.1f} < -0.8 -> square_push before finish_press",
                 )
             return RouteDecision(
                 skill="finish_press",
@@ -185,7 +193,7 @@ class HeuristicRouter:
                 reason="pose is ready_to_press",
             )
 
-        if (adjacent_tray_filled or across_cm > 12.0) and "seam_bridge" in self.available_skills:
+        if (adjacent_tray_filled or across_cm > 12.0) and _ok("seam_bridge"):
             why = "adjacent_tray_filled" if adjacent_tray_filled else f"across_cm={across_cm:.1f} > 12.0"
             return RouteDecision(
                 skill="seam_bridge",
@@ -197,7 +205,7 @@ class HeuristicRouter:
                 reason=why,
             )
 
-        if yaw_deg > 10.0 and "couple_turn_cw" in self.available_skills:
+        if yaw_deg > 10.0 and _ok("couple_turn_cw"):
             return RouteDecision(
                 skill="couple_turn_cw",
                 use_stochastic_sample=False,
@@ -208,7 +216,7 @@ class HeuristicRouter:
                 reason=f"large +yaw={yaw_deg:+.1f} deg -> bimanual CW yaw couple",
             )
 
-        if yaw_deg < -10.0 and "couple_turn_ccw" in self.available_skills:
+        if yaw_deg < -10.0 and _ok("couple_turn_ccw"):
             return RouteDecision(
                 skill="couple_turn_ccw",
                 use_stochastic_sample=False,
@@ -219,7 +227,7 @@ class HeuristicRouter:
                 reason=f"large -yaw={yaw_deg:+.1f} deg -> bimanual CCW yaw couple",
             )
 
-        if use_sample and "scoop_lift_slide" in self.available_skills:
+        if use_sample and _ok("scoop_lift_slide"):
             return RouteDecision(
                 skill="scoop_lift_slide",
                 use_stochastic_sample=False,
@@ -233,8 +241,8 @@ class HeuristicRouter:
         if (
             abs(along_cm) <= 3.0
             and abs(yaw_deg) <= 4.0
-            and -4.5 <= across_cm <= -1.0
-            and "square_push" in self.available_skills
+            and -4.5 <= across_cm <= -0.8
+            and _ok("square_push")
         ):
             return RouteDecision(
                 skill="square_push",
