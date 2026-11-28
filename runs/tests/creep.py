@@ -28,6 +28,8 @@ def run(task):
 if __name__ == "__main__":
     tasks = [(i, mu, g, a) for a in (0.04, 0.01) for g in ("full",) for mu in (1.3, 2.0) for i in (10.0, 30.0, 100.0)] + \
             [(10.0, 1.3, "none", 0.04)]
+    if "--range" in sys.argv:                           # where between 1.3 and 2.0 does the creep stop?
+        tasks = [(10.0, mu, "full", a) for a in (0.04, 0.01) for mu in (1.4, 1.5, 1.6, 1.7, 1.8)]
     if "--gentle" in sys.argv:                          # placed 1 mm above instead of 1 cm: is the first-second slide the drop?
         tasks = [(i, mu, "full", a, 0.001) for a in (0.04, 0.01) for mu in (1.3, 2.0) for i in (10.0, 100.0)]
     with Pool(12, maxtasksperchild=1) as pool:
