@@ -1,4 +1,4 @@
-"""Front-stance G1 alignment trials matching the RL branch's four start families."""
+"""G1 alignment trials from a fixed long-side or short-end stance."""
 
 import argparse
 import json
@@ -33,14 +33,22 @@ def sample_pose(rng, kind):
 
 
 class FrontGym(G1Scene):
-    def __init__(self, friction):
+    def __init__(self, friction, *, camera_background=False, stance="front"):
+        self.stance = stance
+        self.camera_background = camera_background
+        self.background_depth = None
         xml = scene_xml(RIM, material="exact-fit")
         add_robot(xml, model_directory(None))
         pelvis = xml.find(".//body[@name='pelvis']")
         xyz = np.fromstring(pelvis.get("pos"), sep=" ")
-        xyz[:2] = [0, -.94]
+        station = np.fromstring(xml.find(".//body[@name='panel_1']").get("pos"), sep=" ")
+        positions = {"front": (0, -.94), "left-end": (-.84, station[1]),
+                     "right-end": (.84, station[1])}
+        quaternions = {"front": [2**-.5, 0, 0, 2**-.5], "left-end": [1, 0, 0, 0],
+                       "right-end": [np.cos(np.pi/2), 0, 0, np.sin(np.pi/2)]}
+        xyz[:2] = positions[stance]
         pelvis.set("pos", vec(xyz))
-        pelvis.set("quat", vec([2**-.5, 0, 0, 2**-.5]))
+        pelvis.set("quat", vec(quaternions[stance]))
         for pair in xml.findall("./contact/pair"):
             if "_rail_" in pair.get("geom1"):
                 pair.set("friction", f"{friction} {friction} .01 .001 .001")
@@ -76,6 +84,9 @@ class FrontGym(G1Scene):
                 self.ik.qpos[:] = self.data.qpos
                 self.park = self.data.ctrl.copy()
                 self.orientation = np.tile(np.array([[0.,0.,1.],[0.,-1.,0.],[1.,0.,0.]]), (2,1,1))
+                if self.stance != "front":
+                    sign = 1 if self.stance == "left-end" else -1
+                    self.orientation[:] = [[0., -sign, 0.], [0., 0., -sign], [1., 0., 0.]]
                 return
         raise RuntimeError(f"No valid {kind} start")
 
@@ -83,6 +94,15 @@ class FrontGym(G1Scene):
         """Estimate the slab rectangle from calibrated camera colour and metric depth."""
         opts = mujoco.MjvOption()
         opts.sitegroup[:] = 0
+        if self.camera_background and self.background_depth is None:
+            # A one-time calibration photograph of the empty fixture with parked arms.
+            empty = mujoco.MjData(self.model)
+            empty.qpos[self.qpos_addresses] = self.park
+            empty.qpos[self.model.joint("slab_free").qposadr[0]] += 4.
+            mujoco.mj_forward(self.model, empty)
+            renderer.enable_depth_rendering()
+            renderer.update_scene(empty, camera="survey", scene_option=opts)
+            self.background_depth = renderer.render().copy()
         renderer.disable_depth_rendering()
         renderer.update_scene(self.data, camera="survey", scene_option=opts)
         rgb = renderer.render().astype(float)
@@ -96,13 +116,20 @@ class FrontGym(G1Scene):
         y = camera.pos[1] - (rows + .5 - h/2)*depth/focal
         z = camera.pos[2] - depth
         red, green, blue = rgb.transpose(2, 0, 1)
-        mask = (red > blue*1.12) & (green > blue*1.04) & (z > RIM-.012) & (z < RIM+.24)
+        mask = (red > blue*1.12) & (green > blue*1.04) & (z < RIM+.24)
+        bounds = [1, 99]
+        if self.camera_background:
+            mask &= ((self.background_depth-depth > .006) & (z > RIM-.118)
+                     & (abs(x-self.target[0]) < .92) & (abs(y-self.target[1]) < .58))
+            bounds = [.5, 99.5]
+        else:
+            mask &= z > RIM-.012
         if mask.sum() < 600:
             raise ValueError("Insufficient visible insulation")
         points = np.column_stack((x[mask], y[mask]))
         axes = np.linalg.eigh(np.cov(points.T))[1][:, ::-1]
         projection = points @ axes
-        lo, hi = np.percentile(projection, [1,99], axis=0)
+        lo, hi = np.percentile(projection, bounds, axis=0)
         center = axes @ ((lo+hi)/2)
         yaw = (np.arctan2(axes[1,0], axes[0,0]) + np.pi/2) % np.pi - np.pi/2
         return center, yaw, points, z[mask]
@@ -213,13 +240,20 @@ def main():
     parser.add_argument("--press-roll", type=float, choices=(0., -12.), default=-12.,
                         help="Mirrored wrist roll in degrees during the finishing presses")
     parser.add_argument("--elliptic", action="store_true", help="Use the RL branch contact solver")
+    parser.add_argument("--camera-background", action="store_true", help="Segment against a calibrated empty-tray depth image")
+    parser.add_argument("--stance", choices=("front", "left-end", "right-end"), default="front")
+    parser.add_argument("--case", choices=KINDS, help="Run just one of the four start families")
     args = parser.parse_args()
+    if not args.idle and (args.stance != "front") != (args.skill == "end-push"):
+        parser.error("Use end-push from the left-end or right-end stance")
+    if args.finish_presses and args.stance != "front":
+        parser.error("Finishing presses require the front stance")
     if min(args.sweeps, args.finish_presses) < 0 or not np.isfinite(args.friction) or args.friction <= 0:
         parser.error("Require nonnegative sweeps and finite positive friction")
-    sim = FrontGym(args.friction)
+    sim = FrontGym(args.friction, camera_background=args.camera_background, stance=args.stance)
     if args.elliptic:
         set_rim_test_solver(sim.model)
-    for kind in KINDS:
+    for kind in (KINDS if args.case is None else (args.case,)):
         sim.reset_case(np.random.default_rng(args.seed), kind)
         start = sim.score()
         reads = []
@@ -231,7 +265,7 @@ def main():
                 reads = SKILLS[args.skill](sim, renderer, args.sweeps)
                 presses = press_high_patches(sim, renderer, args.finish_presses, roll=args.press_roll)
         sim.advance(2500)
-        print(json.dumps(dict(kind=kind, skill=args.skill, seed=args.seed, friction=args.friction, elliptic=args.elliptic, idle=args.idle, start=start, camera=reads, presses=presses, final=sim.score())),flush=True)
+        print(json.dumps(dict(kind=kind, stance=args.stance, skill=args.skill, seed=args.seed, friction=args.friction, elliptic=args.elliptic, camera_background=args.camera_background, idle=args.idle, start=start, camera=reads, presses=presses, final=sim.score())),flush=True)
 
 
 if __name__=="__main__":

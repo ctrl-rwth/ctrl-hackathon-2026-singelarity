@@ -3,6 +3,7 @@
 import numpy as np
 
 
+
 def measured_retry(gym, renderer, budget):
     """Reobserve after each drag and change contact locations when progress stalls."""
     history = []
@@ -99,7 +100,32 @@ def press_high_patches(gym, renderer, count, *, roll=-12.):
     return history
 
 
+def end_push(gym, renderer, budget):
+    """Bring both hands against the exposed short face from a fixed end stance."""
+    from .g1_scene import RIM
+
+    sign = -1 if gym.stance == "left-end" else 1
+    contacts = np.array([[sign*.596, -sign*.095], [sign*.596, sign*.095]])
+    history = []
+    for _ in range(budget):
+        center, yaw, _, _ = gym.survey(renderer)
+        c, s = np.cos(yaw), np.sin(yaw)
+        start = center + contacts @ np.array([[c, s], [-s, c]])
+        travel = np.clip(1.6*(gym.target + contacts + [0, -.012] - start), -.14, .14)
+        gym.peak_hand = np.zeros(2)
+        gym.peak_tray = 0.
+        for fraction, height in ((0., .18), (0., .062), (1., .062), (1., .17)):
+            gym.move([np.r_[p, RIM+height] for p in start + fraction*travel])
+        gym.move([None, None])
+        history.append(dict(camera_offset_mm=((center-gym.target)*1000).round(1).tolist(),
+                            camera_yaw_deg=round(np.degrees(yaw), 1),
+                            peak_hand_N=gym.peak_hand.round(1).tolist(),
+                            peak_tray_N=round(gym.peak_tray, 1)))
+    return history
+
+
 SKILLS = {
+    "end-push": end_push,
     "offset-correction": offset_correction,
     "rising-drag": rising_drag,
     "repeated-drag": repeated_drag,

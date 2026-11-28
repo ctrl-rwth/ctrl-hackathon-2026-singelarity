@@ -30,3 +30,15 @@ Finishing presses default to a mirrored −12° wrist roll. On toward seeds 4, 5
 Add `--elliptic` to use the elliptic cone and impedance ratio of 10 from the RL branch. Run `python -m sim.check_rim_friction --material exact-fit --elliptic` to check the 50 mm timber strip. The first sliding angle was 54° against 52° for the original solver. The measured angle was 54°. Both solvers let an exactly centred slab settle flush after a 25 mm raised release. The tilted-strip measurement constrains sliding along wood. Resistance when the slab is compressed between the tray walls still needs calibration.
 
 At seed 4, ten offset-correction sweeps with the elliptic solver missed the alignment band on all four starts. The away case retained 98 mm of across error. These results use the same pose seed and each solver settles its own starting state.
+
+## Short-end approach
+
+The G1 can begin at either short end with both feet fixed. This exercises two additional approach directions from the RL unrestricted-stance setting. Pick the stance before the episode. The robot cannot walk between approaches. The controller uses an empty-tray depth reference, estimates the short face, and commands independent physical arms through an inward sweep.
+
+```sh
+python -m sim.front_alignment --stance left-end --case along --skill end-push --camera-background --elliptic --seed 3 --sweeps 8
+```
+
+Eight sweeps aligned two of four sideways starts. The left-end trial on seed 3 began 71 mm out along the tray. The right-end trial on seed 4 began 143 mm out. Both finished within 1 mm in plan after five seconds with hands withdrawn. Both retained one raised end. On seeds 2 and 7 the lateral errors exceeded the alignment band. The stance for each trial faced the initially protruding end. Peak forces are simulation diagnostics.
+
+[Short-end replay](../../assets/previews/astra-short-end-alignment.mp4) and [all four trial records](short-end.jsonl)
