@@ -557,9 +557,19 @@ class Touch:
     in free air, and `reference` (commanded height, force estimate) is that recording; it is
     subtracted here. Without it the readings at the outer press points drift by several newtons.
 
-    Meeting the slab is a rise of `contact_force` within about a third of a second, or one and a
-    half times that above zero. Heights are those of the arm's lowest point.
+    A descent starts with a jump: the arm's gain has just been lowered, and for about 0.4 s the
+    estimate reads 5 to 10 N low while the arm settles. So the first SETTLE samples are left out,
+    the zero is the median of the next ZERO samples, and every reading is the median of the last
+    WIDTH samples. On the robot's logs of 28 Nov (tools/touch_replay.py) free air then reads at
+    most 1.8 N without a reference and 1.7 N with one, against 4.2 to 5.4 N when the zero was
+    taken in the first 0.3 s, which also reported contact at the top of five descents out of eight.
+
+    Meeting the slab is a reading above `contact_force`. Until the zero is known only a reading
+    above `limit` with no zero taken off stops the descent. Heights are those of the arm's lowest
+    point. Samples are 20 ms apart.
     """
+
+    SETTLE, ZERO, WIDTH = 25, 25, 7
 
     def __init__(self, body, cfg, side, limit, reference=None):
         self.body, self.cfg, self.side, self.limit, self.reference = body, cfg, side, limit, reference
@@ -577,15 +587,14 @@ class Touch:
         if self.reference is not None:                           # heights fall during a press: flip for interp
             raw -= float(np.interp(commanded, self.reference[0][::-1], self.reference[1][::-1]))
         self.trace.append(raw)
-        if len(self.trace) < 15:
-            return 0.0, False
+        reading = float(np.median(self.trace[-self.WIDTH:]))
+        if len(self.trace) < self.SETTLE + self.ZERO:
+            return 0.0, len(self.trace) >= self.WIDTH and reading > self.limit
         if self.zero is None:
-            self.zero = float(np.median(self.trace[5:]))
-        force = raw - self.zero
+            self.zero = float(np.median(self.trace[self.SETTLE:]))
+        force = reading - self.zero
         self.peak = max(self.peak, force)
-        earlier = np.median(self.trace[-30:-15]) if len(self.trace) >= 30 else self.zero
-        rose = min(raw, self.trace[-2]) - earlier > self.cfg.contact_force
-        if self.contact is None and (rose or force > 1.5 * self.cfg.contact_force):
+        if self.contact is None and force > self.cfg.contact_force:
             self.contact, self.where = self.lowest(q)
         return force, force > self.limit
 
