@@ -55,7 +55,7 @@ def add_level_b_scene(cfg, slab_model="mix", friction=DEFAULT_FRICTION):
             ET.SubElement(frame, "geom", name=name, type="box", pos=" ".join(f"{v:.4f}" for v in centre),
                           size=" ".join(f"{v / 2:.4f}" for v in size), rgba=rgba,
                           contype="1", conaffinity="3", priority="1",
-                          friction=f"{friction} .01 .001", solref="0.02 1.0", solimp="0.3 0.95 0.02 0.5 2")
+                          friction=f"{friction} .01 .001", solref="0.012 1.0", solimp="0.7 0.98 0.008 0.5 2")
 
         for index, offset in enumerate((0.0, width + cfg.tray_gap), start=1):
             timber, osb, rail_z = "0.86 0.74 0.52 1", "0.80 0.70 0.45 1", cfg.rim_height - depth / 2
@@ -312,7 +312,7 @@ def main():
     parser.add_argument("--overpress", type=float, default=0.02, help="Finishing press depth below rim (m)")
     parser.add_argument("--inward", type=float, default=0.06, help="Finishing press inward distance from near inner face (m)")
     parser.add_argument("--friction", type=float, default=DEFAULT_FRICTION, help="Timber tray friction mu")
-    parser.add_argument("--slab-model", default="mix", help="Slab physics model ('mix' or flexible_slab model name)")
+    parser.add_argument("--slab-model", default="mix", help="Slab physics model ('mix' default with firm 8mm tray give, or 'biaxial-firm')")
     parser.add_argument("--sweep-contact", type=float, default=-0.02, help="Contact point along hand for sweeps (m from hand base)")
     parser.add_argument("--max-length", type=float, default=None, help="Optional sweep length cap (m), e.g. 0.18 for --g1-safe policies")
     parser.add_argument("--router", choices=("none", "heuristic", "decisions"), default="none",
