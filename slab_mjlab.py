@@ -101,10 +101,14 @@ class SlabBatch:
 
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
                  seed=0, pool_size=None, nconmax=256, njmax=1024, solver=None, arm_cut=True, cases=None,
-                 drags=True, noise_model="fixed", stop_rule=False, ranges=None, stop_tolerance=None):
+                 drags=True, noise_model="fixed", stop_rule=False, ranges=None, stop_tolerance=None, hands=1,
+                 slab="rigid"):
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
-        self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise)   # the model (with priorities) and its ids
+        # slab_env builds the model (with priorities) and its ids; hands=2 adds "hand2", slab="bends"
+        # uses slab_model.py's slab that also bends across its width
+        extra = {key: value for key, value in (("hands", hands), ("slab", slab)) if value not in (1, "rigid")}
+        self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise, **extra)
         model = cpu.model
         self.num_envs, self.num_actions, self.max_episode_length = num_envs, 4, horizon
         self.device, self.stance, self.horizon, self.noise = torch.device(device), stance, horizon, noise
@@ -418,10 +422,11 @@ class SlabBatch:
         """The sweeps for (n, 4 * hands) actions: (valid, x, y, height, heading, length, on_top, asked),
         each (n, hands). One hand: as slab_env.py. Two hands: [l0..l3, r0..r3], each hand in its own
         lobe (h0 = -1 innermost, 8 cm from the centre line; +1 outermost), acting when its cut sweep
-        is at least 2 cm long; on the top a hand that does not travel presses there and holds."""
+        is at least 2 cm long; on the top a hand that does not travel presses there and holds while
+        the other hand moves. As slab_env: nothing happens (an invalid step) unless a hand moves."""
         a = actions.to(torch.float64).clamp(-1, 1)
         off, yw = offset.to(torch.float64), yaw.to(torch.float64)
-        rows = []
+        rows, moving = [], []
         for h in range(self.hands):
             part = a[:, 4 * h:4 * h + 4]
             if self.hands == 1:
@@ -451,10 +456,14 @@ class SlabBatch:
                 holds = on_top & ~moves                              # comes down on the top and presses there
                 if not self.drags:
                     moves = moves & ~on_top
+                moving.append(valid & moves)
                 valid = valid & (moves | holds)
                 length = torch.where(moves, length, 0.0)
             rows.append((valid, sx, sy, height, heading, length, on_top, asked))
-        return tuple(torch.stack(column, 1) for column in zip(*rows))
+        out = [torch.stack(column, 1) for column in zip(*rows)]
+        if moving:                                                   # holds count only beside a moving hand
+            out[0] = out[0] & torch.stack(moving, 1).any(1, keepdim=True)
+        return tuple(out)
 
     # ---- RSL-RL VecEnv interface
     def get_observations(self):
@@ -543,7 +552,8 @@ def runner_cfg(args):
 
 def check(args):
     """Same start, physics and actions in slab_env.py (CPU) and here (world 0): compare after each sweep."""
-    batch = SlabBatch(num_envs=args.envs, device=args.device, seed=args.seed, noise=False, pool_size=args.envs, solver=args.solver)
+    batch = SlabBatch(num_envs=args.envs, device=args.device, seed=args.seed, noise=False, pool_size=args.envs,
+                      solver=args.solver, hands=args.hands, slab=args.slab)
     cpu, rng = batch.cpu, np.random.default_rng(args.seed)
     import mujoco
     worst = 0.0
@@ -556,24 +566,29 @@ def check(args):
         cpu.data.ctrl[:] = batch.sim.data.ctrl[0].cpu().numpy()
         model = cpu.model
         model.geom_friction[cpu.tray_geoms, 0] = float(batch.sim.model.geom_friction[0, batch.tray_geoms[0], 0])
-        model.geom_friction[cpu.hand_geom, 0] = float(batch.sim.model.geom_friction[0, batch.hand_geom, 0])
+        model.geom_friction[batch.hand_geoms.cpu().numpy(), 0] = float(batch.sim.model.geom_friction[0, batch.hand_geom, 0])
+        model.actuator_forcerange[:] = batch.sim.model.actuator_forcerange[0].cpu().numpy()
         model.body_mass[cpu.slab_bodies] = batch.sim.model.body_mass[0, batch.slab_bodies].cpu().numpy()
         model.body_inertia[cpu.slab_bodies] = batch.sim.model.body_inertia[0, batch.slab_bodies].cpu().numpy()
         model.jnt_stiffness[:] = batch.sim.model.jnt_stiffness[0].cpu().numpy()
         mujoco.mj_forward(cpu.model, cpu.data)
         cpu.steps = 0
         for sweep in range(3):
-            action = rng.uniform(-1, 1, 4)
-            numpy_sweep = sp.sweep_from_action(action, *cpu.pose(), cpu.stance)
+            action = rng.uniform(-1, 1, batch.num_actions)
+            if batch.hands == 1:
+                numpy_sweeps = [sp.sweep_from_action(action, *cpu.pose(), cpu.stance)]
+            else:
+                numpy_sweeps = sp.sweeps_from_action(action, *cpu.pose())
             _, _, _, _, info = cpu.step(action)
             batch.step(torch.as_tensor(np.tile(action, (batch.num_envs, 1)), device=batch.device))
-            torch_sweep = [float(v[0]) for v in batch._last["sweep"]]
+            torch_sweeps = [[float(v[0, h]) for v in batch._last["sweep"]] for h in range(batch.hands)]
+            gap = max(float(np.abs(np.array(n[:5], float) - np.array(g)).max()) for n, g in zip(numpy_sweeps, torch_sweeps))
             gpu_outcome = OUTCOMES[int(batch._last["outcome"][0])]
             pose_gap = 0.0
             if gpu_outcome == "on top" and info["outcome"] == "on top":
                 pose_gap = float(np.abs(batch.sim.data.xpos[0, batch.slab].cpu().numpy() - cpu.data.xpos[cpu.slab]).max())
                 worst = max(worst, pose_gap)
-            print(f"trial {trial} sweep {sweep}: action map gap {np.abs(np.array(numpy_sweep[:5]) - torch_sweep).max():.1e}; "
+            print(f"trial {trial} sweep {sweep}: action map gap {gap:.1e}; "
                   f"outcome cpu '{info['outcome']}' gpu '{gpu_outcome}'; slab position gap {1000 * pose_gap:.1f} mm")
             if info["outcome"] != "on top" or gpu_outcome != "on top":
                 break
@@ -598,7 +613,7 @@ def train(args):
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed, solver=args.solver,
                       arm_cut=not args.no_arm_cut, cases=args.cases,
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
-                      ranges=args.ranges, stop_tolerance=args.stop_tolerance)
+                      ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab)
     log_dir = Path(args.out) / time.strftime("%Y%m%d-%H%M%S")
     runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
@@ -612,7 +627,7 @@ def evaluate(args):
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed + 7, solver=args.solver,
                       arm_cut=not args.no_arm_cut, cases=args.cases,
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
-                      ranges=args.ranges, stop_tolerance=args.stop_tolerance)
+                      ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -721,6 +736,9 @@ def main():
     parser.add_argument("--policy", help="cpu-evaluate: an exported .npz")
     parser.add_argument("--episodes", type=int, default=256, help="cpu-evaluate: episodes")
     parser.add_argument("--workers", type=int, default=8, help="cpu-evaluate: processes")
+    parser.add_argument("--hands", type=int, choices=(1, 2), default=1, help="Hand blocks (two: 8-number actions)")
+    parser.add_argument("--slab", choices=("rigid", "bends"), default="rigid",
+                        help="rigid: Derck's slab; bends: slab_model.py, which also bends across its width")
     parser.add_argument("--no-arm-cut", action="store_true", help="Do not cut sweeps to slab_policy.sweep_limit")
     parser.add_argument("--cases", type=lambda s: tuple(s.split(",")), default=CASES,
                         help="Start kinds, comma-separated (default all: diagonal,toward,away,along)")
