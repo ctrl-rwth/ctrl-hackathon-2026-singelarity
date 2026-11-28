@@ -33,6 +33,7 @@ import sys
 import time
 from pathlib import Path
 
+import mujoco
 import numpy as np
 import torch
 from tensordict import TensorDict
@@ -155,11 +156,21 @@ class SlabBatch:
                     "arm_reach": self.arm_reach.path if self.arm_reach else None}
         self.rng = np.random.default_rng(seed)
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
-        # solver: MujocoCfg overrides, e.g. {"iterations": 20, "tolerance": 1e-5}. MuJoCo's defaults
-        # (100 iterations, tolerance 1e-8) are what slab_env.py uses; float32 never reaches 1e-8.
+        # MujocoCfg.apply overwrites these options with its own defaults, so start from slab_env's
+        # model (cone, impratio, solver tolerances): a change there then reaches the GPU too.
+        # noslip_iterations is not a MujocoCfg field and passes through from the model unchanged.
+        # solver: overrides, e.g. {"iterations": 20, "tolerance": 1e-5}; float32 never reaches 1e-8.
+        opt = model.opt
+        names = lambda enum, value: next(k.split("_", 1)[1].lower() for k, v in enum.__members__.items() if v == value)
+        options = {"timestep": opt.timestep, "integrator": "implicitfast", "impratio": float(opt.impratio),
+                   "cone": names(mujoco.mjtCone, opt.cone), "solver": names(mujoco.mjtSolver, opt.solver),
+                   "iterations": int(opt.iterations), "tolerance": float(opt.tolerance),
+                   "ls_iterations": int(opt.ls_iterations), "ls_tolerance": float(opt.ls_tolerance),
+                   "ccd_iterations": int(opt.ccd_iterations), "gravity": tuple(float(g) for g in opt.gravity)}
+        options.update(solver or {})
+        self.cfg["mujoco"] = options | {"noslip_iterations": int(opt.noslip_iterations)}
         self.sim = Simulation(num_envs, SimulationCfg(nconmax=nconmax, njmax=njmax, graph_conditional=True,
-                                                      mujoco=MujocoCfg(timestep=model.opt.timestep, integrator="implicitfast",
-                                                                       **(solver or {}))),
+                                                      mujoco=MujocoCfg(**options)),
                               model=model, device=device)
         self.sim.expand_model_fields(("geom_friction", "body_mass", "body_inertia", "jnt_stiffness"))
         ids = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.long, device=self.device)
@@ -616,10 +627,13 @@ def main():
     parser.add_argument("--episodes", type=int, default=256, help="cpu-evaluate: episodes")
     parser.add_argument("--workers", type=int, default=8, help="cpu-evaluate: processes")
     parser.add_argument("--arm-reach", help="Table from tools/sweep_reach.py: cut each sweep where the arms stop")
-    parser.add_argument("--solver", default="", help='MujocoCfg overrides, e.g. "iterations=20,ls_iterations=10,tolerance=1e-5"')
+    parser.add_argument("--solver", default="", help='MujocoCfg overrides of slab_env\'s options, e.g. "cone=elliptic,impratio=10,iterations=20"')
     args = parser.parse_args()
-    args.solver = {k: (int(v) if k.endswith("iterations") else float(v))
-                   for k, v in (item.split("=") for item in args.solver.split(",") if item)}
+    def option(key, value):
+        if key in ("cone", "solver", "jacobian", "integrator"):
+            return value
+        return int(value) if key.endswith("iterations") else float(value)
+    args.solver = {k: option(k, v) for k, v in (item.split("=") for item in args.solver.split(",") if item)}
     {"check": check, "speed": speed, "train": train, "evaluate": evaluate, "export": export,
      "cpu-evaluate": cpu_evaluate}[args.command](args)
 
