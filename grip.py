@@ -305,8 +305,11 @@ def main(argv=None):
             # already down on the slab stays there while the other one comes down
             knots = [P.with_arm(player.target, k, side) for k in downs[side]]
             outcome = player.move(knots, label=f"down {side}", speed=cfg.press_speed, gain=soft, guard=touch, settle=0.3)
-            if outcome != "guard":
-                raise g.Abort(f"the {side} hand went all the way down without pressing {args.press:.0f} N on anything")
+            if outcome != "guard" and touch.contact is None:
+                raise g.Abort(f"the {side} hand went all the way down without touching anything (no reading above "
+                              f"{cfg.contact_force:.0f} N)")
+            if outcome != "guard":                             # met the slab, but the soft arm ran out of travel first
+                print(f"{side} hand: on the slab at the end of its travel ({touch.peak:.1f} N, less than --press {args.press:.0f} N)")
             result[f"{side}_contact_cm"] = None if touch.contact is None else round(100 * touch.contact, 1)
             result[f"{side}_press_n"] = round(touch.peak, 1)
         ramp(player, hands, log, sides, OPEN, goal, args.grip_time, "grip", gain=soft)
