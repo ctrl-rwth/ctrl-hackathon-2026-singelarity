@@ -334,7 +334,7 @@ class SlabSweepPolicy:
                 else:
                     history = (last_action, np.array(pose[:2]) - np.array(prev_pose[:2]), pose[2] - prev_pose[2])
                 choice = slab_policy.decide(active_policy, *pose, sweeps_left=1 - (number - 1) / self.cfg["max_sweeps"],
-                                            sample=use_sample, history=history)
+                                            sample=use_sample, history=history, max_length=self.cfg.get("max_length"))
                 prev_pose = pose
                 last_action = np.asarray(choice["action"][:4], dtype=np.float32)
                 sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])

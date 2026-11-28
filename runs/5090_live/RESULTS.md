@@ -23,8 +23,10 @@ Single MuJoCo world with PD-controlled Unitree G1 + Inspire hands physically pus
 ## 2. CPU `slab_env.py` Benchmark (30 unseen trials, `seed=200..209`)
 | Policy | Overall | `toward` | `diagonal` | `along` | Notes |
 |---|---:|---:|---:|---:|---|
-| `v3_single_tight_pull_iter125.npz` | **26/30 (87%)** | **10/10 (100%)** | 9/10 (90%) | **7/10 (70%)** | New #1 CPU; `--pull-back` + tight `+0.5 cm` |
-| `v2_single_ready_iter75.npz` | 25/30 (83%) | **10/10 (100%)** | **10/10 (100%)** | 5/10 (50%) | 6/6 (100%) zero-abort Level B |
+| `v4_g1_safe_warm_iter100.npz` | **26/30 (87%)** | **10/10 (100%)** | **10/10 (100%)** | 6/10 (60%) | `≤ 18 cm` G1-safe; 5/6 Level B (with `BACK_OFF`) |
+| `v4_g1_safe_tight_iter125.npz` | **25/30 (83%)** | **10/10 (100%)** | **10/10 (100%)** | 5/10 (50%) | **New #1 Deployment Winner: 6/6 (100%) Level B** with `BACK_OFF` (`2–3` sweeps toward/diag) |
+| `v3_single_tight_pull_iter125.npz` | **26/30 (87%)** | **10/10 (100%)** | 9/10 (90%) | **7/10 (70%)** | Pull-back specialist (`--pull-back`) |
+| `v2_single_ready_iter75.npz` | 25/30 (83%) | **10/10 (100%)** | **10/10 (100%)** | 5/10 (50%) | 5/6 Level B with `BACK_OFF` (6/6 prior) |
 | `v2_single_ready_iter50.npz` | 22/30 (73%) | **10/10 (100%)** | 7/10 (70%) | 5/10 (50%) | **18/18 (100%) Level B** across $\mu \in \{1.15, 1.38, 1.60\}$ |
 | `v2_bi_ready_iter100.npz` | 22/30 (73%) | 9/10 (90%) | 9/10 (90%) | 4/10 (40%) | 11% bimanual |
 | `v2_s2_seam_iter50.npz` (Scenario 2, 10 trials) | **4/10 (40%)** | — | — | — | `--filled-tray --stance any --bimanual` (68% bimanual) |

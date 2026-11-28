@@ -1,11 +1,12 @@
 {
-  "policy": "runs/5090_live/v2_single_ready_iter75.npz",
+  "policy": "runs/5090_live/v4_g1_safe_tight_iter125.npz",
   "router": "decisions",
   "skills": {
-    "align_front": "runs/5090_live/v2_single_ready_iter75.npz",
+    "align_front": "runs/5090_live/v4_g1_safe_tight_iter125.npz",
     "pull_back": "runs/5090_live/v3_single_tight_pull_iter125.npz",
     "seam_bridge": "runs/5090_live/v2_s2_seam_iter50.npz"
   },
+  "max_length": 0.18,
   "sample": false,
   "max_sweeps": 14,
   "pose_timeout": 60,
