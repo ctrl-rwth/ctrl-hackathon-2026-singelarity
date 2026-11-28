@@ -136,36 +136,18 @@ def main(argv: list[str] | None = None) -> int:
             os.environ["PATH"] = venv_bin + os.pathsep + os.environ.get("PATH", "")
 
     mjrr.start(application="singelarity_benchmark_arena", out=out_path, spawn=args.spawn)
-    # Install one shared Recorder that accepts all `total` MuJoCo scenes.
-    recorder = mjrr.Recorder(fps=args.fps, scenes=total, spacing=args.col_spacing).install()
-
-    # Map each group_id to its row index and each setting within the group to its col index.
-    row_map: dict[str, int] = {}
-    col_counts: dict[str, int] = {}
+    # Use mjrr.Recorder's native side-by-side layout (y = idx * col_spacing) so
+    # nothing fights Recorder's static Transform3D during streaming.
+    recorder = mjrr.Recorder(fps=args.fps, scenes=total, spacing=args.col_spacing, batch=15).install()
 
     passed_count = 0
     for idx, (grp, setting) in enumerate(selected_pairs):
-        row_idx = row_map.setdefault(grp.group_id, len(row_map))
-        col_idx = col_counts.get(grp.group_id, 0)
-        col_counts[grp.group_id] = col_idx + 1
-
-        # Pre-place this scene's Rerun root transform into the 2D stadium grid.
-        # mjrr.Recorder names extra streams sim2, sim3, ... (no underscore).
+        tx = 0.0
+        ty = idx * args.col_spacing
         root_name = "sim" if idx == 0 else f"sim{idx + 1}"
-        tx = row_idx * args.row_spacing
-        ty = col_idx * args.col_spacing
-        rr.log(root_name, rr.Transform3D(translation=[tx, ty, 0.0]), static=True)
-
-        # Row banner on first column
-        if col_idx == 0:
-            rr.log(
-                f"arena_rows/{grp.group_id}",
-                rr.Points3D([[tx, -1.25, 1.35]], labels=[f"{grp.group_id}: {grp.name}"], radii=[0.015]),
-                static=True,
-            )
 
         print(
-            f"\n[{idx + 1}/{total}] Arena ({row_idx},{col_idx}) {root_name} -> "
+            f"\n[{idx + 1}/{total}] Arena #{idx + 1} ({root_name}, y={ty:.1f}m) -> "
             f"{grp.group_id}/{setting.setting_id} ({setting.along_cm:+.1f},{setting.across_cm:+.1f}cm,{setting.yaw_deg:+.1f}deg)",
             flush=True,
         )
@@ -188,14 +170,12 @@ def main(argv: list[str] | None = None) -> int:
             max_length=args.max_length,
             record_out=None,  # shared arena recorder captures every mj_step automatically
         )
-        # Re-assert 2D grid transform in case Recorder logged 1D spacing on first step.
-        rr.log(root_name, rr.Transform3D(translation=[tx, ty, 0.0]), static=True)
 
         status = "PASS" if res["passed"] else "FAIL"
         if res["passed"]:
             passed_count += 1
         color = [34, 197, 94] if res["passed"] else [239, 68, 68]
-        badge = f"{setting.setting_id}: {status} (edge={res['max_edge_cm']:+.1f}cm, sw={res['sweeps']}, ab={res['aborts']})"
+        badge = f"{grp.group_id}/{setting.setting_id}: {status} (edge={res['max_edge_cm']:+.1f}cm, sw={res['sweeps']}, ab={res['aborts']})"
         rr.log(
             f"arena_badges/{setting.setting_id}",
             rr.Points3D([[tx + 0.35, ty, 1.45]], labels=[badge], colors=[color], radii=[0.025]),
