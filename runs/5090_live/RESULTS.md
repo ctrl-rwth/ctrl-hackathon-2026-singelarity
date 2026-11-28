@@ -23,9 +23,16 @@ Single MuJoCo world with PD-controlled Unitree G1 + Inspire hands physically pus
 ## 2. CPU `slab_env.py` Benchmark (30 unseen trials, `seed=200..209`)
 | Policy | Overall | `toward` | `diagonal` | `along` | Notes |
 |---|---:|---:|---:|---:|---|
-| `v2_single_ready_iter50.npz` | **22/30 (73%)** | **10/10 (100%)** | **7/10 (70%)** | **5/10 (50%)** | 3 dropped directly + 19 `ready_to_press` |
-| `v2_bi_ready_iter75.npz` | 20/30 (67%) | **10/10 (100%)** | 6/10 (60%) | 4/10 (40%) | 1 dropped + 19 `ready_to_press` |
+| `v2_single_ready_iter75.npz` | **25/30 (83%)** | **10/10 (100%)** | **10/10 (100%)** | **5/10 (50%)** | Current #1; 100% on toward & diagonal |
+| `v2_single_ready_iter50.npz` | 22/30 (73%) | **10/10 (100%)** | 7/10 (70%) | 5/10 (50%) | **18/18 (100%) Level B** across $\mu \in \{1.15, 1.38, 1.60\}$ |
+| `v2_bi_ready_iter100.npz` | 22/30 (73%) | 9/10 (90%) | 9/10 (90%) | 4/10 (40%) | 11% bimanual |
+| `v2_bi_ready_iter75.npz` | 20/30 (67%) | **10/10 (100%)** | 6/10 (60%) | 4/10 (40%) | 2/6 Level B (wrist-guard aborts) |
 | `s1_iter100.npz` (v1 baseline, 18 trials) | 12/18 (67%) | 6/6 (100%) | 3/6 (50%) | 3/6 (50%) | horizon 10, no `--ready-reward` |
+
+## 3. Level B Friction Robustness (`v2_single_ready_iter50.npz`, 6 starts × 3 frictions = **18/18 = 100%**)
+- **$\mu_s = 1.15$ (low):** 6/6 (100%) aligned (`5/6` zero-abort, 3–6 sweeps)
+- **$\mu_s = 1.38$ (measured rig):** 6/6 (100%) aligned (`5/6` zero-abort, 3–5 sweeps)
+- **$\mu_s = 1.60$ (high):** 6/6 (100%) aligned (`5/6` zero-abort, 2–5 sweeps)
 
 ## 3. Live RTX 5090 Training Trajectories (in progress, detached `nohup`)
 - **`v2_single_ready`** (`63012742`): **84.9% GPU success at iter 61/200** (`79.8%` `ready_to_press`)
