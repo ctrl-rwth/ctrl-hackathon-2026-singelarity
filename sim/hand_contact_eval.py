@@ -371,6 +371,126 @@ def _build_body_for_face(directory, face_name):
     return g.Body(directory, fcfg["face"], along=fcfg["along"])
 
 
+def _run_top_press_slide(player, body, checker, cfg, layout, near_face_y, length=0.10,
+                         press_force=22.0, push_force=30.0):
+    """Human-style down-and-away press-slide on top of a near-edge-up slab.
+
+    Two hands come down at x = +-0.25 m, 6 cm inside the near edge, aiming ~10 cm below the
+    raised top surface (target z = +0.01 m above rim) until `press_force` per arm is reached,
+    then slide `length` away from the robot while continuing downward to `z = -0.01 m` above rim.
+    """
+    rng = np.random.default_rng(0)
+    y0 = near_face_y + 0.06
+    # Plan two mirrored down-and-away trajectories: descend from approach -> +0.01 m, slide +length -> -0.01 m
+    sides_plans = {}
+    for side, x_val in (("left", -0.25), ("right", +0.25)):
+        along = -x_val
+        inward0 = y0 + press.BLOCK_HALF_WIDTH - press.TRAY["rim_width"]
+        ready = layout["ready"]
+        band = np.radians(cfg.fingers_up_deg)
+        # Solve vertical descent column from approach down to +0.01 m above rim (10 cm below raised top!)
+        start_cands = press.candidates(body, checker, cfg, side, press.tray_point(cfg, along, inward0, 0.01),
+                                       ready, ready, rng, starts=16, twist=0.0)
+        if not start_cands:
+            raise g.Abort(f"top_press_slide: {side} cannot reach press start")
+        q_low = start_cands[0]
+        up_poses = []
+        q = q_low
+        for h in np.arange(0.02, cfg.sweep_approach + 1e-9, 0.01):
+            qn, err, viol = body.solve(side, press.tray_point(cfg, along, inward0, h), q,
+                                       fingers_up=band, bank=np.radians(8), posture=q, iterations=60)
+            if err > press.REACHED or viol > 0.02 or not checker.clear(qn):
+                raise g.Abort(f"top_press_slide: {side} blocked during descent at h={h:.2f}")
+            q = press.with_arm(ready, qn, side)
+            up_poses.append(q)
+        enter_route = checker.route(ready, up_poses[-1])
+        if enter_route is None:
+            raise g.Abort(f"top_press_slide: {side} no clear enter route")
+        # Now plan diagonal slide from (inward0, +0.01) to (inward0 + length, -0.01)
+        slide_poses = []
+        q = q_low
+        covered = 0.0
+        for s in np.arange(0.01, length + 1e-9, 0.01):
+            frac = s / length
+            h_s = 0.01 - 0.02 * frac
+            qn, err, viol = body.solve(side, press.tray_point(cfg, along, inward0 + s, h_s), q,
+                                       fingers_up=band, bank=np.radians(8), posture=q, iterations=60)
+            if err > press.REACHED or viol > 0.02 or not checker.clear(qn):
+                break
+            q = press.with_arm(ready, qn, side)
+            slide_poses.append(q)
+            covered = float(s)
+        # Retreat straight up from end of slide
+        retreat = []
+        for h in np.arange(0.01, cfg.sweep_approach + 1e-9, 0.02):
+            qn, err, viol = body.solve(side, press.tray_point(cfg, along, inward0 + covered, h), q,
+                                       fingers_up=band, bank=np.radians(8), posture=q, iterations=60)
+            if err > press.REACHED or viol > 0.02 or not checker.clear(qn):
+                break
+            q = press.with_arm(ready, qn, side)
+            retreat.append(q)
+        sides_plans[side] = {
+            "approach": enter_route,
+            "down": list(reversed(up_poses[:-1])) + [press.with_arm(ready, q_low, side)],
+            "slide": slide_poses,
+            "retreat": retreat + [ready],
+            "covered": covered,
+        }
+
+    def combine(kl, kr):
+        n = max(len(kl), len(kr))
+        out = []
+        for i in range(n):
+            ql = kl[min(i, len(kl) - 1)]
+            qr = kr[min(i, len(kr) - 1)]
+            q = layout["ready"].copy()
+            q[g.SIDES["left"]] = ql[g.SIDES["left"]]
+            q[g.SIDES["right"]] = qr[g.SIDES["right"]]
+            if not checker.clear(q):
+                raise g.Abort("top_press_slide: bimanual collision")
+            out.append(q)
+        return out
+
+    L, R = sides_plans["left"], sides_plans["right"]
+    approach = combine(L["approach"], R["approach"])
+    down = combine(L["down"], R["down"])
+    n_slide = min(len(L["slide"]), len(R["slide"]))
+    slide = combine(L["slide"][:n_slide], R["slide"][:n_slide]) if n_slide else []
+    retreat = combine(L["retreat"], R["retreat"])
+    covered = min(L["covered"], R["covered"])
+
+    # Execute: move to approach -> descend until press_force limit -> slide down-and-away with push guard -> lift
+    soft = np.ones(17)
+    for s in ("left", "right"):
+        soft[g.SIDES[s]] = cfg.press_gain
+    player.move(approach, label="top_slide approach")
+    touches = [press.Touch(body, cfg, s, press_force) for s in ("left", "right")]
+    down_out = player.move(down, label="top_slide down", speed=cfg.press_speed, gain=soft,
+                           guard=lambda q, qd, kp: (max(t(q, qd, kp)[0] for t in touches),
+                                                    any(t(q, qd, kp)[1] for t in touches)),
+                           settle=0.15)
+    stopped = None
+    # Slide away from robot (+X in world frame), keeping downward pressure while guarding total lateral+vertical load
+    if slide:
+        direction = np.array([1.0, 0.0, 0.0])
+        zero = []
+
+        def slide_guard(q, qd, kp):
+            lat = sum(-body.push_force(s, q, (kp * (qd - q))[g.SIDES[s]], direction) for s in ("left", "right"))
+            if len(zero) < 8:
+                zero.append(lat)
+                return 0.0, False
+            net = lat - float(np.median(zero))
+            return net, net > 2.0 * push_force
+
+        if player.move(slide, label="top_slide push", speed=cfg.press_speed, gain=soft,
+                       guard=slide_guard, settle=0.25) == "guard":
+            stopped = "slide push limit"
+        player.hold(0.4, label="top_slide hold", gain=soft)
+    player.move(retreat, label="top_slide retreat", gain=soft)
+    return round(100.0 * covered, 1), stopped or ("press limit then slid" if down_out == "guard" else None)
+
+
 def _eval_worker(job):
     model_dir, move_name, move_spec, face_name, friction, sweep_approach = job
     fcfg = FACE_CONFIGS[face_name]
@@ -417,16 +537,18 @@ def _eval_worker(job):
     stopped_reason = None
     peaks = {k: 0.0 for k in (*FINGER_GROUPS, "hand_base", "wrist_arm", "total_robot")}
 
-    try:
-        planned = _plan_face_sweep(body, checker, cfg, layout, sweep, face_name, move_spec["bimanual"], rng)
-        planned_ok = True
-        covered_cm = round(100.0 * planned["covered"], 1)
-    except g.Abort as exc:
-        aborts += 1
-        stopped_reason = f"plan: {exc}"
-        planned = None
-
-    if planned is not None:
+    if move_spec.get("top_press_slide"):
+        if fcfg["mode"] != "press_default":
+            return {
+                "move": move_name, "face": face_name, "planned": False,
+                "req_len_cm": round(move_spec["length"] * 100.0, 1), "covered_cm": 0.0,
+                "aborts": 1, "stopped": "skip: top_press_slide tests top-down faces only",
+                "seated": before["seated"], "before_outcome": before["outcome"],
+                "after_outcome": before["outcome"], "after_max_edge_cm": before["max_edge_cm"],
+                "delta_along_cm": 0.0, "delta_across_cm": 0.0, "delta_yaw_deg": 0.0, "moved_cm": 0.0,
+                "peaks": {k: 0.0 for k in (*FINGER_GROUPS, "hand_base", "wrist_arm", "total_robot")},
+                "max_finger_n": 0.0,
+            }
         player = g.Player(robot, body, speed=cfg.speed)
         player.home = ready.copy()
         player.target = ready.copy()
@@ -434,16 +556,46 @@ def _eval_worker(job):
         player.weight = 1.0
         robot.reset_peaks(True)
         try:
-            res = press.run_sweep(player, body, cfg, planned)
-            covered_cm = res.get("covered_cm", covered_cm)
-            stopped_reason = res.get("stopped")
+            covered_cm, stopped_reason = _run_top_press_slide(
+                player, body, checker, cfg, layout, near_face_y,
+                length=move_spec["length"], press_force=22.0, push_force=30.0,
+            )
+            planned_ok = True
         except g.Abort as exc:
             aborts += 1
-            stopped_reason = f"exec: {exc}"
+            stopped_reason = f"top_slide: {exc}"
         peaks = {k: round(float(v), 1) for k, v in robot.peaks.items()}
         robot.reset_peaks(False)
         for _ in range(200):
             mujoco.mj_step(robot.model, robot.data)
+    else:
+        try:
+            planned = _plan_face_sweep(body, checker, cfg, layout, sweep, face_name, move_spec["bimanual"], rng)
+            planned_ok = True
+            covered_cm = round(100.0 * planned["covered"], 1)
+        except g.Abort as exc:
+            aborts += 1
+            stopped_reason = f"plan: {exc}"
+            planned = None
+
+        if planned is not None:
+            player = g.Player(robot, body, speed=cfg.speed)
+            player.home = ready.copy()
+            player.target = ready.copy()
+            player.trail = [ready.copy()]
+            player.weight = 1.0
+            robot.reset_peaks(True)
+            try:
+                res = press.run_sweep(player, body, cfg, planned)
+                covered_cm = res.get("covered_cm", covered_cm)
+                stopped_reason = res.get("stopped")
+            except g.Abort as exc:
+                aborts += 1
+                stopped_reason = f"exec: {exc}"
+            peaks = {k: round(float(v), 1) for k, v in robot.peaks.items()}
+            robot.reset_peaks(False)
+            for _ in range(200):
+                mujoco.mj_step(robot.model, robot.data)
 
     after = pi.measure_slab(robot, cfg)
     d_along = round(after["along_cm"] - before["along_cm"], 1)
@@ -498,6 +650,18 @@ MOVES = {
         "along_cm": 4.0, "across_cm": -6.0, "yaw_deg": 10.0,
         "x": 0.25, "length": 0.16, "bimanual": False,
     },
+    "top_press_slide_0": {
+        "desc": "Human-style 2-hand flat-palm press down-and-away on top (near-edge-up, across=-3 cm, yaw=0 deg)",
+        "start_mode": "on_rails",
+        "along_cm": 0.0, "across_cm": -3.0, "yaw_deg": 0.0,
+        "x": 0.25, "length": 0.10, "bimanual": True, "top_press_slide": True,
+    },
+    "top_press_slide_2": {
+        "desc": "Human-style 2-hand flat-palm press down-and-away on top (near-edge-up, across=-3 cm, yaw=+2 deg)",
+        "start_mode": "on_rails",
+        "along_cm": 0.0, "across_cm": -3.0, "yaw_deg": 2.0,
+        "x": 0.25, "length": 0.10, "bimanual": True, "top_press_slide": True,
+    },
 }
 
 
@@ -507,13 +671,15 @@ def main():
     parser.add_argument("--friction", type=float, default=1.3)
     parser.add_argument("--sweep-approach", type=float, default=0.22)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--moves", nargs="+", choices=tuple(MOVES), default=list(MOVES))
+    parser.add_argument("--faces", nargs="+", choices=tuple(FACE_CONFIGS), default=list(FACE_CONFIGS))
     parser.add_argument("--out", type=Path, default=REPO / "runs/press_in/hand_faces_mix_1.3.json")
     args = parser.parse_args()
 
     jobs = [
-        (args.model_dir, mname, mspec, fname, args.friction, args.sweep_approach)
-        for mname, mspec in MOVES.items()
-        for fname in FACE_CONFIGS
+        (args.model_dir, mname, MOVES[mname], fname, args.friction, args.sweep_approach)
+        for mname in args.moves
+        for fname in args.faces
     ]
     t0 = time.perf_counter()
     workers = min(args.workers, 8, len(jobs))
