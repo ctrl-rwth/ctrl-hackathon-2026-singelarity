@@ -167,6 +167,10 @@ class SlabBatch:
         self.sim.expand_model_fields(fields + (("pair_friction",) if model.npair else ()))
         ids = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.long, device=self.device)
         self.slab, self.ends = cpu.slab, cpu.ends
+        # folding slabs: each long edge is read off its own edge strip (sections 0, 6, 12), as slab_env.heights
+        sides = getattr(cpu, "sides", None)
+        self.sides = torch.as_tensor(np.asarray(sides), dtype=torch.long) if sides is not None else None
+        self.strip = getattr(cpu, "strip", None)
         self.slab_q = cpu.slab_q
         # One hand block ("hand") or two ("hand", "hand2"), as slab_env built them; ids are (hands, 3).
         names = [h for h in ("hand", "hand2") if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, h) >= 0]
@@ -213,7 +217,15 @@ class SlabBatch:
         """SlabEnv.outcome as an index into OUTCOMES."""
         xpos, xmat = self.sim.data.xpos, self.sim.data.xmat
         rows = []
-        for body in (self.ends[0], self.slab, self.ends[1]):
+        if self.sides is not None:
+            for left, right in self.sides.tolist():
+                a = xpos[:, left] - self.strip / 2 * xmat[:, left].reshape(-1, 3, 3)[:, :, 1]
+                b = xpos[:, right] + self.strip / 2 * xmat[:, right].reshape(-1, 3, 3)[:, :, 1]
+                first = a[:, 1] <= b[:, 1]                           # the edge nearer the robot first
+                near = torch.where(first, a[:, 2], b[:, 2])
+                far = torch.where(first, b[:, 2], a[:, 2])
+                rows.append(torch.stack([near, far], 1))
+        for body in (() if self.sides is not None else (self.ends[0], self.slab, self.ends[1])):
             rotation, centre = xmat[:, body].reshape(-1, 3, 3), xpos[:, body]
             sign = torch.sign(rotation[:, 1, 1])
             across = rotation[:, :, 1] * torch.where(sign == 0, torch.ones_like(sign), sign)[:, None]
