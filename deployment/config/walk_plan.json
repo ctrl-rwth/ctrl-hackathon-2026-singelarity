@@ -8,8 +8,8 @@
   "_max_vel": "first runs: slow. walk03 showed motion blur kills tag detection during fast turns",
   "max_fix_age_s": 1.0,
   "_max_fix_age_s": "only move while the last tag / lidar fix is younger than this; else stand and wait (G1 odometry is ~30 % off in distance)",
-  "keepout_m": 0.30,
-  "_keepout_m": "stop if the torso comes closer than this to the box footprint",
+  "keepout_m": 0.20,
+  "_keepout_m": "stop if the torso comes closer than this to the box footprint. The route passes ~0.36 m from it and the goal is 0.35 m out: with 0.30 a few cm of pose noise latched false aborts in sim",
   "fence": [-0.6, 2.6, -1.3, 1.2],
   "_fence": "x_min, x_max, y_min, y_max: stop if the pose leaves this area"
 }

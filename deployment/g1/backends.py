@@ -119,8 +119,8 @@ class DdsBackend(Backend):
 
         self._odom_hist = []           # (wall_time, (x, y, yaw)) ring, ~2 s
         self.loco = None
-        self._vel_cmd = None           # latest (vx, vy, vyaw) wanted by the loop
-        self._vel_stop = False
+        self._vel_cmd = None           # latest (vx, vy, vyaw, wall time) wanted by the loop
+        self._vel_stop = threading.Event()
         if walk and send:
             from unitree_sdk2py.g1.loco.g1_loco_client import LocoClient
             self.loco = LocoClient(); self.loco.SetTimeout(0.5); self.loco.Init()
@@ -193,21 +193,23 @@ class DdsBackend(Backend):
             return min(self._odom_hist, key=lambda e: abs(e[0] - wall_t))[1]
 
     def send_vel(self, vx, vy, vyaw):
-        """Hand the latest wanted velocity to the RPC thread; never blocks the control loop."""
-        self._vel_cmd = (float(vx), float(vy), float(vyaw))
+        """Hand the latest wanted velocity (stamped) to the RPC thread; never blocks the control loop."""
+        self._vel_cmd = (float(vx), float(vy), float(vyaw), time.time())
 
-    def _vel_loop(self, period: float = 0.1):
-        """10 Hz: LocoClient.Move with duration 1 s is the built-in deadman. RPC can block up to its timeout,
-        which is why this lives in its own thread. Logs RPC failures but keeps going."""
-        last_sent = None
+    def _vel_loop(self, period: float = 0.1, max_cmd_age: float = 0.3, fsm_period: float = 0.5):
+        """10 Hz velocity sender (RPC can block up to its timeout, so it lives in its own thread).
+        Safety:
+          * deadman: a command older than max_cmd_age (control loop stalled / crashed) is replaced by zero velocity,
+            so the robot brakes instead of walking on with the last command (re-sending would defeat Move's 1 s expiry);
+          * mode gate: GetFsmId every fsm_period; velocity is only sent in balance mode (FSM 801/802), nothing otherwise;
+          * the command is read AFTER the mode RPC, so a stop that happened meanwhile is not overwritten;
+          * SetVelocity (not Move, which returns None) so rejected commands are reported."""
         fails = 0
         fsm_ok, t_fsm, fsm_last = False, -1e9, None
-        while not self._vel_stop:
+        while not self._vel_stop.is_set():
             t0 = time.time()
-            cmd = self._vel_cmd
-            if t0 - t_fsm > 2.0:
-                # only walk in the balance / walk mode (remote: L2+B, L2+Up, R2+A -> FSM 802). In 1 (damping) or 4
-                # (locked stand, does not balance) a Move would do nothing or worse.
+            if t0 - t_fsm > fsm_period:
+                # remote: L2+B (1 damping), L2+Up (4 locked stand, does NOT balance), R2+A (802 balance / walk)
                 t_fsm = t0
                 try:
                     r = self.loco.GetFsmId()
@@ -219,27 +221,34 @@ class DdsBackend(Backend):
                     print(f"[loco] FSM {fsm}: {'walking allowed' if fsm_ok else 'NOT in balance mode, velocity commands held back'}")
                     fsm_last = fsm
                 self.fsm = fsm
-            if cmd is not None and not fsm_ok:
-                cmd = None
+            if self._vel_stop.is_set():
+                break
+            c = self._vel_cmd                                   # read after the RPC
+            cmd = None
+            if c is not None and fsm_ok:
+                cmd = c[:3] if time.time() - c[3] <= max_cmd_age else (0.0, 0.0, 0.0)
             if cmd is not None:
                 try:
-                    code = self.loco.Move(*cmd)
-                    if code not in (0, None):
+                    code = self.loco.SetVelocity(*cmd, 1.0)    # 1 s duration on the robot side
+                    if code != 0:
                         fails += 1
                         if fails in (1, 10, 100):
-                            print(f"[loco] Move returned code {code} ({fails} failures)")
+                            print(f"[loco] SetVelocity returned code {code} ({fails} failures)")
                     else:
                         fails = 0
-                    last_sent = cmd
                 except Exception as e:
                     fails += 1
                     if fails in (1, 10, 100):
-                        print(f"[loco] Move failed: {e}")
-            time.sleep(max(0.0, period - (time.time() - t0)))
+                        print(f"[loco] SetVelocity failed: {e}")
+            self._vel_stop.wait(max(0.0, period - (time.time() - t0)))
 
     def stop_walk(self):
+        """Stop sending, wait for the sender thread to finish its iteration, THEN StopMove (so no Move follows it)."""
         self._vel_cmd = None
-        self._vel_stop = True
+        self._vel_stop.set()
+        th = getattr(self, "_vel_thread", None)
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=2.0)                                # longer than one RPC timeout (0.5 s)
         if self.loco is not None:
             for _ in range(3):
                 try:

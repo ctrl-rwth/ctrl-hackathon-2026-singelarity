@@ -137,8 +137,10 @@ class G1Robot:
             if fit is not None and fit.quality > 0.3:
                 self.last_box = fit
                 self.n_box += 1
-                if self.box_world is not None:
-                    # box seen from the torso + box known in the world -> where the torso is in the world
+                if self.box_world is not None and self.localizer.have_fix:
+                    # box seen from the torso + box known in the world -> where the torso is in the world.
+                    # Only after a first (tag) fix: the rectangle is 180-degree symmetric and without a heading prior the
+                    # fit can pick the mirror image, which the localizer would accept ungated as its first fix.
                     T_torso_box = T_2d(*fit.origin)
                     z = pose2d(T_2d(*self.box_world) @ inv(T_torso_box))
                     s_ = (0.05 + 0.04 * math.hypot(fit.x, fit.y)) / max(fit.quality, 0.4)   # walk03: levelled fits 5-12 cm vs tags

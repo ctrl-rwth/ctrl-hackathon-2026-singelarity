@@ -35,11 +35,17 @@ class WalkToPolicy:
         self.wp = 0
         self.done = False
         self.aborted = None
+        self._close_since = None          # keepout debounce: one noisy pose sample must not latch an abort
+        self._at_goal_since = None        # arrival must hold, not be one lucky sample
+
+    keepout_hold_s = 0.25                 # abort when inside keepout this long (or at once inside keepout / 2)
+    arrive_hold_s = 0.5
 
     def reset(self, obs: Obs):
         self.done = False
         self.wp = 0
         self.aborted = None
+        self._close_since = self._at_goal_since = None
 
     @staticmethod
     def box_distance(x, y):
@@ -63,9 +69,14 @@ class WalkToPolicy:
         d_box = self.box_distance(x, y)
         info["box_dist"] = round(d_box, 3)
         if d_box < self.keepout:
-            self.aborted = f"too close to box ({d_box:.2f} m < {self.keepout:.2f} m)"
-            info["state"] = f"ABORT {self.aborted}"
+            self._close_since = obs.t if self._close_since is None else self._close_since
+            if d_box < self.keepout / 2 or obs.t - self._close_since >= self.keepout_hold_s:
+                self.aborted = f"too close to box ({d_box:.2f} m < {self.keepout:.2f} m)"
+                info["state"] = f"ABORT {self.aborted}"
+                return stop
+            info["state"] = f"too close? ({d_box:.2f} m), holding"
             return stop
+        self._close_since = None
         age = getattr(obs, "fix_age", None)
         if age is not None and self.max_fix_age is not None and age > self.max_fix_age:
             info["state"] = f"waiting for fix ({age:.1f} s old)"
@@ -100,9 +111,13 @@ class WalkToPolicy:
         bx = math.cos(yaw) * dx + math.sin(yaw) * dy
         by = -math.sin(yaw) * dx + math.cos(yaw) * dy
         if dist < self.tol_pos and abs(wrap(gyaw - yaw)) < self.tol_yaw:
-            self.done = True
-            info["state"] = "arrived"
-            return Action(vel=(0.0, 0.0, 0.0), info=info)
+            self._at_goal_since = obs.t if self._at_goal_since is None else self._at_goal_since
+            if obs.t - self._at_goal_since >= self.arrive_hold_s:
+                self.done = True
+                info["state"] = "arrived"
+                return Action(vel=(0.0, 0.0, 0.0), info=info)
+        else:
+            self._at_goal_since = None
         if dist > self.face_first_beyond:
             heading = math.atan2(dy, dx)
             e = wrap(heading - yaw)

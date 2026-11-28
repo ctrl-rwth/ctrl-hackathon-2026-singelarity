@@ -86,10 +86,14 @@ class ExtCamClient(threading.Thread):
                                       grid, cloud, j or None, dp or None, bool(h.get("levelled")), float(h.get("proc_ms", 0)), h.get("pose_info", ""), time.time(), grid_var)
                         with self._lock:
                             self._msg = m; self.n_rx += 1
-            except (OSError, ConnectionError, ValueError) as e:
+            except Exception as e:                 # any bad message / socket error: drop the connection and reconnect
                 self.connected = False
                 if self._halt.is_set():
                     break
+                key = type(e).__name__
+                if key != getattr(self, "_last_err", None):
+                    print(f"[extcam] {key}: {e} -> reconnecting")
+                    self._last_err = key
                 time.sleep(backoff); backoff = min(backoff * 2, 3.0)
 
     def latest(self):
