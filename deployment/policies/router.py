@@ -164,6 +164,17 @@ class HeuristicRouter:
             )
 
         if ready_to_press:
+            already_squared = any(s.get("skill") == "square_push" for s in recent_sweeps)
+            if across_cm < -1.5 and "square_push" in self.available_skills and not already_squared:
+                return RouteDecision(
+                    skill="square_push",
+                    use_stochastic_sample=False,
+                    visual_hazard_prob=0.0,
+                    alignment_quality="good",
+                    confidence=1.0,
+                    source="heuristic",
+                    reason=f"wedge-trap guard: across_cm={across_cm:.1f} < -1.5 -> square_push before finish_press",
+                )
             return RouteDecision(
                 skill="finish_press",
                 use_stochastic_sample=False,
