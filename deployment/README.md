@@ -138,7 +138,8 @@ PC2 facts: Jetson Orin NX, JetPack 5.1.1, Python 3.8 system, conda envs `tv` (py
 uv run run_policy.py --policy noop --iface <nic> --camera remote --tags config/tags_box.json --spawn      # localize only, watch world view
 uv run run_policy.py --policy walk_to --iface <nic> --camera remote --tags config/tags_box.json --goal X Y YAW_DEG --walk --send
 # start ~0.6 m in front of the box's right end, facing it; walk around the near-right corner to the middle of the near long side:
-uv run run_policy.py --policy walk_to --iface <nic> --camera remote --tags config/tags_box.json --via 1.95 -0.55 --via 0.9 -0.55 --goal 0.655 -0.35 90 --walk --send
+# --look-at keeps the head (fixed camera) on the box while sidestepping, so tags stay in view the whole way:
+uv run run_policy.py --policy walk_to --iface <nic> --camera remote --tags config/tags_box.json --via 1.95 -0.55 --via 0.9 -0.55 --look-at 0.655 0.309 --goal 0.655 -0.35 90 --walk --send
 uv run scripts/replay_localize.py logs/run.rrd --tags config/tags_box.json      # offline: tags + fixes over a recording's frames
 ```
 
