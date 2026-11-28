@@ -168,17 +168,19 @@ def load_policy(path):
 
 def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=False, history=None):
     """One decision from a measured slab pose. Returns a dict: the sweep in the tray block's
-    frame, whether it is a drag on top or a push on the side, whether pressing should start
-    instead (`press`: the pose already satisfies ready_to_press), and the raw 4-number `action`."""
+    frame, whether it is a drag on top or a push on the side, whether it uses both hands
+    (`bimanual` for 5-output policies), whether pressing should start instead (`press`),
+    and the raw action vector."""
     offset, yaw = np.array([along, across], float), wrap(yaw)
     use_history = policy_obs_dim(policy) > 5
     hist = history if use_history else None
     if use_history and hist is None:
         hist = (np.zeros(4, dtype=np.float32), np.zeros(2, dtype=np.float32), 0.0)
-    action = policy.predict(observation(offset, yaw, sweeps_left, history=hist), deterministic=not sample)[0]
-    x, y, height, heading, length, on_top = sweep_from_action(action, offset, yaw, stance)
+    action = np.asarray(policy.predict(observation(offset, yaw, sweeps_left, history=hist), deterministic=not sample)[0], float)
+    bimanual = bool(len(action) >= 5 and action[4] > 0.0)
+    x, y, height, heading, length, on_top = sweep_from_action(action[:4], offset, yaw, stance)
     return {"x": x, "y": y, "height_above_rim": height, "heading": heading, "length": length, "on_top": on_top,
-            "press": ready_to_press(offset, yaw), "action": np.asarray(action, float).tolist()}
+            "bimanual": bimanual, "press": ready_to_press(offset, yaw), "action": action.tolist()}
 
 
 if __name__ == "__main__":

@@ -223,13 +223,14 @@ class SlabSweepPolicy:
                 choice = slab_policy.decide(self.ppo, *pose, sweeps_left=1 - (number - 1) / self.cfg["max_sweeps"],
                                             sample=bool(self.cfg["sample"]), history=history)
                 prev_pose = pose
-                last_action = np.asarray(choice["action"], dtype=np.float32)
+                last_action = np.asarray(choice["action"][:4], dtype=np.float32)
                 sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
-                kind = "drag on top" if choice["on_top"] else "side push"
+                kind = ("two-hand " if choice.get("bimanual") else "") + ("drag on top" if choice["on_top"] else "side push")
                 self._note(f"sweep {number}: {kind} from ({sweep[0]:+.2f}, {sweep[1]:+.2f}) m, {100 * sweep[4]:.0f} cm "
                            f"towards {np.degrees(sweep[3]):+.0f} deg")
                 try:
-                    planned = press.plan_sweep(self.hand, self.checker, cfg, self.layout, sweep, rng)
+                    planner = press.plan_bimanual_sweep if choice.get("bimanual") else press.plan_sweep
+                    planned = planner(self.hand, self.checker, cfg, self.layout, sweep, rng)
                 except g.Abort as problem:
                     self._note(f"sweep {number} cannot be done by the arms ({problem}): going back")
                     break
