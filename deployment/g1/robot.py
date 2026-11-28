@@ -33,7 +33,7 @@ class G1Robot:
         self.localizer = Localizer()
         self._last_intr = None
         if self.aruco:
-            self.log.tags_static(self.aruco.tags, self.aruco.size)
+            self.log.tags_static(self.aruco.tags, self.aruco.size, self.aruco.sizes)
         if goal is not None:
             self.log.goal(*goal)
         self.cam_period = 1.0 / cam_hz

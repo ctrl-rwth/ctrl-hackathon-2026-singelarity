@@ -111,10 +111,11 @@ class RerunLogger:
         if o.depth is not None:
             rr.log("obs/cam/depth", rr.DepthImage(o.depth, meter=1000.0, depth_range=(0.2, 3.0)))
 
-    def tags_static(self, tags: dict, size: float):
+    def tags_static(self, tags: dict, size: float, sizes: dict | None = None):
         for i, T in tags.items():
+            size_i = (sizes or {}).get(i, size)
             rr.log(f"world/tags/{i}", rr.Transform3D(translation=T[:3, 3], rotation=rr.Quaternion(xyzw=quat_xyzw(T[:3, :3]))), static=True)
-            rr.log(f"world/tags/{i}/marker", rr.Boxes3D(half_sizes=[[size / 2, size / 2, 0.002]], labels=[f"tag {i}"]), static=True)
+            rr.log(f"world/tags/{i}/marker", rr.Boxes3D(half_sizes=[[size_i / 2, size_i / 2, 0.002]], labels=[f"tag {i}"]), static=True)
 
     def goal(self, x, y, yaw):
         rr.log("world/goal", rr.Transform3D(translation=[x, y, 0], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, yaw)[:3, :3]))), static=True)
