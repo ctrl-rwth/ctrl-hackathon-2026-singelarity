@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
+from .front_skills import SKILLS
 from .g1_scene import G1Scene, RIM, add_robot
 from .panel_scene import scene_xml, vec
 from .reach_demo import model_directory
@@ -137,16 +138,17 @@ class FrontGym(G1Scene):
                 self.peak_hand = np.maximum(self.peak_hand, load)
                 self.peak_tray = max(self.peak_tray, tray)
 
-    def drag(self, renderer):
+    def drag(self, renderer, *, observation=None, contact=(.17, -.215), lift=0., indentation=.028):
         self.peak_hand = np.zeros(2)
         self.peak_tray = 0.
-        center, yaw, pixels, heights = self.survey(renderer)
+        center, yaw, pixels, heights = self.survey(renderer) if observation is None else observation
         dest = self.target + [0, -.012]
         # Two contacts near the accessible long edge. Rotate the hand pair
         # about the observed centre while translating toward the cavity.
         c, s = np.cos(yaw), np.sin(yaw)
         rotation = np.array([[c,-s],[s,c]])
-        local = np.array([[-.17,-.215],[.17,-.215]])
+        half_span, near_edge = contact
+        local = np.array([[-half_span, near_edge],[half_span, near_edge]])
         start = local @ rotation.T + center
         shift = np.clip(dest + local - start, -.14, .14)
         top = np.percentile(heights, 90)
@@ -154,9 +156,9 @@ class FrontGym(G1Scene):
         for point in start:
             nearby = np.linalg.norm(pixels-point, axis=1) < .04
             local_z.append(np.median(heights[nearby]) if nearby.sum() >= 5 else top)
-        contact_z = np.maximum(RIM-.015, np.array(local_z)-.028)
+        contact_z = np.maximum(RIM-.015, np.array(local_z)-indentation)
         hover = [top+.13]*2
-        for xy, zs in ((start,hover),(start,contact_z),(start+shift,contact_z),(start+shift,hover)):
+        for xy, zs in ((start,hover),(start,contact_z),(start+shift,contact_z+lift),(start+shift,hover)):
             self.move([np.r_[point,z] for point,z in zip(xy,zs)])
         self.move([None,None])
         return dict(camera_offset_mm=((center-self.target)*1000).round(1).tolist(),
@@ -201,6 +203,7 @@ def main():
     parser.add_argument("--friction", type=float, default=1.4)
     parser.add_argument("--sweeps", type=int, default=0)
     parser.add_argument("--idle", action="store_true", help="Park for the same sweep duration")
+    parser.add_argument("--skill", choices=SKILLS, default="repeated-drag")
     args = parser.parse_args()
     if args.sweeps < 0 or not np.isfinite(args.friction) or args.friction <= 0:
         parser.error("Require nonnegative sweeps and finite positive friction")
@@ -213,10 +216,9 @@ def main():
             sim.advance(args.sweeps * 5 * 180)
         elif args.sweeps:
             with mujoco.Renderer(sim.model, height=360, width=540) as renderer:
-                for _ in range(args.sweeps):
-                    reads.append(sim.drag(renderer))
+                reads = SKILLS[args.skill](sim, renderer, args.sweeps)
         sim.advance(2500)
-        print(json.dumps(dict(kind=kind, seed=args.seed, friction=args.friction, idle=args.idle, start=start, camera=reads, final=sim.score())),flush=True)
+        print(json.dumps(dict(kind=kind, skill=args.skill, seed=args.seed, friction=args.friction, idle=args.idle, start=start, camera=reads, final=sim.score())),flush=True)
 
 
 if __name__=="__main__":
