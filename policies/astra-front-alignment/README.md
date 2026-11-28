@@ -27,7 +27,7 @@ Finishing presses default to a mirrored −12° wrist roll. On toward seeds 4, 5
 
 ## Friction sensitivity
 
-Add `--elliptic` to use the elliptic cone and impedance ratio of 10 from the RL branch. Run `python -m sim.check_rim_friction --material exact-fit --elliptic` to check the 50 mm timber strip. The first sliding angle was 54° against 52° for the original solver. The measured angle was 54°. Both solvers let an exactly centred slab settle flush after a 25 mm raised release. The tilted-strip measurement constrains sliding along wood. Resistance when the slab is compressed between the tray walls still needs calibration.
+Add `--elliptic` to use the elliptic cone and impedance ratio of 10 from the RL branch. Run `python -m sim.check_rim_friction --material exact-fit --elliptic` to check the 50 mm timber strip. The first sliding angle was 54° against 52° for the original solver. The measured angle was 54°. The centre settled near flush after a 25 mm raised release. The section heights below show that the ends can still be caught. The tilted-strip measurement constrains sliding along wood. Resistance when the slab is compressed between the tray walls still needs calibration.
 
 At seed 4, ten offset-correction sweeps with the elliptic solver missed the alignment band on all four starts. The away case retained 98 mm of across error. These results use the same pose seed and each solver settles its own starting state.
 
@@ -230,3 +230,9 @@ The last half-second of the original floating-base stop showed both ankles risin
 In an offline mechanics sweep we applied short force pulses directly to slab pads. These runs diagnose the contact model and do not exercise robot actuators. None of 1,074 pulses checked across six reset families passed strict seating. On the toward start, an inward and downward pulse moved the transverse offset from −94.0 mm hands off to −12.9 mm after release. On the away start, an inward and upward pulse moved it from +70.8 mm to −0.6 mm. Both final poses remained on top.
 
 The previous height-only score labeled 17 low poses seated, including cases that reached the neighboring tray. The coarse score now requires support from the intended backing for seated and caught-edge outcomes, and reports exclusive support from the second backing as `wrong tray`. The strict footprint and backing checks still govern final seating. Both intended raised-edge fixtures continued to initialize and score after the change. [Selected mechanics results with their original height-only scores](slab-force-diagnostic.jsonl)
+
+### Centered slab with both ends caught
+
+Run `python -m sim.check_rim_friction --material exact-fit --elliptic --panel panel_1` to measure the two ends and centre in the receiving tray frame. It also reports the worst underside error and the load carried by the backing and each rail. The 25 mm release left the centre 0.25 mm below the rim and both ends 12.08 mm above it after five seconds. The two short rails still carried 5.88 N of the slab's weight. A flat slab initialized against the backing passed the strict check under gravity.
+
+Add `--tap-peak-n 30` for ten 200 ms downward pulses at 15 N per outer pad. The first pulse targets the middle and later pulses target the highest section. After five seconds with the forces removed, the worst underside error was 0.03 mm and the backing carried 14.50 N. The same timeline at `--tap-peak-n 0` left 10.41 mm of underside error. In the exploratory sweep, 100 ms pulses at the same peak load left 3.13 mm of error. These loads act directly on the slab. They give the robot harness a tap duration and placement to test with RGB-D, measured hand loads, and the existing balance guards.
