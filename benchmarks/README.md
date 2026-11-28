@@ -1,6 +1,6 @@
 # Full-G1 Evaluation Benchmarks (`benchmarks/`)
 
-Unified, deterministic evaluation harness for comparing insulation-batt policies in full-G1 MuJoCo simulation (elliptic friction cone `impratio=10`, firm 8 mm edge-give tray contacts `solref="0.012 1.0"` / `solimp="0.7 0.98 0.008 0.5 2"`, and default `--slab-model biaxial-firm`, with `--slab-model mix` selectable for comparison) and running tape-marked tests on the physical Unitree G1 rig.
+Unified, deterministic evaluation harness for comparing insulation-batt policies in full-G1 MuJoCo simulation (elliptic friction cone `impratio=10`, firm 8 mm edge-give tray contacts `solref="0.012 1.0"` / `solimp="0.7 0.98 0.008 0.5 2"`, and default `--slab-model mix` (with firm 8 mm tray edge give), with `--slab-model mix` selectable for comparison) and running tape-marked tests on the physical Unitree G1 rig.
 
 Every starting state is verified to keep `corner_overhang <= 10.0 cm` (`STAND_CLEAR`) for a `20 cm` pelvis standoff.
 

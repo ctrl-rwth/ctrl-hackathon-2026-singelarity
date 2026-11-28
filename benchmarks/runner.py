@@ -73,7 +73,7 @@ def _add_slab(body, dims, deformable, tendons, slab_model: str) -> str:
 
 def add_curriculum_scene(
     cfg,
-    slab_model: str = "biaxial-firm",
+    slab_model: str = "mix",
     friction: float = SLAB_TRAY_FRICTION,
     filled_tray: bool = False,
 ):
@@ -244,7 +244,7 @@ def run_curriculum_setting(
     press_passes: int = 2,
     press_force: float = 20.0,
     default_friction: float = SLAB_TRAY_FRICTION,
-    slab_model: str = "biaxial-firm",
+    slab_model: str = "mix",
     router=None,
     skills=None,
     max_length: float | None = 0.18,
@@ -908,7 +908,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--inward", type=float, default=0.06, help="Finishing press inward distance from near inner face (m)")
     parser.add_argument("--friction", type=float, default=SLAB_TRAY_FRICTION, help="Default tray timber friction mu")
     parser.add_argument("--sim-fingers", type=float, default=None, help="Simulated finger curl (default: 1.4 for back, 0.35 for palm)")
-    parser.add_argument("--slab-model", type=str, default="biaxial-firm", help="Deformable slab model ('biaxial-firm' default, or 'mix')")
+    parser.add_argument("--slab-model", type=str, default="mix", help="Deformable slab model ('biaxial-firm' default, or 'mix')")
     args = parser.parse_args(argv)
 
     if args.rig_card:
