@@ -38,7 +38,8 @@ def main():
     ap.add_argument("--via", nargs=2, type=float, action="append", default=[], metavar=("X", "Y"), help="pass-through waypoint before the goal (walk_to), repeatable, in order")
     ap.add_argument("--look-at", nargs=2, type=float, metavar=("X", "Y"), help="walk_to: keep facing this world point while moving (sidestep), so the head camera keeps the tags in view")
     ap.add_argument("--walk", action="store_true", help="REAL ROBOT: allow velocity commands via LocoClient (needs --send)")
-    ap.add_argument("--max-vel", nargs=3, type=float, default=(0.3, 0.2, 0.5), metavar=("VX", "VY", "VYAW"))
+    ap.add_argument("--max-vel", nargs=3, type=float, default=None, metavar=("VX", "VY", "VYAW"), help="default 0.3 0.2 0.5, or the plan's")
+    ap.add_argument("--plan", metavar="PLAN.json", help="walk_to: goal / via / look-at / max-vel / safety limits from a file (config/walk_plan.json); CLI flags override")
     ap.add_argument("--box", action="store_true", help="fit the mock-up rectangle in lidar scans (needs --lidar); becomes a localization source")
     ap.add_argument("--box-world", nargs=3, type=float, metavar=("X", "Y", "YAW_DEG"), help="box pose in the tag frame if known (else placed on first sighting)")
     ap.add_argument("--slab", action="store_true", help="slab tracking: world model (g1/worldmodel.py) fed by the head depth camera (needs camera + --tags or --box-world)")
@@ -58,7 +59,17 @@ def main():
     save = args.save or f"logs/{args.policy}_{backend}_{time.strftime('%Y%m%d_%H%M%S')}.rrd"
     duration = args.duration or (10.0 if args.sim else 0.0)
 
+    import json
     import math
+    plan = {}
+    if args.plan:
+        plan = {k: v for k, v in json.load(open(args.plan)).items() if not k.startswith("_")}
+        args.goal = args.goal or plan.get("goal")
+        args.via = args.via or [tuple(v) for v in plan.get("via", [])]
+        args.look_at = args.look_at or plan.get("look_at")
+        args.max_vel = args.max_vel or plan.get("max_vel")
+        print(f"plan {args.plan}: start {plan.get('start')} via {args.via} goal {args.goal} look-at {args.look_at} max-vel {args.max_vel}")
+    args.max_vel = args.max_vel or (0.3, 0.2, 0.5)
     goal = (args.goal[0], args.goal[1], math.radians(args.goal[2])) if args.goal else None
     if args.policy == "walk_to" and (goal is None or not (args.tags or args.assume_world_is_odom)):
         ap.error("walk_to needs --goal X Y YAW_DEG and --tags LAYOUT.json (or --assume-world-is-odom for tests)")
@@ -72,7 +83,9 @@ def main():
                     assume_world_is_odom=args.assume_world_is_odom, box_fit=args.box, slab=args.slab, extcam=args.extcam,
                     box_world=(args.box_world[0], args.box_world[1], math.radians(args.box_world[2])) if args.box_world else None,
                     save=save, spawn=args.spawn, connect=args.connect)
-    policy = REGISTRY[args.policy](goal=goal, waypoints=args.via, look_at=args.look_at) if args.policy == "walk_to" else REGISTRY[args.policy]()
+    policy = (REGISTRY[args.policy](goal=goal, waypoints=args.via, look_at=args.look_at, max_fix_age=plan.get("max_fix_age_s", 1.0),
+                                    keepout=plan.get("keepout_m", 0.30), fence=plan.get("fence"))
+              if args.policy == "walk_to" else REGISTRY[args.policy]())
     obs = robot.wait_ready(args.ready_timeout)
     policy.reset(obs)
     robot.log.meta(backend=backend, iface=args.iface, send=robot.send, hz=args.hz, policy=policy.name,

@@ -79,6 +79,9 @@ class SimBackend(Backend):
 
 
 # --------------------------------------------------------------------------- real robot (DDS)
+WALK_FSM_IDS = (801, 802)     # G1 loco modes that balance and accept Move (802 = what R2+A gives from the locked stand)
+
+
 class DdsBackend(Backend):
     """rt/lowstate + rt/inspire/state in, rt/arm_sdk + rt/inspire/cmd out.
 
@@ -198,9 +201,26 @@ class DdsBackend(Backend):
         which is why this lives in its own thread. Logs RPC failures but keeps going."""
         last_sent = None
         fails = 0
+        fsm_ok, t_fsm, fsm_last = False, -1e9, None
         while not self._vel_stop:
             t0 = time.time()
             cmd = self._vel_cmd
+            if t0 - t_fsm > 2.0:
+                # only walk in the balance / walk mode (remote: L2+B, L2+Up, R2+A -> FSM 802). In 1 (damping) or 4
+                # (locked stand, does not balance) a Move would do nothing or worse.
+                t_fsm = t0
+                try:
+                    r = self.loco.GetFsmId()
+                    fsm = r[1] if isinstance(r, (tuple, list)) else r
+                except Exception as e:
+                    fsm = f"error {e}"
+                fsm_ok = fsm in WALK_FSM_IDS
+                if fsm != fsm_last:
+                    print(f"[loco] FSM {fsm}: {'walking allowed' if fsm_ok else 'NOT in balance mode, velocity commands held back'}")
+                    fsm_last = fsm
+                self.fsm = fsm
+            if cmd is not None and not fsm_ok:
+                cmd = None
             if cmd is not None:
                 try:
                     code = self.loco.Move(*cmd)

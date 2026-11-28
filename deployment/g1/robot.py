@@ -154,6 +154,7 @@ class G1Robot:
         if self.localizer.have_fix:
             o.world_xyyaw = self.localizer.pose()
             o.fix_fresh = not self.localizer.stale()
+            o.fix_age = time.time() - self.localizer.t_fix
         self.log.pose(o, self.localizer)
         return o
 

@@ -4,9 +4,17 @@ next target takes over; only the final goal gets a heading.
 
 With look_at (--look-at X Y) the robot keeps its head pointed at that world point while it moves (sidestepping
 as needed) instead of turning to face its direction of travel, so the fixed head camera keeps the tags in view.
-The final alignment near the goal still uses the goal heading."""
+The final alignment near the goal still uses the goal heading.
+
+Safety (all from config/walk_plan.json via --plan, or the defaults below):
+  max_fix_age  only move while the last absolute fix (tags / lidar) is younger than this; otherwise stand still
+               and wait ("waiting for fix"). G1 odometry is ~30 % off in distance (walk03), so blind walking drifts.
+  keepout      stop for good if the torso gets closer than this to the box footprint ("ABORT too close to box").
+  fence        stop for good if the pose leaves (x_min, x_max, y_min, y_max) ("ABORT outside fence").
+Aborts latch: the policy sends zero velocity until restarted."""
 import math
 
+from g1.boxfit import BOX_L, BOX_W
 from g1.geometry import wrap
 from g1.types import Action, Obs
 
@@ -19,23 +27,49 @@ class WalkToPolicy:
     wp_tol = 0.15                # waypoint counts as reached within this distance
     v_fwd, v_side = 0.3, 0.2     # speed scaling in look_at mode (robot.act clamps to --max-vel as well)
 
-    def __init__(self, goal=(0.0, 0.0, 0.0), waypoints=(), look_at=None):
+    def __init__(self, goal=(0.0, 0.0, 0.0), waypoints=(), look_at=None, max_fix_age=1.0, keepout=0.30, fence=None):
         self.goal = goal
         self.look_at = tuple(look_at) if look_at else None
         self.waypoints = [tuple(w[:2]) for w in waypoints]
+        self.max_fix_age, self.keepout, self.fence = max_fix_age, keepout, fence
         self.wp = 0
         self.done = False
+        self.aborted = None
 
     def reset(self, obs: Obs):
         self.done = False
         self.wp = 0
+        self.aborted = None
+
+    @staticmethod
+    def box_distance(x, y):
+        """Distance (m) from (x, y) to the box footprint [0, BOX_L] x [0, BOX_W]; 0 inside."""
+        return math.hypot(max(0.0, -x, x - BOX_L), max(0.0, -y, y - BOX_W))
 
     def act(self, obs: Obs) -> Action:
         info = {"policy": self.name}
+        stop = Action(vel=(0.0, 0.0, 0.0), info=info)
+        if self.aborted:
+            info["state"] = f"ABORT {self.aborted}"
+            return stop
         if obs.world_xyyaw is None or not obs.fix_fresh:
             info["state"] = "no fix"
-            return Action(vel=(0.0, 0.0, 0.0), info=info)
+            return stop
         x, y, yaw = obs.world_xyyaw
+        if self.fence is not None and not (self.fence[0] <= x <= self.fence[1] and self.fence[2] <= y <= self.fence[3]):
+            self.aborted = f"outside fence at ({x:.2f}, {y:.2f})"
+            info["state"] = f"ABORT {self.aborted}"
+            return stop
+        d_box = self.box_distance(x, y)
+        info["box_dist"] = round(d_box, 3)
+        if d_box < self.keepout:
+            self.aborted = f"too close to box ({d_box:.2f} m < {self.keepout:.2f} m)"
+            info["state"] = f"ABORT {self.aborted}"
+            return stop
+        age = getattr(obs, "fix_age", None)
+        if age is not None and self.max_fix_age is not None and age > self.max_fix_age:
+            info["state"] = f"waiting for fix ({age:.1f} s old)"
+            return stop
         while self.wp < len(self.waypoints) and math.hypot(self.waypoints[self.wp][0] - x, self.waypoints[self.wp][1] - y) < self.wp_tol:
             self.wp += 1
         if self.look_at is not None:

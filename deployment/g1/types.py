@@ -26,6 +26,7 @@ class Obs:
     odom_vel: np.ndarray | None = None # (3,) vx, vy, vyaw body frame
     world_xyyaw: tuple | None = None   # fused pose in the tag/world frame, None until a tag has been seen
     fix_fresh: bool = False            # True while the last ArUco fix is recent
+    fix_age: float | None = None       # s since the last accepted absolute fix (tags / lidar box), None before the first
     slab: dict | None = None           # newest fused slab estimate (g1/worldmodel.py): top, dx, dy, yaw, in_tray, sources, t
 
     @property
