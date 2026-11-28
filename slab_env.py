@@ -61,26 +61,27 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-try:
-    import panel_scene
+try:                                          # derck/generate-mesh keeps the scenes in the sim package
+    from sim import panel_scene
+    from sim.flexible_slab import SEGMENTS
 except ImportError:
-    sys.exit("slab_env.py builds on panel_scene.py and flexible_slab.py from the branch derck/generate-mesh. "
-             "Run it from a checkout that has them (git switch derck/generate-mesh).")
+    try:                                      # before that refactor they were top-level modules
+        import panel_scene
+        from flexible_slab import SEGMENTS
+    except ImportError:
+        sys.exit("slab_env.py builds on the tray scene and flexible slab from the branch derck/generate-mesh "
+                 "(sim/panel_scene.py, sim/flexible_slab.py). Run it from a checkout that has them, or put one "
+                 "on PYTHONPATH.")
+
+from slab_policy import (AIM, DEPTH, HALF_BLOCK, HALF_LENGTH, SLAB, SWEEP, TARGET, TRAY, decide, load_policy,
+                         observation, reachable, sweep_from_action, wrap)
 
 DIMS = json.loads((panel_scene.ASSETS / "dimensions.json").read_text())
-HALF_LENGTH, HALF_BLOCK = DIMS["outer_length"] / 2, 0.33375 + DIMS["outer_width"] / 2   # the two trays together
-SLAB = np.array([DIMS["inner_length"], DIMS["inner_width"]]) / 2     # slab half-length and half-width
-DEPTH = DIMS["cavity_depth"]
-TARGET = np.array([0.0, -0.33375])            # centre of the cavity to fill (panel_1)
-AIM = np.array([0.0, -0.012])                 # where to bring the slab's centre: a little towards the robot
+for key in ("outer_length", "outer_width", "inner_length", "inner_width", "cavity_depth", "rim_width"):
+    assert abs(DIMS[key] - TRAY[key]) < 1e-9, f"slab_policy.TRAY['{key}'] no longer matches the measured dimensions"
 HAND = np.array([0.045, 0.045, 0.06])         # half-sizes of the block that stands in for a hand
-MARGIN = 0.12                                 # "any" stance: how far beside the slab the hand may come down
-SWEEP = 0.25                                  # longest sweep, metres
 SPEED = 0.10                                  # sweep speed, m/s
 PUSH, PRESS = 25.0, 30.0                      # most the hand pushes sideways and downwards, newtons
-SIDE_HEIGHT, TOP_DEPTH = 0.03, 0.03           # hand underside above the rim for a push; below the slab top for a drag
-POSE_SCALE = 0.30                             # metres that map to 1 in the observation
-FRONT_HALF_WIDTH, FRONT_DEPTH, FRONT_STRIP = 0.50, 0.40, 0.10
 RANGES = {"timber_friction": (0.4, 0.9),      # slab on the rims and walls            (unmeasured)
           "hand_friction": (0.6, 1.4),        # hand on slab                          (unmeasured)
           "mass": (0.95, 1.05),               # times 1.478 kg; the two weighed slabs differ by 5%
@@ -113,61 +114,6 @@ def build_model(rim_height=0.798):
     return mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
 
 
-def observation(offset, yaw, sweeps_left):
-    """The policy's input from a slab pose: offset (m) along and across, yaw (rad), share of sweeps left."""
-    return np.array([offset[0] / POSE_SCALE, offset[1] / POSE_SCALE, np.sin(2 * yaw), np.cos(2 * yaw), sweeps_left],
-                    dtype=np.float32)
-
-
-def front_depth(x):
-    """How far into the block a hand reaches at sideways position x, from the one front stance."""
-    return FRONT_DEPTH * np.sqrt(max(0.0, 1 - (x / FRONT_HALF_WIDTH) ** 2))
-
-
-def reachable(stance, x, y):
-    """True if a hand can be at (x, y) in the tray block's frame.
-
-    "front": the robot stands centred at the outer long side of the target tray. Its hands cover
-    a half-ellipse 50 cm to either side and 40 cm into the block (what tools/reach_map.py finds at
-    this rim height with a forward lean), plus a 10 cm strip in front of the tray.
-    "any": within 40 cm of any outer side of the two-tray block.
-    """
-    if stance == "front":
-        depth = y + HALF_BLOCK
-        return abs(x) <= FRONT_HALF_WIDTH + 1e-9 and -FRONT_STRIP - 1e-9 <= depth <= front_depth(x) + 1e-9
-    inside = min(x + HALF_LENGTH, HALF_LENGTH - x, y + HALF_BLOCK, HALF_BLOCK - y)
-    return -0.20 <= inside <= 0.40
-
-
-def sweep_from_action(action, offset, yaw, stance="front"):
-    """Turn a policy action into a sweep in the tray block's frame, given the slab pose.
-
-    Returns (x, y, height above the rim, heading, length, on_top).
-
-    "front": the first two numbers pick a point inside the reach region and the last two a move
-    in the tray's frame, shortened if needed so that it ends inside the region.
-    "any": the first two numbers pick a point in the slab's frame, out to MARGIN beyond its edges,
-    and the last two a move in the slab's frame; such a sweep may turn out to be out of reach.
-    """
-    action = np.clip(np.asarray(action, float), -1, 1)
-    move = action[2:] * SWEEP / max(1.0, np.linalg.norm(action[2:]))
-    rotation = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
-    if stance == "front":
-        x = FRONT_HALF_WIDTH * action[0]
-        depth = -FRONT_STRIP + (action[1] + 1) / 2 * (front_depth(x) + FRONT_STRIP)
-        start = np.array([x, depth - HALF_BLOCK])
-        for share in np.linspace(1, 0, 26):                      # shorten the move until it ends in reach
-            if reachable(stance, *(start + share * move)):
-                break
-        move = share * move
-    else:
-        start = TARGET + offset + rotation @ (action[:2] * (SLAB + MARGIN))
-        move = rotation @ move
-    on_top = bool(np.all(np.abs(rotation.T @ (start - TARGET - offset)) <= SLAB))
-    height = DEPTH - TOP_DEPTH if on_top else SIDE_HEIGHT
-    return float(start[0]), float(start[1]), height, float(np.arctan2(move[1], move[0])), float(np.linalg.norm(move)), on_top
-
-
 class SlabEnv:
     """reset() puts the slab somewhere wrong; step(action) sweeps the hand once."""
 
@@ -177,7 +123,7 @@ class SlabEnv:
         self.rim, self.stance, self.horizon, self.noise = rim_height, stance, horizon, noise
         model = self.model
         self.slab = model.body("slab").id
-        self.ends = [model.body("section_0").id, model.body(f"section_{panel_scene.add_flexible_slab.__globals__['SEGMENTS'] - 1}").id]
+        self.ends = [model.body("section_0").id, model.body(f"section_{SEGMENTS - 1}").id]
         self.slab_q = model.joint("slab_free").qposadr[0]
         self.hand_q = np.array([model.joint(f"hand_{a}").qposadr[0] for a in "xyz"])
         self.hand_v = np.array([model.joint(f"hand_{a}").dofadr[0] for a in "xyz"])
@@ -207,8 +153,7 @@ class SlabEnv:
         is also all a camera can tell.
         """
         rotation = self.data.xmat[self.slab].reshape(3, 3)
-        yaw = np.arctan2(rotation[1, 0], rotation[0, 0])
-        return self.data.xpos[self.slab][:2] - TARGET, (yaw + np.pi / 2) % np.pi - np.pi / 2
+        return self.data.xpos[self.slab][:2] - TARGET, wrap(np.arctan2(rotation[1, 0], rotation[0, 0]))
 
     def heights(self):
         """How far above their seated height the slab's long edges are (m), at its two ends and its
@@ -363,21 +308,16 @@ def look_ahead(env, rng, candidates=16):
     return best
 
 
-def load_policy(path):
-    from stable_baselines3 import PPO
-    return PPO.load(path, device="cpu")
-
-
 def episode(arguments):
     """One episode with a named policy. Returns (outcome, sweeps used, start case)."""
-    policy, seed, case, candidates, stance = arguments
+    policy, seed, case, candidates, stance, sample = arguments
     env, rng = SlabEnv(stance), np.random.default_rng(seed + 1000)
     obs = env.reset(seed=seed, case=case)
     model = load_policy(policy) if policy not in ("random", "planner") else None
     info, used = {"outcome": "on top"}, 0
     for used in range(1, env.horizon + 1):
         if model is not None:
-            action = model.predict(obs, deterministic=True)[0]
+            action = model.predict(obs, deterministic=not sample)[0]
         else:
             action = look_ahead(env, rng, candidates) if policy == "planner" else rng.uniform(-1, 1, 4)
         obs, _, terminated, truncated, info = env.step(action)
@@ -464,6 +404,9 @@ def main():
     parser.add_argument("--episodes", type=int, default=48)
     parser.add_argument("--case", choices=("any", "diagonal", "toward", "away", "along"), default="any")
     parser.add_argument("--candidates", type=int, default=16, help="Sweeps the planner tries per decision")
+    parser.add_argument("--sample", action="store_true", help="Policy: draw each sweep from its distribution instead of "
+                        "taking the most likely one, so it does not repeat a sweep that did nothing")
+    parser.add_argument("--policy-only", action="store_true", help="evaluate: skip the random and planner baselines")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--steps", type=int, default=400_000, help="train: environment steps")
@@ -482,15 +425,13 @@ def main():
     if args.command == "act":
         if None in (args.along_cm, args.across_cm, args.yaw_deg) or not args.policy:
             parser.error("act needs --policy, --along-cm, --across-cm and --yaw-deg")
-        offset, yaw = np.array([args.along_cm, args.across_cm]) / 100, np.radians(args.yaw_deg)
-        yaw = (yaw + np.pi / 2) % np.pi - np.pi / 2
-        action = load_policy(args.policy).predict(observation(offset, yaw, args.sweeps_left), deterministic=True)[0]
-        x, y, height, heading, length, on_top = sweep_from_action(action, offset, yaw, args.stance)
-        ok = reachable(args.stance, x, y) and reachable(args.stance, x + length * np.cos(heading), y + length * np.sin(heading))
-        print(describe_sweep(x, y, height, heading, length, on_top) + ("" if ok else "   [OUT OF REACH for this stance]"))
-        print(json.dumps({"x": x, "y": y, "height_above_rim": height, "heading_rad": heading, "length": length,
-                          "on_top": on_top, "reachable": bool(ok), "frame": "tray block: x along the trays, y across, "
-                          "origin between the two trays; target cavity centre at (0, -0.33375)"}))
+        choice = decide(load_policy(args.policy), args.along_cm / 100, args.across_cm / 100, np.radians(args.yaw_deg),
+                        args.sweeps_left, args.stance, args.sample)
+        if choice["press"]:
+            print("the slab is lined up: stop sweeping and press")
+        print(describe_sweep(choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"],
+                             choice["on_top"]))
+        print(json.dumps(choice))
         return 0
 
     if args.command == "demo":
@@ -510,8 +451,8 @@ def main():
 
     from multiprocessing import Pool
 
-    for policy in ["random", "planner"] + ([args.policy] if args.policy else []):
-        jobs = [(policy, args.seed + i, args.case, args.candidates, args.stance) for i in range(args.episodes)]
+    for policy in ([] if args.policy_only else ["random", "planner"]) + ([args.policy] if args.policy else []):
+        jobs = [(policy, args.seed + i, args.case, args.candidates, args.stance, args.sample) for i in range(args.episodes)]
         with Pool(args.workers) as pool:
             results = pool.map(episode, jobs)
         counts = Counter(outcome for outcome, _ in results)
