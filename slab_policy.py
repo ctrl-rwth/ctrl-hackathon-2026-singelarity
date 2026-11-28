@@ -234,9 +234,9 @@ def sweeps_from_action(action, offset, yaw, arms=True):
 
 
 # When sweeping stops and pressing begins. The robot, slab_env.py and slab_mjlab.py all read these.
-READY_ALONG = 0.02                       # metres along the tray, either way
-READY_YAW = np.radians(3)                # either way
-READY_ACROSS = (-0.04, 0.005)            # metres: from 4 cm towards the robot to half a centimetre beyond
+READY_ALONG = 0.010                      # metres along the tray, either way (1.0 cm)
+READY_YAW = np.radians(2.0)              # either way (2.0 deg)
+READY_ACROSS = (-0.025, 0.005)           # metres: from 2.5 cm towards the robot to half a centimetre beyond
 
 
 def ready_to_press(offset, yaw):
