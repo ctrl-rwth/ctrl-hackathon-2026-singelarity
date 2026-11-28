@@ -9,6 +9,8 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
+from .joint_guard import JointGuard
+
 
 ARM = (
     "left_shoulder_pitch", "left_shoulder_roll", "left_shoulder_yaw",
@@ -57,6 +59,7 @@ def load_model(directory):
 class Reach:
     def __init__(self, model, target):
         self.model = model
+        self.joint_guard = JointGuard(model)
         self.data = mujoco.MjData(model)
         self.ik_data = mujoco.MjData(model)
         self.actuators = np.array([model.actuator(name).id for name in ARM])
@@ -72,10 +75,16 @@ class Reach:
         self.reset()
 
     def reset(self):
+        self.joint_guard.reset()
         mujoco.mj_resetData(self.model, self.data)
         # Slightly bend the elbow to start away from a straight-arm singularity.
         self.data.qpos[self.qpos[3]] = 0.4
         self.data.ctrl[self.actuators] = self.data.qpos[self.qpos]
+        # The all-zero thumb posture intersects each palm in this source model.
+        for side in ("L", "R"):
+            motor = self.model.actuator(f"{side}_thumb_proximal_yaw").id
+            self.data.ctrl[motor] = .7
+            self.data.qpos[self.model.jnt_qposadr[self.model.actuator_trnid[motor,0]]] = .7
         mujoco.mj_forward(self.model, self.data)
         self.retarget(self.target)
 
@@ -123,7 +132,7 @@ class Reach:
         self.data.ctrl[self.actuators] = self.start + blend * (self.goal - self.start)
         # Compensate gravity so the estimated position servos can hold their targets.
         self.data.qfrc_applied[:] = self.data.qfrc_bias
-        mujoco.mj_step(self.model, self.data)
+        self.joint_guard.step(self.data)
         mujoco.mj_forward(self.model, self.data)
         reached = self.error() < TOLERANCE
         self.model.geom_rgba[self.marker] = (

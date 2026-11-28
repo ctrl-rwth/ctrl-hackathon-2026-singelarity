@@ -62,3 +62,22 @@ During descent and translation, the guarded skill limits the difference between 
 On eight sideways starts (seeds 2, 3, 4, 7, 10, 11, 12 and 13), the guarded and ordinary skills each aligned two. Both successes were on the four fresh seeds 10–13. Every start was evaluated after five seconds of settling. Neither skill fully seated a slab. The guard reduced the peak hand load on some starts and produced a comparable or slightly higher peak on others. In the compiled 0.98 m stance, the right-end seed 4 peak was 128 N with either skill. At 0.84 m on that seed the ordinary gentle skill previously reached 272 N.
 
 [Matched initial and final poses, peak hand loads and withdrawals](guarded-comparison.jsonl)
+
+## Floating-base trials
+
+Run the same randomized slab starts with a standing G1. Each trial resets the robot, lets the slab settle and scores seating after both arms return to park and five seconds pass. A stopped trial counts as a failed attempt.
+
+```sh
+python -m sim.motion_trials --seed 51 --seeds 3 --families caught-end --motions park push-or-pat --decisions 2
+python -m sim.motion_trials --seed 71 --motions press sweep pivot --decisions 8
+```
+
+The pelvis has six unactuated degrees of freedom. The floor supports the model through the organizer's four sole contacts on each foot. Gravity acts on the whole robot. A stationary controller adjusts ankle pitch and roll from the model’s estimated centre of mass relative to the ankles and its horizontal velocity. It assumes known body masses, planted feet and a level floor. It has no stepping recovery. The older fixed-base benchmark remains available via `--fixed-base`.
+
+Every 2 ms the G1 simulation guard checks joint references, measured angles and speeds, estimated requested torques, arm clearance, and hand and thumb contact loads. A rejected tick rolls back the simulation and latches the trial. Standing trials also stop above 12° pelvis tilt, 25 mm horizontal ankle displacement, or 120 ms with either foot carrying less than 5 N. These are project thresholds for simulation. Shoe-floor friction, continuous hand load limits, sensor errors and the hardware balance controller still need validation.
+
+The caught-end fixture starts with the opposite end inside the tray and lets the last edge catch under gravity. The controller uses RGB-D to choose between a forward correction and a short downward stroke, then retraces its approach and measures the edge again. It stops repeating a motion when the measured change falls below 3 mm. The contact audit records left and right loads separately. A hand waypoint can be missed while the palm is in contact.
+
+Across seeds 51–53 the standing G1 withdrew from all three pat sequences. All three edges remained caught. In the seed 51 replay the first pat contacted through both palms, with peak sampled normal loads of 4.0 N per hand and zero thumb impulse during descent. The second descent produced a small right-thumb contact. After equal elapsed time the edge was 87.80 mm above the rim with pats and 87.71 mm without. The four other start families produced two completed pivots and ten protection stops across twelve motions, with zero strict seats.
+
+[Full-body and side-view replay](../../assets/previews/astra-standing-edge-pat.mp4) · [Matched replay measurements](standing-replay.json) · [Randomized trial records](standing-trials.jsonl)

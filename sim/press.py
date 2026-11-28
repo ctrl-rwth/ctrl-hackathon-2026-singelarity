@@ -30,6 +30,7 @@ class Press(G1Scene):
 
     def reset(self):
         data = self.data
+        self.joint_guard.reset()
         mujoco.mj_resetData(self.model, data)
         data.ctrl[self.yaw] = TURN
         data.ctrl[self.pitch] = .35
@@ -47,7 +48,8 @@ class Press(G1Scene):
             waypoint = self.level + fraction * (level - self.level)
             self.data.ctrl[self.motors] = joint_targets(waypoint)
             self.data.qfrc_applied[self.robot_dofs] = self.data.qfrc_bias[self.robot_dofs]
-            mujoco.mj_step(self.model, self.data, nstep=self.substeps)
+            for _ in range(self.substeps):
+                self.joint_guard.step(self.data)
         self.level = level
 
     def depth(self):

@@ -122,6 +122,7 @@ class RaisedEdge(G1Scene):
 
     def reset(self):
         d = self.data
+        self.joint_guard.reset()
         mujoco.mj_resetData(self.model, d)
         d.ctrl[:] = self.poses[0]
         d.qpos[self.qpos_addresses] = d.ctrl
@@ -187,11 +188,9 @@ class RaisedEdge(G1Scene):
     def advance_physics(self, after_substep=None):
         d = self.data
         d.qfrc_applied[self.robot_dofs] = d.qfrc_bias[self.robot_dofs]
-        if after_substep is None:
-            mujoco.mj_step(self.model, d, nstep=5)
-        else:
-            for _ in range(5):
-                mujoco.mj_step(self.model, d)
+        for _ in range(5):
+            self.joint_guard.step(d)
+            if after_substep is not None:
                 after_substep()
 
     def step(self):

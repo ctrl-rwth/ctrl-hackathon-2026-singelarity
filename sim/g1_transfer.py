@@ -41,6 +41,7 @@ class Transfer(G1Scene):
 
     def reset(self):
         model, data = self.model, self.data
+        self.joint_guard.reset()
         mujoco.mj_resetData(model, data)
         mujoco.mj_forward(model, data)
         self.radius = data.body("panel_2").xpos[1]
@@ -156,7 +157,7 @@ class Transfer(G1Scene):
         )
         for _ in range(5):
             data.qfrc_applied[self.robot_dofs] = data.qfrc_bias[self.robot_dofs]
-            mujoco.mj_step(model, data)
+            self.joint_guard.step(data)
         mujoco.mj_forward(model, data)
 
     def placement(self):

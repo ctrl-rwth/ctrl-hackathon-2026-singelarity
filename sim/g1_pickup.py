@@ -79,6 +79,7 @@ class Pickup(G1Scene):
 
     def reset(self):
         model, data = self.model, self.data
+        self.joint_guard.reset()
         mujoco.mj_resetData(model, data)
         mujoco.mj_resetData(model, self.ik)
         self.ik.qpos[self.qpos_addresses[self.pitch]] = 0.35
@@ -157,7 +158,7 @@ class Pickup(G1Scene):
         self.command(data.time)
         for _ in range(5):
             data.qfrc_applied[self.robot_dofs] = data.qfrc_bias[self.robot_dofs]
-            mujoco.mj_step(model, data)
+            self.joint_guard.step(data)
             self.verify_step()
             if self.failure:
                 break

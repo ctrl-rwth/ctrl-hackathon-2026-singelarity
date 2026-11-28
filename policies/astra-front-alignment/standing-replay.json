@@ -1,0 +1,77 @@
+{
+  "seed": 51,
+  "ticks": 16600,
+  "initial_mm": 94.97,
+  "active_mm": 87.8,
+  "passive_mm": 87.71,
+  "actions": [
+    {
+      "action": "pat",
+      "edge_mm": 95.0,
+      "middle_mm": 4.3,
+      "phase": "withdrawal",
+      "descent_impulse_Ns": {
+        "hand_total": [
+          1.7951,
+          1.7963
+        ],
+        "palm_link": [
+          1.7951,
+          1.7963
+        ],
+        "thumb_links": [
+          0.0,
+          0.0
+        ]
+      },
+      "descent_peak_normal_N": [
+        4.03,
+        4.03
+      ],
+      "result": "waypoint missed",
+      "after_edge_mm": 88.4
+    },
+    {
+      "action": "pat",
+      "edge_mm": 88.4,
+      "middle_mm": 0.9,
+      "phase": "withdrawal",
+      "descent_impulse_Ns": {
+        "hand_total": [
+          2.6378,
+          2.8042
+        ],
+        "palm_link": [
+          2.6378,
+          2.568
+        ],
+        "thumb_links": [
+          0.0,
+          0.2363
+        ]
+      },
+      "descent_peak_normal_N": [
+        5.67,
+        7.1
+      ],
+      "result": "waypoint missed",
+      "after_edge_mm": 87.8
+    }
+  ],
+  "final": {
+    "along_mm": -35.1,
+    "across_mm": 0.0,
+    "yaw_deg": 0.0,
+    "aligned": false,
+    "outcome": "in, one end up",
+    "strict_seat": false
+  },
+  "balance": {
+    "max_pelvis_tilt_deg": 4.89,
+    "max_foot_drift_mm": 0.19,
+    "last_foot_vertical_N": [
+      163.7,
+      163.8
+    ]
+  }
+}

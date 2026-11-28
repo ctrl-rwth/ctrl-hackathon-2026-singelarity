@@ -8,6 +8,8 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
+from .joint_guard import JointGuard
+
 from .flexible_slab import SEGMENTS
 from .reach_demo import ARM
 
@@ -63,6 +65,7 @@ def add_robot(scene, directory):
 class G1Scene:
     def __init__(self, model):
         self.model = model
+        self.joint_guard = JointGuard(model)
         self.data = mujoco.MjData(model)
         self.ik = mujoco.MjData(model)
         self.jac_pos = np.zeros((3, model.nv))

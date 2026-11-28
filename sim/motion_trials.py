@@ -1,0 +1,112 @@
+"""Paired randomized G1 trials. Each strategy sees the same settled starts."""
+import argparse
+import json
+
+import mujoco
+import numpy as np
+
+from .edge_pat import push_or_pat
+from .front_alignment import FrontGym, KINDS
+from .joint_guard import JointStop
+from .panel_scene import set_rim_test_solver
+
+MOTIONS = ("park", "press", "sweep", "pivot")
+
+
+def attempt(gym, renderer, motion, decisions):
+    gym.peak_hand = np.zeros(2)
+    gym.peak_tray = 0.
+    for _ in range(decisions):
+        if motion == "park":
+            gym.advance(500)
+            continue
+        center, yaw, points, heights = gym.survey(renderer)
+        c, s = np.cos(yaw), np.sin(yaw)
+        if motion == "pivot":
+            # The high-leverage hand works farther out along the yawed edge.
+            local = np.array([[-.30, -.18], [.16, -.12]])
+            if yaw < 0:
+                local = local[::-1].copy()
+                local[:,0] *= -1
+        elif motion == "sweep":
+            local = np.array([[-.19, -.21], [.19, -.21]])
+        else:
+            local = np.array([[-.21, -.17], [.21, -.17]])
+        xy = center + local @ np.array([[c, s], [-s, c]])
+        goals = []
+        for side, point in enumerate(xy):
+            near = np.linalg.norm(points-point, axis=1) < .05
+            if near.sum() < 8:
+                goals.append(None)
+                continue
+            surface = np.median(heights[near])
+            palm = gym.data.site_xpos[gym.palms[side]]
+            close = np.linalg.norm(palm[:2]-point) < .07
+            goal = np.r_[point, surface + (-.008 if close else .09)]
+            if close and palm[2] < surface+.035 and motion != "press":
+                correction = gym.target + local[side] - point
+                if motion == "sweep" or side == int(yaw < 0):
+                    goal[:2] += np.clip(correction, -.04, .04)
+            goals.append(goal)
+        gym.move(goals, ticks=500, increment=.18)
+
+
+def trial(seed, kind, motion, decisions, stance=None, standing=True):
+    end = kind == "caught-end" or motion in ("push-only", "push-or-pat")
+    stance = stance or ("left-end" if end else "front")
+    gym = FrontGym(1.4, camera_background=True, gentle=stance!="front", stance=stance, end_distance=.98, standing=standing)
+    set_rim_test_solver(gym.model)
+    row = dict(seed=seed, family=kind, stance=stance, base="standing" if standing else "fixed", motion=motion, completed=False)
+    try:
+        gym.reset_case(np.random.default_rng(seed), kind)
+        row["start"] = gym.score()
+        with mujoco.Renderer(gym.model, height=360, width=540) as renderer:
+            if motion in ("push-only", "push-or-pat"):
+                row["actions"] = []
+                push_or_pat(gym, renderer, decisions, allow_pat=motion=="push-or-pat", trace=row["actions"])
+            else:
+                attempt(gym, renderer, motion, decisions)
+        # Return gradually to the parked posture, then observe five seconds hands off.
+        def arms_parked():
+            arms = np.concatenate(gym.arm)
+            return np.allclose(gym.data.ctrl[arms], gym.park[arms], atol=1e-7)
+
+        for _ in range(40):
+            if arms_parked():
+                break
+            gym.move([None, None], ticks=500, increment=.18)
+        gym.advance(2500)
+        parked = arms_parked()
+        clear = not any(gym.touching())
+        row.update(completed=bool(parked and clear), parked=bool(parked),
+                   hands_clear=clear, final=gym.score())
+    except JointStop as exc:
+        row["stop"] = str(exc)
+    if standing:
+        row["balance"] = gym.joint_guard.standing.report()
+    return row
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--seeds", type=int, default=1)
+    parser.add_argument("--decisions", type=int, default=12)
+    parser.add_argument("--motions", choices=(*MOTIONS, "push-only", "push-or-pat"), nargs="+", default=MOTIONS)
+    parser.add_argument("--families", choices=(*KINDS, "caught-end"), nargs="+", default=KINDS)
+    parser.add_argument("--stance", choices=("front", "left-end", "right-end"))
+    parser.add_argument("--fixed-base", action="store_true", help="Run the isolated hand-contact benchmark")
+    args = parser.parse_args()
+    end_motion = any(m.startswith("push-") for m in args.motions)
+    if args.stance == "front" and (end_motion or "caught-end" in args.families):
+        parser.error("Short-end skills and fixtures require an end stance")
+    if args.seed < 0 or min(args.seeds, args.decisions) < 1:
+        parser.error("Require a nonnegative seed and positive trial counts")
+    for seed in range(args.seed, args.seed+args.seeds):
+        for family in args.families:
+            for motion in args.motions:
+                print(json.dumps(trial(seed, family, motion, args.decisions, args.stance or ("left-end" if family=="caught-end" or end_motion else "front"), standing=not args.fixed_base)), flush=True)
+
+
+if __name__ == "__main__":
+    main()
