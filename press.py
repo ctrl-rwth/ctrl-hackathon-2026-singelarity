@@ -26,6 +26,7 @@ relative to the rim top. That gives a fill reading per point without any camera.
                                               the force estimate reads without contact
     python press.py probe --robot enp3s0      light touches only: measure, do not seat
     python press.py pass  --robot enp3s0      the press pass
+    python press.py pass --together --robot enp3s0   the same with both wrists at once at +-0.12, then +-0.30
     python press.py sweep --x 0.1 --y -0.62 --heading-deg 90 --length 0.12 --robot enp3s0
                                               one sweep as slab_env.py describes it: wrist down beside or
                                               on the slab, then along a line (push or drag)
@@ -711,6 +712,81 @@ def run_pass(player, body, cfg, layout, pause, limit, hold, references=None):
     return results
 
 
+def run_pass_together(player, body, checker, cfg, layout, pause, limit, hold, references=None):
+    """The pass with both arms at once: at each pair of mirrored press points (+a and -a along
+    the edge) the two wrists come down together and press at the same time.
+
+    One wrist cannot seat a wedged slab: within the arm's force it only tips it. Two give twice
+    the force and hold both halves down together. Each arm has its own guard, limit and push
+    (see run_pass); the descent stops as soon as either arm is at its limit. A pair is left out
+    if a point is out of reach or the arms would come closer than the checker allows.
+    """
+    results = []
+    player.move(layout["transit"], label="transit")
+    pause("Arms are over the tray.")
+    ready = layout["ready"]
+    by_along = {round(s["along"], 3): s for s in layout["segments"]}
+    truth = getattr(player.robot, "profile", None)                # the simulation knows the real answer
+    for along in sorted(a for a in by_along if a > 0):
+        pair = [by_along[along], by_along.get(round(-along, 3))]
+        name = f"{along:.2f} both"
+        if pair[1] is None or not all(s["ok"] for s in pair):
+            results += [{"along": s["along"], "side": s["side"], "outcome": "out of reach"} for s in pair if s]
+            continue
+        there, down, back = (together(ready, [(s["side"], s[key]) for s in pair]) for key in ("there", "down", "back"))
+        same_waist = all(np.allclose(q[:3], ready[:3], atol=1e-3) for s in pair for q in s["there"] + s["down"])
+        if not same_waist or not all(checker.clear(pose) for pose in there + down):
+            results += [{"along": s["along"], "side": s["side"], "outcome": "out of reach"} for s in pair]
+            print(f"The pair at +-{along:.2f} m is left out: the arms cannot be there together.")
+            continue
+        sides = [s["side"] for s in pair]
+        soft = np.ones(17)
+        for side in sides:
+            soft[g.SIDES[side]] = cfg.press_gain
+        touches = {s["side"]: Touch(body, cfg, s["side"], limit, (references or {}).get(f"{s['along']:+.2f}")) for s in pair}
+        push, peak = dict.fromkeys(sides, 0.0), dict.fromkeys(sides, 0.0)
+        wanted = cfg.press_push if np.isfinite(limit) else 0.0
+
+        def guard(q, q_des, kp):
+            most, blocked = 0.0, False
+            for side, touch in touches.items():
+                force, _ = touch(q, q_des, kp)
+                if wanted and touch.contact is not None:
+                    push[side] = min(wanted, push[side] + wanted * 0.02 / 0.5)
+                    player.extra[g.SIDES[side]] = -body.contact(side, q)[3][2, g.SIDES[side]] * push[side]
+                peak[side] = max(peak[side], force + push[side])
+                most, blocked = max(most, force + push[side]), blocked or force + push[side] > limit
+            return most, blocked
+
+        before = truth() if truth else None
+        player.move(there, label=f"approach {name}")
+        try:
+            outcome = player.move(down, label=f"press {name}", speed=cfg.press_speed, gain=soft, guard=guard, settle=0.3)
+            player.hold(hold, label=f"hold {name}", gain=soft)
+            state = player.robot.state()[0]
+            ends = {side: touch.lowest(state) for side, touch in touches.items()}
+            after = truth() if truth else None
+            for step in range(15, -1, -1):                        # take the push off over 0.3 s
+                player.extra *= step / (step + 1)
+                player.hold(0.02, label=f"hold {name}", gain=soft)
+        finally:
+            player.extra[:] = 0.0
+        player.back_to(there[-1], label=f"lift {name}", gain=soft)
+        player.move(back, label=f"back {name}")
+        for s in pair:
+            touch, (end, where) = touches[s["side"]], ends[s["side"]]
+            result = {"along": s["along"], "side": s["side"],
+                      "outcome": "force limit" if outcome == "guard" else "end of travel",
+                      "contact_cm": None if touch.contact is None else round(100 * touch.contact, 1),
+                      "end_cm": round(100 * end, 1), "peak_force_n": round(peak[s["side"]], 1)}
+            if truth:
+                inward = lambda point: (point[0] - cfg.standoff) * np.cos(np.radians(cfg.yaw_deg)) - TRAY["rim_width"]
+                met = None if touch.where is None else round(100 * before(inward(touch.where)), 1)
+                result.update(sim_true_contact_cm=met, sim_true_end_cm=round(100 * after(inward(where)), 1))
+            results.append(result)
+    return results
+
+
 def add_scene(cfg):
     """Scene builder for the simulation: two trays and a hinged stand-in for the slab."""
     def scene(root):
@@ -858,6 +934,8 @@ def parse(argv):
     what.add_argument("--slab-on-top", type=float, default=None, metavar="METRES", help="The slab still lies on the rims and may "
                       "hang this far over the tray's edge towards the robot: arms keep clear of where it may be, except to sweep it")
     what.add_argument("--force", type=float, default=20.0, help="Force at which a press stops, newtons")
+    what.add_argument("--together", action="store_true", help="pass, probe: both arms at once at each pair of mirrored "
+                      "press points, instead of one wrist at a time")
     what.add_argument("--press-push", type=float, default=0.0, help="Downward force added through the arm's torques once "
                       "the slab is met, newtons (0: the arm's stiffness alone presses); counts towards --force")
     what.add_argument("--probe-force", type=float, default=6.0, help="probe: force at which a touch stops, newtons")
@@ -1036,6 +1114,9 @@ def main(argv=None):
                 recording = {"signature": signature(cfg), "points": {f"{r['along']:+.2f}": r.pop("free_air") for r in results}}
                 reference_file.write_text(json.dumps(recording))
                 print(f"Free-air reference saved: {reference_file.name}")
+        elif cfg.together:
+            limit, hold = (cfg.probe_force, 0.0) if cfg.command == "probe" else (cfg.force, cfg.hold)
+            results = run_pass_together(player, body, Checker(scene, cfg), cfg, layout, pause, limit, hold, references)
         elif cfg.command == "probe":
             results = run_pass(player, body, cfg, layout, pause, cfg.probe_force, 0.0, references)
         else:
