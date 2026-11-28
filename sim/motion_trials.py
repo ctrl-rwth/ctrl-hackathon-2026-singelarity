@@ -17,6 +17,8 @@ MOTIONS = ("park", "press", "sweep", "pivot")
 PALM_MOTIONS = ("palm-sweep", "surface-drag", "palm-first", "palm-slide", "palm-tuck")
 FRONT_MOTIONS = (*PALM_MOTIONS, "front-edge-push", "front-edge-glide", "front-face-glide")
 END_GLIDES = ("end-edge-glide", "end-edge-steer")
+END_FIXTURES = ("caught-end", "caught-both-ends")
+END_MOTIONS = ("push-only", "push-or-pat", "push-and-tuck", "end-palm-tap", *END_GLIDES)
 
 
 def attempt(gym, renderer, motion, decisions):
@@ -58,9 +60,8 @@ def attempt(gym, renderer, motion, decisions):
 
 
 def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False, matched_idle=False, front_distance=.60625, end_distance=.98):
-    end = kind == "caught-end" or motion in ("push-only", "push-or-pat", "push-and-tuck", *END_GLIDES)
-    stance = stance or ("left-end" if end else "front")
-    gym = FrontGym(1.4, camera_background=True, gentle=stance!="front" and motion not in (*END_GLIDES, "palm-slide"), stance=stance, end_distance=end_distance, standing=standing, front_distance=front_distance)
+    stance = stance or ("left-end" if kind in END_FIXTURES or motion in END_MOTIONS else "front")
+    gym = FrontGym(1.4, camera_background=True, gentle=stance!="front" and motion not in (*END_GLIDES, "palm-slide", "end-palm-tap"), stance=stance, end_distance=end_distance, standing=standing, front_distance=front_distance)
     set_rim_test_solver(gym.model)
     row = dict(seed=seed, family=kind, stance=stance, base="standing" if standing else "fixed", motion=motion, start_range="wide" if wide else "standard", completed=False)
     if stance == "front":
@@ -72,15 +73,16 @@ def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False,
         row["start"] = gym.score()
         start_time = gym.data.time
         with mujoco.Renderer(gym.model, height=360, width=540) as renderer:
-            if motion in (*FRONT_MOTIONS, *END_GLIDES):
+            if motion in (*FRONT_MOTIONS, *END_GLIDES, "end-palm-tap"):
                 row["actions"] = []
-                if motion in PALM_MOTIONS:
+                if motion in (*PALM_MOTIONS, "end-palm-tap"):
                     drag = motion != "palm-sweep"
-                    encoder_slide = motion in ("palm-slide", "palm-tuck")
+                    encoder_slide = motion in ("palm-slide", "palm-tuck", "end-palm-tap")
                     with preshaped_hands(gym, flat=encoder_slide) if drag else nullcontext():
                         palm_sweep(gym, renderer, decisions, row["actions"], follow_surface=drag,
                                    plan_clearance=encoder_slide or motion=="palm-first",
-                                   encoder_slide=encoder_slide, finish_tuck=motion=="palm-tuck")
+                                   encoder_slide=encoder_slide, finish_tuck=motion=="palm-tuck",
+                                   finish_end_tap=motion=="end-palm-tap")
                 else:
                     front_edge_push(gym, renderer, decisions, row["actions"],
                                     incremental_approach=motion in ("front-edge-glide", "front-face-glide", *END_GLIDES),
@@ -113,6 +115,7 @@ def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False,
     row["accepted_thumb_Ns"] = gym.joint_guard.contact_impulse[2].round(3).tolist()
     final = row.get("final", {})
     row["in_cavity"] = bool(row["completed"] and final.get("outcome") in ("seated","near edge up"))
+    row["seated_after_release"] = bool(row["completed"] and final.get("strict_seat"))
     ready = any(action.get("result") == "ready to press" for action in row.get("actions", []))
     row["ready_on_rails"] = bool(row["completed"] and ready and final.get("aligned") and final.get("outcome") == "on top")
     if standing:
@@ -127,6 +130,7 @@ def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False,
                     raise RuntimeError("Passive comparison did not reproduce the initial pose")
                 gym.advance(ticks)
                 row["matched_idle"] = gym.score()
+                row["seat_gained_vs_idle"] = bool(row["seated_after_release"] and not row["matched_idle"]["strict_seat"])
             except JointStop as exc:
                 row["matched_idle_stop"] = str(exc)
     return row
@@ -137,8 +141,8 @@ def main():
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--seeds", type=int, default=1)
     parser.add_argument("--decisions", type=int, default=12)
-    parser.add_argument("--motions", choices=(*MOTIONS, *FRONT_MOTIONS, *END_GLIDES, "push-only", "push-or-pat", "push-and-tuck"), nargs="+", default=MOTIONS)
-    parser.add_argument("--families", choices=(*KINDS, "caught-end", "caught-near"), nargs="+", default=KINDS)
+    parser.add_argument("--motions", choices=(*MOTIONS, *FRONT_MOTIONS, *END_MOTIONS), nargs="+", default=MOTIONS)
+    parser.add_argument("--families", choices=(*KINDS, *END_FIXTURES, "caught-near"), nargs="+", default=KINDS)
     parser.add_argument("--stance", choices=("front", "left-end", "right-end"))
     parser.add_argument("--matched-idle", action="store_true", help="Replay each start with hands parked for the same number of accepted physics ticks")
     parser.add_argument("--wide-starts", action="store_true", help="Use the RL any-stance training ranges with the selected G1 stance")
@@ -150,11 +154,12 @@ def main():
         parser.error("End distance must be positive and finite")
     if not np.isfinite(args.front_distance) or args.front_distance <= 0:
         parser.error("Front distance must be positive and finite")
-    end_motion = any(m.startswith("push-") or m in END_GLIDES for m in args.motions)
+    end_motion = any(m in END_MOTIONS for m in args.motions)
+    end_fixture = any(family in END_FIXTURES for family in args.families)
     if (set(FRONT_MOTIONS)-{"palm-slide"}).intersection(args.motions) and (
-            end_motion or "caught-end" in args.families or args.stance in ("left-end","right-end")):
+            end_motion or end_fixture or args.stance in ("left-end","right-end")):
         parser.error("Run long-side palm skills from the front stance")
-    if args.stance == "front" and (end_motion or "caught-end" in args.families):
+    if args.stance == "front" and (end_motion or end_fixture):
         parser.error("Short-end skills and fixtures require an end stance")
     if "caught-near" in args.families and (args.stance in ("left-end", "right-end") or end_motion):
         parser.error("The caught near-edge fixture requires the front stance")
@@ -163,7 +168,8 @@ def main():
     for seed in range(args.seed, args.seed+args.seeds):
         for family in args.families:
             for motion in args.motions:
-                print(json.dumps(trial(seed, family, motion, args.decisions, args.stance or ("left-end" if family=="caught-end" or end_motion else "front"), standing=not args.fixed_base, wide=args.wide_starts, matched_idle=args.matched_idle, front_distance=args.front_distance, end_distance=args.end_distance)), flush=True)
+                stance = args.stance or ("left-end" if family in END_FIXTURES or end_motion else "front")
+                print(json.dumps(trial(seed, family, motion, args.decisions, stance, standing=not args.fixed_base, wide=args.wide_starts, matched_idle=args.matched_idle, front_distance=args.front_distance, end_distance=args.end_distance)), flush=True)
 
 
 if __name__ == "__main__":

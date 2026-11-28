@@ -7,7 +7,7 @@ from .edge_approach import approach_face
 from .palm_clearance import SlabClearance
 
 
-def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=None, audit_contact=False, face_contact=False):
+def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=None, audit_contact=False, face_contact=False, ticks=400):
     # Keep the servo preload from the descent. Re-solving an absolute
     # wrist pose under load can rewind the shoulders before the palms advance.
     stalls = 0
@@ -80,7 +80,7 @@ def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=
                 break
         waypoints.append(gym.data.ctrl.copy())
         impulse = np.zeros((2,3)) if audit_contact else None
-        gym.move_joints(command, 400, increment=.035, slab_impulse=impulse)
+        gym.move_joints(command, ticks, increment=.035, slab_impulse=impulse)
         travel = np.sum(directions*(gym.data.site_xpos[gym.palms] - positions), axis=1)
         trace.append(dict(planned_mm=np.round(1000*np.array(planned),1).tolist(),
                           actual_mm=np.round(1000*travel,1).tolist()))
@@ -171,7 +171,7 @@ def approach_slide(gym, grid, hover, joints, waypoints, active, row):
         row["result"] = "hover unreachable"
 
 
-def execute_slide(gym, renderer, grid, points, heights, hover, joints, center, yaw, target, active, row, *, refresh_depth=False, finish_tuck=False):
+def execute_slide(gym, renderer, grid, points, heights, hover, joints, center, yaw, target, active, row, *, refresh_depth=False, finish_tuck=False, finish_end_tap=False):
     approach = []
     approach_slide(gym, grid, hover, joints, approach, active, row)
     if "result" not in row and refresh_depth:
@@ -191,15 +191,26 @@ def execute_slide(gym, renderer, grid, points, heights, hover, joints, center, y
         before = gym.joint_guard.contact_impulse.copy()
         descent, gaps = lower_palms(gym, contact_grid, active, row)
         row["phase"] = "correct"
-        xy = gym.data.site_xpos[gym.palms,:2]
-        c, s = np.cos(yaw), np.sin(yaw)
-        local = (xy-center) @ np.array([[c,-s],[s,c]])
-        correction = np.column_stack((target+local-xy, np.zeros(2)))
-        if finish_tuck:
-            correction[:] = [0., .045, -.015]
-            row["tuck_direction_mm_xyz"] = [0, 45, -15]
-        correct_with_palms(gym, contact_grid, correction, gaps, descent, active, row,
-                           max_steps=12 if finish_tuck else 6)
+        if finish_end_tap:
+            row["tap_steps"] = []
+            if np.all(gaps[:,0] < .005):
+                palm = gym.data.site_xpos[gym.palms].copy()
+                down = np.array([[0., 0., -1.]]*2)
+                ticks = round(.2 / gym.model.opt.timestep)
+                slide_palms(gym, palm + .009*down, down, descent, row["tap_steps"], max_steps=1,
+                            grid=contact_grid, audit_contact=True, ticks=ticks)
+            else:
+                row["result"] = "paired palm contact missed"
+        else:
+            xy = gym.data.site_xpos[gym.palms,:2]
+            c, s = np.cos(yaw), np.sin(yaw)
+            local = (xy-center) @ np.array([[c,-s],[s,c]])
+            correction = np.column_stack((target+local-xy, np.zeros(2)))
+            if finish_tuck:
+                correction[:] = [0., .045, -.015]
+                row["tuck_direction_mm_xyz"] = [0, 45, -15]
+            correct_with_palms(gym, contact_grid, correction, gaps, descent, active, row,
+                               max_steps=12 if finish_tuck else 6)
         impulse = gym.joint_guard.contact_impulse-before
         row["contact_peak_N"] = gym.peak_hand.round(2).tolist()
         row["palm_impulse_Ns"] = impulse[1].round(3).tolist()

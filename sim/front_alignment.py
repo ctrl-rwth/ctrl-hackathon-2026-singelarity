@@ -86,7 +86,7 @@ class FrontGym(G1Scene):
             raise RuntimeError("MuJoCo warning")
 
     def reset_case(self, rng, kind, *, wide=False):
-        for _ in range(40):
+        for _ in range(1 if kind == "caught-both-ends" else 40):
             self.joint_guard.reset()
             mujoco.mj_resetData(self.model, self.data)
             q = self.model.joint("slab_free").qposadr[0]
@@ -98,6 +98,10 @@ class FrontGym(G1Scene):
                 z = self.rim-.116 + .605*abs(np.sin(tilt)) + .058*np.cos(tilt)
                 self.data.qpos[q:q+7] = [*(self.target+[along, across]), z,
                                          np.cos(tilt/2), 0, np.sin(tilt/2), 0]
+            elif kind == "caught-both-ends":
+                # Reproduce the centered release from the rim mechanics bench.
+                half_depth = self.model.geom("panel_1_long_rail_1").size[2]
+                self.data.qpos[q:q+7] = [*self.target, self.rim + .025 - half_depth, 1., 0., 0., 0.]
             elif kind == "caught-near":
                 tilt = rng.uniform(.26, .34)
                 offset = [rng.uniform(-.005, .005), rng.uniform(-.025, -.004)]
@@ -117,9 +121,16 @@ class FrontGym(G1Scene):
             if self.joint_guard.standing:
                 self.joint_guard.standing.initialize(self.data)
             mujoco.mj_forward(self.model, self.data)
-            self.advance(500)
+            self.advance(2500 if kind == "caught-both-ends" else 500)
             expected = {"caught-end": "in, one end up", "caught-near": "near edge up"}.get(kind, "on top")
-            if self.score()["outcome"] == expected and not any(self.touching()):
+            score = self.score()
+            if kind == "caught-both-ends":
+                left, middle, right = score["section_peak_above_rim_mm"]
+                valid = (score["outcome"] == "seated" and not score["strict_seat"]
+                         and max(left, right) < 20. and min(left, right) > 5. and abs(middle) < 2.)
+            else:
+                valid = score["outcome"] == expected
+            if valid and not any(self.touching()):
                 self.ik.qpos[:] = self.data.qpos
                 self.park = self.data.ctrl.copy()
                 self.orientation = np.tile(np.array([[0.,0.,1.],[0.,-1.,0.],[1.,0.,0.]]), (2,1,1))

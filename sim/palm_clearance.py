@@ -144,7 +144,7 @@ def _palm_down_angles(gym, grid, hand):
             for yaw in (0., -.9, .9, -2., 2.)]
 
 
-def plan_contact(gym, grid, hand, xy, surface, *, check_hover=False):
+def plan_contact(gym, grid, hand, xy, surface, *, check_hover=False, palm_only=False):
     base = gym.orientation[hand]
     best = None
     angles = itertools.product((0., -.8, .8, -1.45, 1.45),
@@ -183,6 +183,8 @@ def plan_contact(gym, grid, hand, xy, surface, *, check_hover=False):
         if check_hover and (grid.near_fixture(gym.model, gym.ik, hand) is not None
                             or grid.gaps(gym.ik, hand, protected_only=True)[1] < .012):
             continue
+        if palm_only and (abs(palm) > .006 or other-palm < .012 or grid.face_obstruction(gym.ik, hand)):
+            continue
         error = np.linalg.norm(gym.ik.site_xpos[gym.palms[hand]]-goal)
         cost = 3*max(.010-(other-palm), 0.) + abs(palm+.001) + error + hover_error
         if best is None or cost < best[0]:
@@ -194,25 +196,27 @@ def plan_contact(gym, grid, hand, xy, surface, *, check_hover=False):
     return best
 
 
-def choose_slide_patches(gym, grid, points, z, xy, surface, plans, frame):
+def choose_slide_patches(gym, grid, points, z, xy, surface, plans, frame, *, end_tap=False):
     # Vary each palm patch independently along the visible near edge.
     # A patch can be reachable even when the adjacent wrist or elbow
     # would hit the overhang first.
     local_points = (points-gym.target) @ frame
+    spans = (.075, .13, .18) if end_tap else (.13, .27)
+    insets = (.012, .035, .065) if end_tap else (.035, .10, .16)
     for hand, side in enumerate((-1, 1)):
-        for span in (.13, .27):
+        for span in spans:
             x = side*span
             band = np.abs(local_points[:,0]-x) < .035
             if band.sum() < 30:
                 continue
             edge = np.percentile(local_points[band,1], 4)
-            for inset in (.035, .10, .16):
+            for inset in insets:
                 patch = gym.target + np.array([x, edge+inset]) @ frame.T
                 values = z[np.linalg.norm(points-patch, axis=1)<.035]
                 if len(values) < 8:
                     continue
                 height = np.median(values)
-                plan = plan_contact(gym, grid, hand, patch, height, check_hover=True)
+                plan = plan_contact(gym, grid, hand, patch, height, check_hover=True, palm_only=end_tap)
                 if plan is not None and (plans[hand] is None or plan[0] < plans[hand][0]):
                     plans[hand] = plan
                     xy[hand] = patch
