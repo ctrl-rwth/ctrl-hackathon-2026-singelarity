@@ -318,27 +318,26 @@ def policy_outputs(policy):
 
 
 def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=False, confidence=0.5, history=None,
-           max_length=None):
+           max_length=None, corner_heights=None):
     """One decision from a measured slab pose. Returns a dict: the sweep in the tray block's
     frame, whether it is a drag on top or a push on the side, and whether pressing should start
     instead (`press`: the pose already satisfies ready_to_press).
 
     A two-hand policy (8 outputs, or 5 with the fifth above zero) gives "sweeps" instead: a
     list of two such dicts, the left hand's first, each with "acts" (False: that hand stays up).
-    "action" is the policy's raw answer; a 12-input policy wants its first four numbers back as
+    "action" is the policy's raw answer; a 12- or 16-input policy wants its first four numbers back as
     part of `history` at the next call (see observation()).
 
-    `confidence` is only used by policies that take six numbers (see observation()).
-
-    By default the sweep is the policy's most likely one, so the same pose gives the same sweep.
-    With `sample` it is drawn from the policy's distribution, which keeps a sweep that changed
-    nothing from simply being repeated. In simulation the two did equally well for the policy
-    trained for 2.0 million steps (53 and 52 of 96 starts); sampling helped an early one (31
-    against 24)."""
+    `confidence` is only used by policies that take six numbers; `corner_heights` (4 heights in m:
+    near_L, near_R, far_L, far_R) is used by 9- or 16-input 3D-aware policies."""
     offset, yaw = np.array([along, across], float), wrap(yaw)
     inputs = policy_inputs(policy)
-    seen = observation(offset, yaw, sweeps_left, confidence if inputs == 6 else None,
-                       (history or NO_HISTORY) if inputs == 12 else None)
+    seen = observation(
+        offset, yaw, sweeps_left,
+        confidence if inputs == 6 else None,
+        (history or NO_HISTORY) if inputs in (12, 16) else None,
+        (corner_heights if corner_heights is not None else np.zeros(4)) if inputs in (9, 16) else None,
+    )
     action = np.asarray(policy.predict(seen, deterministic=not sample)[0], float)
     names = ("x", "y", "height_above_rim", "heading", "length", "on_top")
     outputs = policy_outputs(policy)

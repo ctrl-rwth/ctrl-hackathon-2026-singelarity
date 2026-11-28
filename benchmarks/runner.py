@@ -531,6 +531,8 @@ def run_curriculum_setting(
             if prev_pose is None
             else (last_act, np.array(pose[:2]) - np.array(prev_pose[:2]), pose[2] - prev_pose[2])
         )
+        ch_now = measure_corner_heights_cm(robot.model, robot.data, edge_reader, seated_z, tray1_center)
+        corners_m = (ch_now["near_L"] / 100.0, ch_now["near_R"] / 100.0, ch_now["far_L"] / 100.0, ch_now["far_R"] / 100.0)
         choice = slab_policy.decide(
             active_pol,
             *pose,
@@ -538,6 +540,7 @@ def run_curriculum_setting(
             sample=use_sample,
             history=hist,
             max_length=max_length,
+            corner_heights=corners_m,
         )
         if "x" in choice:
             sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
