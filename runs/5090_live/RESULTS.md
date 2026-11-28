@@ -23,10 +23,11 @@ Single MuJoCo world with PD-controlled Unitree G1 + Inspire hands physically pus
 ## 2. CPU `slab_env.py` Benchmark (30 unseen trials, `seed=200..209`)
 | Policy | Overall | `toward` | `diagonal` | `along` | Notes |
 |---|---:|---:|---:|---:|---|
-| `v2_single_ready_iter75.npz` | **25/30 (83%)** | **10/10 (100%)** | **10/10 (100%)** | **5/10 (50%)** | Current #1; 100% on toward & diagonal |
+| `v3_single_tight_pull_iter125.npz` | **26/30 (87%)** | **10/10 (100%)** | 9/10 (90%) | **7/10 (70%)** | New #1 CPU; `--pull-back` + tight `+0.5 cm` |
+| `v2_single_ready_iter75.npz` | 25/30 (83%) | **10/10 (100%)** | **10/10 (100%)** | 5/10 (50%) | 6/6 (100%) zero-abort Level B |
 | `v2_single_ready_iter50.npz` | 22/30 (73%) | **10/10 (100%)** | 7/10 (70%) | 5/10 (50%) | **18/18 (100%) Level B** across $\mu \in \{1.15, 1.38, 1.60\}$ |
 | `v2_bi_ready_iter100.npz` | 22/30 (73%) | 9/10 (90%) | 9/10 (90%) | 4/10 (40%) | 11% bimanual |
-| `v2_bi_ready_iter75.npz` | 20/30 (67%) | **10/10 (100%)** | 6/10 (60%) | 4/10 (40%) | 2/6 Level B (wrist-guard aborts) |
+| `v2_s2_seam_iter50.npz` (Scenario 2, 10 trials) | **4/10 (40%)** | — | — | — | `--filled-tray --stance any --bimanual` (68% bimanual) |
 | `s1_iter100.npz` (v1 baseline, 18 trials) | 12/18 (67%) | 6/6 (100%) | 3/6 (50%) | 3/6 (50%) | horizon 10, no `--ready-reward` |
 
 ## 3. Level B Friction Robustness (`v2_single_ready_iter50.npz`, 6 starts × 3 frictions = **18/18 = 100%**)

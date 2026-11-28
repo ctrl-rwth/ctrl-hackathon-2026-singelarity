@@ -200,8 +200,10 @@ def main():
     parser.add_argument("--yaw-deg", type=float, default=5.0, help="Initial slab yaw (deg)")
     parser.add_argument("--sweeps", type=int, default=10, help="Max sweeps to execute")
     parser.add_argument("--no-finish-press", action="store_true", help="Skip the finishing press pass when aligned")
-    parser.add_argument("--press-passes", type=int, default=2, help="Number of G1 finishing press passes when aligned")
+    parser.add_argument("--press-passes", type=int, default=1, help="Number of G1 finishing press passes when aligned")
     parser.add_argument("--press-force", type=float, default=35.0, help="Finishing press force limit (N)")
+    parser.add_argument("--overpress", type=float, default=0.02, help="Finishing press depth below rim (m)")
+    parser.add_argument("--inward", type=float, default=0.06, help="Finishing press inward distance from near inner face (m)")
     parser.add_argument("--friction", type=float, default=SLAB_TRAY_FRICTION, help="Timber tray friction mu")
     parser.add_argument("--suite", action="store_true", help="Run a 6-start Level B benchmark (toward, diagonal, along)")
     parser.add_argument("--out", type=Path, default=REPO / "runs/rerun/level-b-g1.rrd")
@@ -214,7 +216,8 @@ def main():
     import press
     import slab_policy
 
-    cfg = press.parse(["sweep", "--model-dir", args.model_dir])
+    cfg = press.parse(["sweep", "--model-dir", args.model_dir,
+                       "--overpress", str(args.overpress), "--inward", str(args.inward)])
     directory = g.model_directory(cfg.model_dir)
     wrist = g.Body(directory, cfg.face)
     hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)
