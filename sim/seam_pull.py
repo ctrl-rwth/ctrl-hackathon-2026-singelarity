@@ -9,16 +9,17 @@ import mujoco
 import numpy as np
 
 from .g1_scene import G1Scene, RIM, add_robot, run_demo
-from .panel_scene import ASSETS, scene_xml, vec
+from .panel_scene import ASSETS, SLAB_TRAY_FRICTION, scene_xml, vec
 from .reach_demo import model_directory
 
 TARGET = "panel_2"
+BATT_FRICTION = 0.8  # Provisional sliding coefficient on installed insulation.
 DURATION = 7.0
 LOOKAT = (0.0, 0.12, 0.72)
 CAMERA = (2.9, 150, -35)
 
 
-def add_installed_slab(scene, height_in_tray):
+def add_installed_slab(scene, height_in_tray, friction):
     """A seated batt has a supported base and the same compressible surface cells."""
     world = scene.find("worldbody")
     fill = deepcopy(world.find("body[@name='slab']"))
@@ -32,6 +33,8 @@ def add_installed_slab(scene, height_in_tray):
             node.set("name", "installed_" + node.get("name"))
         if node.tag == "geom":
             # Contacts with the loose slab and robot. The backing supports the fixed base.
+            node.set("priority", "1")
+            node.set("friction", f"{friction} .01 .001")
             node.set("contype", "8")
             node.set("conaffinity", "6")
     world.find("body[@name='panel_1']").append(fill)
@@ -43,8 +46,11 @@ def add_installed_slab(scene, height_in_tray):
     skins.append(skin)
 
 
-def build(directory):
-    xml = scene_xml(RIM, adjacent=True)
+def build(directory, *, slab_model="biaxial", wood_friction=SLAB_TRAY_FRICTION,
+          batt_friction=BATT_FRICTION):
+    if not np.isfinite(batt_friction) or batt_friction <= 0:
+        raise ValueError("Batt friction must be positive and finite")
+    xml = scene_xml(RIM, adjacent=True, slab_model=slab_model, slab_tray_friction=wood_friction)
     world = xml.find("worldbody")
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     near_y = dims["outer_width"]
@@ -52,7 +58,7 @@ def build(directory):
     half_depth = dims["cavity_depth"] / 2
     slab.set("pos", vec((0, 0, RIM + half_depth + 0.002)))
     world.find("body[@name='slab_handle']").set("pos", slab.get("pos"))
-    add_installed_slab(xml, dims["outer_depth"] / 2 - half_depth)
+    add_installed_slab(xml, dims["outer_depth"] / 2 - half_depth, batt_friction)
     add_robot(xml, directory)
     pelvis = world.find("body[@name='pelvis']")
     height = float(pelvis.get("pos").split()[2])
@@ -149,8 +155,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir")
     parser.add_argument("--watch", choices=("wait", "pull"))
+    parser.add_argument("--wood-friction", type=float, default=SLAB_TRAY_FRICTION)
+    parser.add_argument("--batt-friction", type=float, default=BATT_FRICTION)
     args = parser.parse_args()
-    model = build(model_directory(args.model_dir))
+    model = build(model_directory(args.model_dir), wood_friction=args.wood_friction,
+                  batt_friction=args.batt_friction)
     if args.watch:
         run_demo(SeamPull(model, args.watch), False, DURATION, "Across-seam pull", LOOKAT, CAMERA)
     else:

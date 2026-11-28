@@ -389,3 +389,18 @@ the start by ±1 cm across the seam, checks support on both rims and the
 installed batt, and tracks five visible-edge samples on the loose batt.
 The hold score requires the whole batt to fit the near tray, contact its
 backing and stay clear of the robot for the final second.
+
+The seam task uses the `biaxial` slab model. Each lengthwise section has two
+outer hinges for bending across the width. The other tasks retain their
+existing slab models. Compare the measured overhangs and center dent, then
+run the passive edge and drag checks with:
+
+```bash
+.venv/bin/python -m sim.check_slab --slab-model biaxial
+.venv/bin/python -m sim.seam_physics
+```
+
+Use `--wood-friction` and `--batt-friction` with `sim.seam_pull` to vary the
+loose slab’s contact with the wood and the installed batt. The defaults of
+1.4 and 0.8 are provisional. The drag check reports the force at 5 mm of
+center-of-mass travel during a 2 N/s horizontal force ramp.

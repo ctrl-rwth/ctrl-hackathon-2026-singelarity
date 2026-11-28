@@ -54,9 +54,10 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model="
         ET.SubElement(skin, "bone", body=name, bindpos=f"{x} {y} 0", bindquat="1 0 0 0",
                       vertid=values(ids), vertweight=values(weights[ids]))
 
-    if slab_model not in ("coupled-strips", "legacy"):
+    if slab_model not in ("coupled-strips", "biaxial", "legacy"):
         raise ValueError(f"Unknown slab model {slab_model}")
-    split = slab_model == "coupled-strips"
+    biaxial = slab_model == "biaxial"
+    split = slab_model != "legacy"
     if split and tendons is None:
         raise ValueError("Adjacent bending strips require a tendon section")
 
@@ -67,14 +68,21 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model="
         y = (lane - 1) * width
         if direction:
             parent = ET.SubElement(parent, "body", name=f"section_{tag}", pos=f"{direction * length} 0 0")
-            # Each strip carries one third of the original lengthwise stiffness.
-            stiffness = BENDING_RIGIDITY / length / (3 if split else 1)
-            damping = STRIP_DAMPING if split else BEND_DAMPING
+            chains = 3 if slab_model == "coupled-strips" else 1
+            stiffness = BENDING_RIGIDITY / (length * chains)
+            damping = 3 * STRIP_DAMPING / chains if split else BEND_DAMPING
             ET.SubElement(parent, "joint", name=f"bend_{index}_{lane}", type="hinge", axis="0 1 0",
                           pos=f"{-direction * length / 2} 0 0", stiffness=str(stiffness),
                           damping=str(damping), limited="true", range="-.96 .96" if split else "-55 55")
         elif y:
             parent = ET.SubElement(parent, "body", name=f"section_{tag}", pos=f"0 {y} 0")
+            if biaxial:
+                # Widthwise EI for this slice, assuming the same bending rigidity
+                # per unit breadth in both directions until crosswise data exist.
+                k = BENDING_RIGIDITY * length / (PADS_ACROSS * width**2)
+                ET.SubElement(parent, "joint", name=f"cross_{tag}", type="hinge",
+                              axis="1 0 0", pos=f"0 {-y/2} 0", range="-.96 .96",
+                              stiffness=str(k), damping=str(k * .12))
         # Slab elements contact the tray and external objects, including a test load.
         contact = dict(type="box", material="insulation", contype="2", conaffinity="1",
                        friction=".8 .01 .001", solref=".01 1")
@@ -107,16 +115,26 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model="
                               armature=str(PAD_ARMATURE if split else 0.))
                 ET.SubElement(pad, "geom", name=f"pad_surface_{tag}", size=f"{length/2} {pad_width/2} {depth*.21}",
                               pos=f"0 0 {depth*.29}", mass=str(mass * .15 / n_pads), **contact)
+        if biaxial and lane == 1:
+            for outer_lane in (0, 2):
+                section(parent, index, lane=outer_lane)
         return parent
 
-    for lane in (range(3) if split else [1]):
+    for lane in (range(3) if split and not biaxial else [1]):
         anchor = section(body, center, lane=lane)
         for direction in (-1, 1):
             parent = anchor
             for offset in range(1, center + 1):
                 parent = section(parent, center + direction * offset, direction, lane)
 
-    if split:
+    if biaxial:
+        # Penalize abrupt changes of cross-slope between adjacent slices.
+        for i in range(1, SEGMENTS):
+            for lane in (0, 2):
+                spring = ET.SubElement(tendons, "fixed", stiffness="5", damping=".35", springlength="0")
+                for row, coef in ((i, 1), (i - 1, -1)):
+                    ET.SubElement(spring, "joint", joint=f"cross_{row}_{lane}", coef=str(coef))
+    elif split:
         # Adjacent lanes resist differences in curvature. Uniform bending of
         # all three leaves these differential springs unloaded.
         for i in range(SEGMENTS):
