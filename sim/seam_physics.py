@@ -97,8 +97,9 @@ if __name__ == "__main__":
     cases = [
         ("coupled-strips", SLAB_TRAY_FRICTION, BATT_FRICTION),
         ("biaxial", SLAB_TRAY_FRICTION, BATT_FRICTION),
-        ("biaxial", SLAB_TRAY_FRICTION / 2, BATT_FRICTION),
-        ("biaxial", SLAB_TRAY_FRICTION, BATT_FRICTION / 2),
+        ("biaxial-firm", SLAB_TRAY_FRICTION, BATT_FRICTION),
+        ("biaxial-firm", SLAB_TRAY_FRICTION / 2, BATT_FRICTION),
+        ("biaxial-firm", SLAB_TRAY_FRICTION, BATT_FRICTION / 2),
     ]
     for model, wood, batt in cases:
         sag, force = probe(directory, model, wood, batt)

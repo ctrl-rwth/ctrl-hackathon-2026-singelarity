@@ -48,7 +48,7 @@ def free_rebound(dims, slab_model):
     model = mujoco.MjModel.from_xml_string(ET.tostring(xml, encoding="unicode"))
     data = mujoco.MjData(model)
     for i in range(SEGMENTS // 2 + 1, SEGMENTS):
-        for lane in ([1] if slab_model == "biaxial" else range(3)):
+        for lane in ([1] if slab_model in ("biaxial", "biaxial-firm") else range(3)):
             data.qpos[model.joint(f"bend_{i}_{lane}").qposadr[0]] = .07
     mujoco.mj_forward(model, data)
     initial = data.site("tip").xpos[2]
@@ -87,5 +87,5 @@ def run(slab_model="coupled-strips"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--slab-model", choices=("coupled-strips", "biaxial"), default="coupled-strips")
+    parser.add_argument("--slab-model", choices=("coupled-strips", "biaxial", "biaxial-firm"), default="biaxial-firm")
     raise SystemExit(run(parser.parse_args().slab_model))

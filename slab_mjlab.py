@@ -142,25 +142,30 @@ class SlabBatch:
     """slab_env.SlabEnv over `num_envs` worlds, behind RSL-RL's VecEnv interface."""
 
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
-                 seed=0, pool_size=None, nconmax=256, njmax=1024, solver=None, arm_reach=None):
+                 seed=0, pool_size=None, nconmax=256, njmax=1024, solver=None, arm_reach=None,
+                 push_only=False, no_away=False):
+        import inspect
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise)   # the model (with priorities) and its ids
         model = cpu.model
         self.num_envs, self.num_actions, self.max_episode_length = num_envs, 4, horizon
         self.device, self.stance, self.horizon, self.noise = torch.device(device), stance, horizon, noise
+        self.push_only, self.no_away = push_only, no_away
         # arm_reach: a table from tools/sweep_reach.py; each sweep is then cut where the arms stop
         self.arm_reach = ArmReach(arm_reach, self.device) if arm_reach else None
         self.cfg = {"task": "slab", "stance": stance, "horizon": horizon, "noise": noise, "rim_height": rim_height,
-                    "arm_reach": self.arm_reach.path if self.arm_reach else None}
+                    "arm_reach": self.arm_reach.path if self.arm_reach else None,
+                    "push_only": push_only, "no_away": no_away}
         self.rng = np.random.default_rng(seed)
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
         # solver: MujocoCfg overrides, e.g. {"iterations": 20, "tolerance": 1e-5}. MuJoCo's defaults
         # (100 iterations, tolerance 1e-8) are what slab_env.py uses; float32 never reaches 1e-8.
-        self.sim = Simulation(num_envs, SimulationCfg(nconmax=nconmax, njmax=njmax, graph_conditional=True,
-                                                      mujoco=MujocoCfg(timestep=model.opt.timestep, integrator="implicitfast",
-                                                                       **(solver or {}))),
-                              model=model, device=device)
+        sim_kwargs = dict(nconmax=nconmax, njmax=njmax,
+                          mujoco=MujocoCfg(timestep=model.opt.timestep, integrator="implicitfast", **(solver or {})))
+        if "graph_conditional" in inspect.signature(SimulationCfg).parameters:
+            sim_kwargs["graph_conditional"] = True
+        self.sim = Simulation(num_envs, SimulationCfg(**sim_kwargs), model=model, device=device)
         self.sim.expand_model_fields(("geom_friction", "body_mass", "body_inertia", "jnt_stiffness"))
         ids = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.long, device=self.device)
         self.slab, self.ends = cpu.slab, cpu.ends
@@ -252,9 +257,10 @@ class SlabBatch:
     def _sample_starts(self, count):
         """Slab poses drawn as SlabEnv.reset draws them: (count, 7) free-joint qpos."""
         wide = 1.6 if self.stance != "front" else 1.0
+        cases = ("diagonal", "toward", "along") if self.no_away else CASES
         out = np.zeros((count, 7))
         for i in range(count):
-            kind = self.rng.choice(CASES)
+            kind = self.rng.choice(cases)
             sign = self.rng.choice([-1, 1], size=2)
             offset = np.array([self.rng.uniform(-0.05, 0.05), self.rng.uniform(-0.06, 0.04)])
             yaw = sign[0] * np.radians(self.rng.uniform(0, 6))
@@ -372,6 +378,8 @@ class SlabBatch:
                                                                   yaw.to(torch.float64), self.stance)
         valid = reachable(self.stance, x, y) & reachable(self.stance, x + length * torch.cos(heading),
                                                          y + length * torch.sin(heading))
+        if self.push_only:
+            valid = valid & (~on_top)
         asked = length
         if self.arm_reach is not None:                               # as far as the robot's arm planner gets
             covered = self.arm_reach.covered(actions, heading, on_top)
@@ -494,7 +502,7 @@ def speed(args):
 def train(args):
     from rsl_rl.runners import OnPolicyRunner
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed, solver=args.solver,
-                      arm_reach=args.arm_reach)
+                      arm_reach=args.arm_reach, push_only=args.push_only, no_away=args.no_away)
     log_dir = Path(args.out) / time.strftime("%Y%m%d-%H%M%S")
     runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
@@ -506,7 +514,7 @@ def train(args):
 def evaluate(args):
     """One episode per world with a trained policy, or with random sweeps when no checkpoint is given."""
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed + 7, solver=args.solver,
-                      arm_reach=args.arm_reach)
+                      arm_reach=args.arm_reach, push_only=args.push_only, no_away=args.no_away)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -616,6 +624,8 @@ def main():
     parser.add_argument("--episodes", type=int, default=256, help="cpu-evaluate: episodes")
     parser.add_argument("--workers", type=int, default=8, help="cpu-evaluate: processes")
     parser.add_argument("--arm-reach", help="Table from tools/sweep_reach.py: cut each sweep where the arms stop")
+    parser.add_argument("--push-only", action="store_true", help="Disallow top drags (side pushes only)")
+    parser.add_argument("--no-away", action="store_true", help="Exclude unreachable 'away' starts from front-stance training")
     parser.add_argument("--solver", default="", help='MujocoCfg overrides, e.g. "iterations=20,ls_iterations=10,tolerance=1e-5"')
     args = parser.parse_args()
     args.solver = {k: (int(v) if k.endswith("iterations") else float(v))

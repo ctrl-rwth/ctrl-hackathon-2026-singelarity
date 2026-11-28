@@ -54,12 +54,19 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model="
         ET.SubElement(skin, "bone", body=name, bindpos=f"{x} {y} 0", bindquat="1 0 0 0",
                       vertid=values(ids), vertweight=values(weights[ids]))
 
-    if slab_model not in ("coupled-strips", "biaxial", "legacy"):
+    if slab_model not in ("coupled-strips", "biaxial", "biaxial-firm", "legacy"):
         raise ValueError(f"Unknown slab model {slab_model}")
-    biaxial = slab_model == "biaxial"
+    biaxial = slab_model in ("biaxial", "biaxial-firm")
+    firm = slab_model == "biaxial-firm"
     split = slab_model != "legacy"
     if split and tendons is None:
         raise ValueError("Adjacent bending strips require a tendon section")
+    # High-load stops from the Terra firm profile keep small-load calibration intact
+    # while preventing unrealistic folds (>7 deg/hinge) or deep hand dimples (>22 mm).
+    bend_limit = np.deg2rad(7.0)
+    bend_range = f"{-bend_limit} {bend_limit}" if firm else ("-.96 .96" if split else "-55 55")
+    pad_travel = 0.022 if firm else depth * .34
+    stop = {"solreflimit": ".005 1", "solimplimit": ".95 .99 .001"} if firm else {}
 
     n_pads = PADS_ACROSS * (3 if split else 1)
 
@@ -73,7 +80,7 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model="
             damping = 3 * STRIP_DAMPING / chains if split else BEND_DAMPING
             ET.SubElement(parent, "joint", name=f"bend_{index}_{lane}", type="hinge", axis="0 1 0",
                           pos=f"{-direction * length / 2} 0 0", stiffness=str(stiffness),
-                          damping=str(damping), limited="true", range="-.96 .96" if split else "-55 55")
+                          damping=str(damping), limited="true", range=bend_range, **stop)
         elif y:
             parent = ET.SubElement(parent, "body", name=f"section_{tag}", pos=f"0 {y} 0")
             if biaxial:
@@ -81,8 +88,8 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model="
                 # per unit breadth in both directions until crosswise data exist.
                 k = BENDING_RIGIDITY * length / (PADS_ACROSS * width**2)
                 ET.SubElement(parent, "joint", name=f"cross_{tag}", type="hinge",
-                              axis="1 0 0", pos=f"0 {-y/2} 0", range="-.96 .96",
-                              stiffness=str(k), damping=str(k * .12))
+                              axis="1 0 0", pos=f"0 {-y/2} 0", limited="true", range=bend_range,
+                              stiffness=str(k), damping=str(k * .12), **stop)
         # Slab elements contact the tray and external objects, including a test load.
         contact = dict(type="box", material="insulation", contype="2", conaffinity="1",
                        friction=".8 .01 .001", solref=".01 1")
@@ -110,9 +117,9 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model="
                     wy = np.maximum(0, 1 - np.abs(u - (col * count + count // 2 + sub)))
                     bind(pad.get("name"), x, pad_y, wx * wy * top)
                 damping = pad_stiffness * PAD_RELAXATION if split else 2.
-                ET.SubElement(pad, "joint", type="slide", axis="0 0 1", range=f"{-depth*.34} 0",
+                ET.SubElement(pad, "joint", type="slide", axis="0 0 1", limited="true", range=f"{-pad_travel} 0",
                               stiffness=str(pad_stiffness), damping=str(damping),
-                              armature=str(PAD_ARMATURE if split else 0.))
+                              armature=str(PAD_ARMATURE if split else 0.), **stop)
                 ET.SubElement(pad, "geom", name=f"pad_surface_{tag}", size=f"{length/2} {pad_width/2} {depth*.21}",
                               pos=f"0 0 {depth*.29}", mass=str(mass * .15 / n_pads), **contact)
         if biaxial and lane == 1:

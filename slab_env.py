@@ -81,7 +81,7 @@ for key in ("outer_length", "outer_width", "inner_length", "inner_width", "cavit
     assert abs(DIMS[key] - TRAY[key]) < 1e-9, f"slab_policy.TRAY['{key}'] no longer matches the measured dimensions"
 HAND = np.array([0.045, 0.045, 0.06])         # half-sizes of the block that stands in for a hand
 SPEED = 0.10                                  # sweep speed, m/s
-PUSH, PRESS = 25.0, 30.0                      # most the hand pushes sideways and downwards, newtons
+PUSH, PRESS = 25.0, 20.0                      # most the hand pushes sideways and downwards, newtons (matches press.py 20 N abort)
 RANGES = {"timber_friction": (0.4, 0.9),      # slab on the rims and walls            (unmeasured)
           "hand_friction": (0.6, 1.4),        # hand on slab                          (unmeasured)
           "mass": (0.95, 1.05),               # times 1.478 kg; the two weighed slabs differ by 5%
@@ -92,9 +92,14 @@ REWARD = {"seated": 4.0, "near edge up": 3.0, "in, one end up": 2.0, "far edge u
 SUCCESS = ("seated", "near edge up")
 
 
-def build_model(rim_height=0.798):
+def build_model(rim_height=0.798, slab_model="biaxial-firm"):
     """The team's tray scene with fixed trays, a free slab and one force-limited hand."""
-    root = panel_scene.scene_xml(rim_height)
+    root = panel_scene.scene_xml(rim_height, slab_model=slab_model)
+    # Drop explicit slab-tray contact pairs so per-episode geom_friction randomization
+    # on tray_geoms (priority 1) actually takes effect in MuJoCo and MuJoCo Warp.
+    contacts = root.find("contact")
+    if contacts is not None:
+        root.remove(contacts)
     world, equality = root.find("worldbody"), root.find("equality")
     for name in ("panel_1", "panel_2"):       # the trays do not move here: drop their joints and holders
         body = world.find(f"body[@name='{name}']")
@@ -117,8 +122,8 @@ def build_model(rim_height=0.798):
 class SlabEnv:
     """reset() puts the slab somewhere wrong; step(action) sweeps the hand once."""
 
-    def __init__(self, stance="front", rim_height=0.798, horizon=10, noise=True):
-        self.model = build_model(rim_height)
+    def __init__(self, stance="front", rim_height=0.798, horizon=10, noise=True, slab_model="biaxial-firm"):
+        self.model = build_model(rim_height, slab_model=slab_model)
         self.data = mujoco.MjData(self.model)
         self.rim, self.stance, self.horizon, self.noise = rim_height, stance, horizon, noise
         model = self.model
