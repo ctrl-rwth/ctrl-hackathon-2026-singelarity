@@ -48,4 +48,55 @@ def rising_drag(gym, renderer, budget):
     return history
 
 
-SKILLS = {"rising-drag": rising_drag, "repeated-drag": repeated_drag, "measured-retry": measured_retry}
+def offset_correction(gym, renderer, budget):
+    """Alternate end loading for large along errors, or translate with both hands."""
+    history = []
+    alternating = False
+    for step in range(budget):
+        observation = gym.survey(renderer)
+        along, across = observation[0] - gym.target
+        yaw = observation[1]
+        if step == 0:
+            alternating = abs(along) > .06 and abs(along) > abs(across)
+        if abs(along) < .013 and -.028 < across < -.005 and abs(np.degrees(yaw)) < 2:
+            gym.advance((budget-step)*900)
+            break
+        side = step % 2 if alternating else None
+        span = .28 if alternating else .19
+        history.append(gym.drag(renderer, observation=observation, contact=(span, -.19),
+                                indentation=.04, lift=.035, travel_gain=1.8, active_side=side))
+    return history
+
+
+def press_high_patches(gym, renderer, count):
+    """Press the highest visible patch in reach on each half of the near edge."""
+    history = []
+    for _ in range(count):
+        _, _, points, heights = gym.survey(renderer)
+        goals = []
+        for sign in (-1, 1):
+            candidates = []
+            for span in (.12, .22, .32):
+                for across in (-.09, -.16, -.21):
+                    xy = gym.target + [sign * span, across]
+                    nearby = np.linalg.norm(points - xy, axis=1) < .035
+                    if nearby.sum() >= 6:
+                        candidates.append(np.r_[xy, np.median(heights[nearby])])
+            goals.append(max(candidates, key=lambda p: p[2], default=None))
+        gym.peak_hand = np.zeros(2)
+        gym.peak_tray = 0.
+        for dz in (.085, -.035, -.035, .085):
+            gym.move([p + [0, 0, dz] if p is not None else None for p in goals])
+        gym.move([None, None])
+        history.append(dict(hand_targets_m=[p.tolist() if p is not None else None for p in goals],
+                            peak_hand_N=gym.peak_hand.round(1).tolist(),
+                            peak_tray_N=round(gym.peak_tray, 1)))
+    return history
+
+
+SKILLS = {
+    "offset-correction": offset_correction,
+    "rising-drag": rising_drag,
+    "repeated-drag": repeated_drag,
+    "measured-retry": measured_retry,
+}

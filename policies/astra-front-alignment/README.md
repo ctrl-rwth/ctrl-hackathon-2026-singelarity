@@ -14,3 +14,11 @@ The alignment band from the RL branch accepts up to 20 mm along error, −40 to 
 [Matched start poses, camera readings, loads and final scores](baseline.jsonl)
 
 Saved skills are registered in `sim/front_skills.py`. Select `--skill repeated-drag` for the baseline or `--skill measured-retry` to reobserve after a stroke and try another contact patch when progress stalls. Both get the same sweep budget. For a human demonstration, record the starting pose, both hands contacting the slab, withdrawal, and the slab at rest. The known tray rim provides a spatial reference. Use the recording to describe a tray-relative movement and evaluate its G1 execution against the same matched starts. Hand loads in the recording require a separate measurement.
+
+## Offset correction and two-hand finishing presses
+
+Run `python -m sim.front_alignment --skill offset-correction --seed 4 --sweeps 10 --finish-presses 4` to reproduce the four start families at timber friction 1.4. The correction skill alternates hands for a large initial offset along the tray and uses both hands for the other starts. The finishing skill samples nine visible patches per hand and presses the tallest reachable candidate on each side. The reach region is fixed relative to the tray. A missing patch parks that hand.
+
+On the toward start, the near edge remained caught after alignment. From that state, four presses left the centre 7.5 mm toward the robot after five seconds with hands withdrawn. An equal-duration parked control ended 22.8 mm toward the robot. The four presses delivered 73% of the left hand's normal impulse and 65% of the right hand's through the palm links. Thumb loads peaked at 20 and 26 N respectively, measured every 2 ms. The near edge remained raised. None of the four starts passed the strict seating check.
+
+[Watch the four presses alongside the matched parked control](../../assets/previews/astra-front-press-comparison.mp4)
