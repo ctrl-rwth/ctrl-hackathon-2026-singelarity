@@ -103,7 +103,8 @@ class SlabBatch:
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
                  seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_cut=True, cases=None,
                  drags=True, noise_model="fixed", stop_rule=False, ranges=None, stop_tolerance=None, hands=1,
-                 slab="bends", filled_tray=False, with_history=False, bimanual=False, rewards=None):
+                 slab="bends", filled_tray=False, with_history=False, bimanual=False, rewards=None,
+                 continue_on=()):
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         # slab_env builds the model (with priorities) and its ids; hands=2 adds "hand2", slab="bends"
@@ -204,7 +205,15 @@ class SlabBatch:
         # slab should count as done
         self.rewards = dict(se.REWARD) | dict(rewards or {})
         self.cfg["rewards"] = self.rewards
+        # continue_on: outcomes that do not end the episode (e.g. "near edge up" when the goal is a seated
+        # slab: the policy can still push it in). They earn nothing while the slab is in them.
+        unknown = set(continue_on) - set(OUTCOMES)
+        if unknown:
+            raise SystemExit(f"continue_on: unknown outcomes {sorted(unknown)}; known: {OUTCOMES}")
+        self.cfg["continue_on"] = tuple(continue_on)
+        self.goes_on = torch.tensor([name in continue_on for name in OUTCOMES], device=self.device)
         self.reward_of = f32([0.0] + [self.rewards.get(name, 0.0) for name in OUTCOMES[1:]])
+        self.reward_of = torch.where(self.goes_on, 0.0, self.reward_of)
         self.success_of = torch.tensor([name in se.SUCCESS for name in OUTCOMES], device=self.device)
         self.episode_length_buf = torch.zeros(num_envs, dtype=torch.long, device=self.device)
         zeros = lambda *shape: torch.zeros(shape, dtype=torch.float32, device=self.device)
@@ -613,7 +622,7 @@ class SlabBatch:
             aligned = stopped & truly                                # lined up on the rails: ready for the press
             reward = reward + torch.where(aligned, se.REWARD["near edge up"], torch.where(stopped, -1.0, 0.0))
         reward = torch.where(broken, 0.0, reward)
-        terminated = ((outcome != 0) | stopped) & ~broken
+        terminated = (((outcome != 0) & ~self.goes_on[outcome]) | stopped) & ~broken
         truncated = (self.episode_length_buf >= self.horizon) | broken
         done = terminated | truncated
         extras = {"time_outs": truncated & ~terminated, "log": {"blown_up_worlds": broken.float().mean()}}
@@ -749,7 +758,7 @@ def train(args):
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
                       filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
-                      rewards=args.rewards, horizon=args.horizon)
+                      rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on))
     # one folder for all processes (only rank 0 writes): RUN_STAMP from the launcher, else the time
     log_dir = Path(args.out) / (os.getenv("RUN_STAMP") or time.strftime("%Y%m%d-%H%M%S"))
     runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
@@ -766,7 +775,7 @@ def evaluate(args):
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
                       filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
-                      rewards=args.rewards, horizon=args.horizon)
+                      rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on))
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -900,6 +909,8 @@ def main():
     parser.add_argument("--reward", dest="rewards", action="append", default=[], metavar="OUTCOME=VALUE",
                         help='Override slab_env.REWARD, e.g. "near edge up=1" (repeatable)')
     parser.add_argument("--horizon", type=int, default=10, help="Sweeps per episode")
+    parser.add_argument("--continue-on", action="append", default=[], metavar="OUTCOME",
+                        help='An outcome that does not end the episode and earns nothing, e.g. "near edge up" (repeatable)')
     parser.add_argument("--stop-rule", action="store_true",
                         help="End an episode when ready_to_press holds for the seen pose (rewarded by the truth)")
     parser.add_argument("--solver", default="", help='MujocoCfg overrides of slab_env\'s options, e.g. "cone=elliptic,impratio=10,iterations=20"')
