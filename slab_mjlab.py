@@ -94,66 +94,35 @@ def sweep_from_action(action, offset, yaw, stance="front"):
     return start[:, 0], start[:, 1], height, torch.atan2(move[:, 1], move[:, 0]), move.norm(dim=1), on_top
 
 
-class ArmReach:
-    """How far the arms can carry a sweep, from the table tools/sweep_reach.py plans with press.plan_sweep.
-
-    covered(action, heading, on_top) interpolates the table linearly in the start point
-    (action[0], action[1]) and the heading. A sweep whose nearest table cell could not be started
-    at all gets -1: on the robot the planner refuses it and nothing happens.
-    """
-
-    def __init__(self, path, device):
-        table = np.load(path)
-        if str(table["stance"]) != "front":
-            raise SystemExit(f"{path}: only a front-stance table can be used, this one is for {table['stance']}")
-        f64 = lambda a: torch.as_tensor(np.asarray(a, float), dtype=torch.float64, device=device)
-        self.a0, self.a1, self.headings = f64(table["a0"]), f64(table["a1"]), f64(table["headings"])
-        self.covered_table = f64(table["covered"])                    # (a0, a1, heading, on_top)
-        self.path = str(path)
-
-    @staticmethod
-    def _bracket(grid, value):
-        """Lower index and weight of the upper neighbour for a value inside a sorted grid."""
-        upper = torch.searchsorted(grid, value.contiguous()).clamp(1, len(grid) - 1)
-        lower = upper - 1
-        weight = ((value - grid[lower]) / (grid[upper] - grid[lower])).clamp(0, 1)
-        return lower, weight
-
-    def covered(self, action, heading, on_top):
-        a = action.clamp(-1, 1).to(torch.float64)
-        i0, w0 = self._bracket(self.a0, a[:, 0])
-        i1, w1 = self._bracket(self.a1, a[:, 1])
-        count = len(self.headings)
-        step = 2 * np.pi / count
-        position = torch.remainder((heading.to(torch.float64) - self.headings[0]) / step, count)   # a full turn, not wrap()
-        ih = position.floor().long() % count
-        wh = position - position.floor()
-        top = on_top.long()
-        table = self.covered_table
-        total = torch.zeros_like(w0)
-        for d0, f0 in ((0, 1 - w0), (1, w0)):
-            for d1, f1 in ((0, 1 - w1), (1, w1)):
-                for dh, fh in ((0, 1 - wh), (1, wh)):
-                    total = total + f0 * f1 * fh * table[i0 + d0, i1 + d1, (ih + dh) % count, top].clamp(min=0)
-        nearest = table[i0 + (w0 > 0.5).long(), i1 + (w1 > 0.5).long(), (ih + (wh > 0.5).long()) % count, top]
-        return torch.where(nearest < 0, -1.0, total)
-
-
 class SlabBatch:
     """slab_env.SlabEnv over `num_envs` worlds, behind RSL-RL's VecEnv interface."""
 
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
-                 seed=0, pool_size=None, nconmax=256, njmax=1024, solver=None, arm_reach=None):
+                 seed=0, pool_size=None, nconmax=256, njmax=1024, solver=None, arm_cut=True, cases=None,
+                 drags=True, noise_model="fixed", stop_rule=False):
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise)   # the model (with priorities) and its ids
         model = cpu.model
         self.num_envs, self.num_actions, self.max_episode_length = num_envs, 4, horizon
         self.device, self.stance, self.horizon, self.noise = torch.device(device), stance, horizon, noise
-        # arm_reach: a table from tools/sweep_reach.py; each sweep is then cut where the arms stop
-        self.arm_reach = ArmReach(arm_reach, self.device) if arm_reach else None
+        # arm_cut: cut each sweep where the robot's arm planner stops (slab_policy.sweep_limit, from the
+        # table tools/sweep_reach.py makes), as slab_env, sweep_check and the robot do
+        self.arm_cut = arm_cut and hasattr(sp, "sweep_limit") and sp.reach_table() is not None
+        if arm_cut and not self.arm_cut:
+            print("slab_mjlab: no arm reach table in slab_policy, sweeps are not cut to the arms", file=sys.stderr)
+        # cases: start kinds to draw from (default all of CASES). drags=False: a sweep that starts on
+        # the slab's top does nothing (push-only ablation). noise_model "confidence": each episode
+        # draws its own camera error (a fixed bias plus per-sweep jitter) and the actor gets a 6th
+        # input saying how good the pose is. stop_rule: an episode also ends when
+        # slab_policy.ready_to_press holds for the pose the actor sees, as the robot decides to stop.
+        self.cases = tuple(cases or CASES)
+        self.drags, self.noise_model, self.stop_rule = drags, noise_model, stop_rule
+        if noise_model not in ("fixed", "confidence"):
+            raise SystemExit(f"noise_model {noise_model!r}: use fixed or confidence")
         self.cfg = {"task": "slab", "stance": stance, "horizon": horizon, "noise": noise, "rim_height": rim_height,
-                    "arm_reach": self.arm_reach.path if self.arm_reach else None}
+                    "arm_cut": self.arm_cut, "cases": self.cases,
+                    "drags": drags, "noise_model": noise_model, "stop_rule": stop_rule}
         self.rng = np.random.default_rng(seed)
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
         # MujocoCfg.apply overwrites these options with its own defaults, so start from slab_env's
@@ -172,7 +141,7 @@ class SlabBatch:
         self.sim = Simulation(num_envs, SimulationCfg(nconmax=nconmax, njmax=njmax, graph_conditional=True,
                                                       mujoco=MujocoCfg(**options)),
                               model=model, device=device)
-        self.sim.expand_model_fields(("geom_friction", "body_mass", "body_inertia", "jnt_stiffness"))
+        self.sim.expand_model_fields(("geom_friction", "body_mass", "body_inertia", "jnt_stiffness", "actuator_forcerange"))
         ids = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.long, device=self.device)
         self.slab, self.ends = cpu.slab, cpu.ends
         self.slab_q = cpu.slab_q
@@ -188,6 +157,9 @@ class SlabBatch:
         self.reward_of = f32([0.0] + [se.REWARD.get(name, 0.0) for name in OUTCOMES[1:]])
         self.success_of = torch.tensor([name in se.SUCCESS for name in OUTCOMES], device=self.device)
         self.episode_length_buf = torch.zeros(num_envs, dtype=torch.long, device=self.device)
+        zeros = lambda *shape: torch.zeros(shape, dtype=torch.float32, device=self.device)
+        self.quality, self.bias_offset, self.bias_yaw = zeros(num_envs), zeros(num_envs, 2), zeros(num_envs)
+        self.seen_offset, self.seen_yaw = zeros(num_envs, 2), zeros(num_envs)
         self._fill_pool(pool_size or max(4096, 2 * num_envs))
         self._reset(torch.arange(num_envs, device=self.device))
 
@@ -227,16 +199,49 @@ class SlabBatch:
     def _error(self, offset, yaw):
         return (offset - self.aim).norm(dim=1) / 0.10 + yaw.abs() / 0.35
 
+    # Camera model "confidence": per episode a quality u in [0, 1] sets the jitter (0.5 to 3 cm,
+    # 1 to 8 degrees per measurement) and the actor's 6th input 1 - 0.9 u; a bias for the whole
+    # episode (registration of tray and robot: 8 mm, 1.5 degrees) comes on top and is not reported.
+    JITTER = ((0.005, 0.030), (np.radians(1.0), np.radians(8.0)))
+    BIAS = (0.008, np.radians(1.5))
+
+    def _draw_camera(self, worlds):
+        n = len(worlds)
+        randn = lambda *shape: torch.randn(shape, generator=self.gen, device=self.device)
+        self.quality[worlds] = torch.rand(n, generator=self.gen, device=self.device)
+        self.bias_offset[worlds] = randn(n, 2) * self.BIAS[0]
+        self.bias_yaw[worlds] = randn(n) * self.BIAS[1]
+
+    def _observe(self, worlds):
+        """Take a new camera measurement of the slab pose in these worlds (self.seen)."""
+        offset, yaw = self._pose()
+        offset, yaw = offset[worlds], yaw[worlds]
+        n = len(worlds)
+        randn = lambda *shape: torch.randn(shape, generator=self.gen, device=self.device)
+        if self.noise and self.noise_model == "confidence":
+            u = self.quality[worlds]
+            (p0, p1), (y0, y1) = self.JITTER
+            offset = offset + self.bias_offset[worlds] + randn(n, 2) * (p0 + u * (p1 - p0))[:, None]
+            yaw = yaw + self.bias_yaw[worlds] + randn(n) * (y0 + u * (y1 - y0))
+        elif self.noise:
+            offset = offset + randn(n, 2) * se.NOISE[0]
+            yaw = yaw + randn(n) * se.NOISE[1]
+        self.seen_offset[worlds], self.seen_yaw[worlds] = offset, yaw
+
+    def _ready(self):
+        """slab_policy.ready_to_press on the pose the actor sees."""
+        offset, yaw = self.seen_offset, self.seen_yaw
+        return (offset[:, 0].abs() <= 0.02) & (wrap(yaw).abs() <= math.radians(3)) & (offset[:, 1] >= -0.04) & (offset[:, 1] <= 0.005)
+
     def _observations(self):
         offset, yaw = self._pose()
         left = (1 - self.episode_length_buf.float() / self.horizon)[:, None]
-        true = torch.cat([offset / sp.POSE_SCALE, torch.sin(2 * yaw)[:, None], torch.cos(2 * yaw)[:, None], left], 1)
-        if not self.noise:
-            return TensorDict({"actor": true, "critic": true}, batch_size=[self.num_envs])
-        offset = offset + torch.randn(offset.shape, generator=self.gen, device=self.device) * se.NOISE[0]
-        yaw = yaw + torch.randn(yaw.shape, generator=self.gen, device=self.device) * se.NOISE[1]
-        noisy = torch.cat([offset / sp.POSE_SCALE, torch.sin(2 * yaw)[:, None], torch.cos(2 * yaw)[:, None], left], 1)
-        return TensorDict({"actor": noisy, "critic": true}, batch_size=[self.num_envs])
+        layout = lambda o, y: [o / sp.POSE_SCALE, torch.sin(2 * y)[:, None], torch.cos(2 * y)[:, None], left]
+        true, seen = layout(offset, yaw), layout(self.seen_offset, self.seen_yaw)
+        if self.noise_model == "confidence":
+            confidence = (1 - 0.9 * self.quality)[:, None]
+            true, seen = true + [confidence], seen + [confidence]
+        return TensorDict({"actor": torch.cat(seen, 1), "critic": torch.cat(true, 1)}, batch_size=[self.num_envs])
 
     # ---- physics per world
     def _draw(self, count):
@@ -251,6 +256,9 @@ class SlabBatch:
         m.body_inertia[w, self.slab_bodies[None, :]] = self.nominal["inertia"][None] * drawn["mass"][:, None, None]
         m.jnt_stiffness[w, self.pad_joints[None, :]] = self.nominal["pad"][None] * drawn["pad_stiffness"][:, None]
         m.jnt_stiffness[w, self.hinge_joints[None, :]] = self.nominal["hinge"][None] * drawn["bending"][:, None]
+        if "press_force" in drawn:                                   # slab_env draws the hand's downward force too
+            m.actuator_forcerange[worlds, self.hand_u[2], 0] = -drawn["press_force"]
+            m.actuator_forcerange[worlds, self.hand_u[2], 1] = drawn["press_force"]
 
     def _hand_to(self, mask, xyz):
         """Put the hand at xyz (and its target there, at rest) in the worlds where mask is set."""
@@ -265,7 +273,7 @@ class SlabBatch:
         wide = 1.6 if self.stance != "front" else 1.0
         out = np.zeros((count, 7))
         for i in range(count):
-            kind = self.rng.choice(CASES)
+            kind = self.rng.choice(self.cases)
             sign = self.rng.choice([-1, 1], size=2)
             offset = np.array([self.rng.uniform(-0.05, 0.05), self.rng.uniform(-0.06, 0.04)])
             yaw = sign[0] * np.radians(self.rng.uniform(0, 6))
@@ -323,6 +331,8 @@ class SlabBatch:
         self._hand_to(mask, self._park())
         self.episode_length_buf[worlds] = 0
         self.sim.forward()
+        self._draw_camera(worlds)
+        self._observe(worlds)
 
     # ---- one sweep in every world
     def _sweep(self, valid, x, y, height, heading, length):
@@ -384,10 +394,12 @@ class SlabBatch:
         valid = reachable(self.stance, x, y) & reachable(self.stance, x + length * torch.cos(heading),
                                                          y + length * torch.sin(heading))
         asked = length
-        if self.arm_reach is not None:                               # as far as the robot's arm planner gets
-            covered = self.arm_reach.covered(actions, heading, on_top)
-            valid = valid & (covered >= 0)
-            length = torch.minimum(length, covered.clamp(min=0))
+        if self.arm_cut:                                             # as far as the robot's arm planner gets
+            a = actions.clamp(-1, 1).double().cpu().numpy()
+            limit = sp.sweep_limit(a[:, 0], a[:, 1], heading.cpu().numpy(), on_top.cpu().numpy())
+            length = torch.minimum(length, torch.as_tensor(limit, dtype=length.dtype, device=length.device))
+        if not self.drags:                                           # push-only: a sweep on the top does nothing
+            valid = valid & ~on_top
         self._sweep(valid, x, y, height, heading, length)
         self.episode_length_buf += 1
         # A world whose physics blew up (float32 Warp, about one sweep in 1500 here) ends without
@@ -396,22 +408,36 @@ class SlabBatch:
         outcome = torch.where(broken, 0, self._outcome())
         offset, yaw = self._pose()
         reward = before - self._error(offset, yaw) - 0.02 - 0.1 * (~valid).float() + self.reward_of[outcome]
+        self._observe(torch.arange(self.num_envs, device=self.device))   # what the robot sees after this sweep
+        stopped = torch.zeros_like(broken)
+        aligned = torch.zeros_like(broken)
+        if self.stop_rule:                                           # the robot stops sweeping on what it sees
+            stopped = self._ready() & (outcome == 0) & ~broken
+            truly = (offset[:, 0].abs() <= 0.02) & (wrap(yaw).abs() <= math.radians(3)) & (offset[:, 1] >= -0.04) & (offset[:, 1] <= 0.005)
+            aligned = stopped & truly                                # lined up on the rails: ready for the press
+            reward = reward + torch.where(aligned, se.REWARD["near edge up"], torch.where(stopped, -1.0, 0.0))
         reward = torch.where(broken, 0.0, reward)
-        terminated = (outcome != 0) & ~broken
+        terminated = ((outcome != 0) | stopped) & ~broken
         truncated = (self.episode_length_buf >= self.horizon) | broken
         done = terminated | truncated
         extras = {"time_outs": truncated & ~terminated, "log": {"blown_up_worlds": broken.float().mean()}}
         finished = int((done & ~broken).sum())
         if finished:
             done_ok = done & ~broken
-            extras["log"]["success"] = self.success_of[outcome[done_ok]].float().mean()
+            strict = self.success_of[outcome[done_ok]]
+            extras["log"]["success"] = (strict | aligned[done_ok]).float().mean()
+            extras["log"]["success_in_cavity"] = strict.float().mean()
+            if self.stop_rule:
+                extras["log"]["end/aligned_on_rails"] = aligned[done_ok].float().mean()
+                extras["log"]["end/stopped_wrongly"] = (stopped & ~aligned)[done_ok].float().mean()
             for index, name in enumerate(OUTCOMES):
                 extras["log"]["end/" + name.replace(", ", "_").replace(" ", "_")] = (outcome[done_ok] == index).float().mean()
             extras["log"]["sweeps_per_episode"] = self.episode_length_buf[done_ok].float().mean()
             extras["log"]["invalid_sweeps"] = (~valid).float().mean()
-            if self.arm_reach is not None:
+            if self.arm_cut:
                 extras["log"]["arm_cut_sweeps"] = (valid & (length < asked - 0.011)).float().mean()
-        self._last = {"outcome": outcome, "valid": valid, "on_top": on_top, "broken": broken,
+        self._last = {"outcome": outcome, "valid": valid, "on_top": on_top, "broken": broken, "stopped": stopped,
+                      "aligned": aligned,
                       "sweep": (x, y, height, heading, length)}
         self._reset(torch.nonzero(done).flatten())
         return self._observations(), reward.float(), done.long(), extras
@@ -505,7 +531,8 @@ def speed(args):
 def train(args):
     from rsl_rl.runners import OnPolicyRunner
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed, solver=args.solver,
-                      arm_reach=args.arm_reach)
+                      arm_cut=not args.no_arm_cut, cases=args.cases,
+                      drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule)
     log_dir = Path(args.out) / time.strftime("%Y%m%d-%H%M%S")
     runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
@@ -517,7 +544,8 @@ def train(args):
 def evaluate(args):
     """One episode per world with a trained policy, or with random sweeps when no checkpoint is given."""
     batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed + 7, solver=args.solver,
-                      arm_reach=args.arm_reach)
+                      arm_cut=not args.no_arm_cut, cases=args.cases,
+                      drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -626,7 +654,14 @@ def main():
     parser.add_argument("--policy", help="cpu-evaluate: an exported .npz")
     parser.add_argument("--episodes", type=int, default=256, help="cpu-evaluate: episodes")
     parser.add_argument("--workers", type=int, default=8, help="cpu-evaluate: processes")
-    parser.add_argument("--arm-reach", help="Table from tools/sweep_reach.py: cut each sweep where the arms stop")
+    parser.add_argument("--no-arm-cut", action="store_true", help="Do not cut sweeps to slab_policy.sweep_limit")
+    parser.add_argument("--cases", type=lambda s: tuple(s.split(",")), default=CASES,
+                        help="Start kinds, comma-separated (default all: diagonal,toward,away,along)")
+    parser.add_argument("--no-drags", action="store_true", help="Push-only: sweeps that start on the top do nothing")
+    parser.add_argument("--noise-model", choices=("fixed", "confidence"), default="fixed",
+                        help="confidence: per-episode camera quality, bias, and a 6th actor input")
+    parser.add_argument("--stop-rule", action="store_true",
+                        help="End an episode when ready_to_press holds for the seen pose (rewarded by the truth)")
     parser.add_argument("--solver", default="", help='MujocoCfg overrides of slab_env\'s options, e.g. "cone=elliptic,impratio=10,iterations=20"')
     args = parser.parse_args()
     def option(key, value):
