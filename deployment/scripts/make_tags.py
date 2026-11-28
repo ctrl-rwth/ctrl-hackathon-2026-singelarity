@@ -38,20 +38,25 @@ def font(px):
 def tag_tile(dic, dict_name, i, size_mm, quiet_mm=None):
     side = round(size_mm * MM)
     quiet = round(quiet_mm * MM) if quiet_mm else round(min(max(side / 6, 5 * MM), 10 * MM))  # white rim: one cell, 5..10 mm
-    label_h = round(14 * MM)
     w = side + 2 * quiet
+    big = font(round(min(6, size_mm / 8) * MM))
+    small = font(round(min(3.5, size_mm / 14) * MM))
+    label_h = round((min(6, size_mm / 8) + min(3.5, size_mm / 14) + 5) * MM)
     tile = Image.new("L", (w, w + label_h), 255)
     m = cv2.aruco.generateImageMarker(dic, i, side)
     tile.paste(Image.fromarray(m), (quiet, quiet))
     d = ImageDraw.Draw(tile)
     d.rectangle([0, 0, w - 1, w + label_h - 1], outline=170, width=2)   # cut line
-    f = font(round(4 * MM))
-    # +x arrow along the top edge (marker +x = from top-left to top-right corner)
-    y = quiet // 2
-    d.line([quiet, y, quiet + side, y], fill=0, width=4)
-    d.polygon([(quiet + side, y), (quiet + side - 30, y - 15), (quiet + side - 30, y + 15)], fill=0)
-    d.text((quiet + side + 8, y - 25), "+x", font=f, fill=0) if quiet > 60 else None
-    d.text((quiet, w + 4), f"ID {i}   {dict_name}   {size_mm:g} mm black square", font=f, fill=0)
+    d.line([0, w, w - 1, w], fill=170, width=2)                           # fold/cut line: label is not part of the tag
+    # Nothing printed in the white quiet zone (it must stay clean for detection). Below the tag:
+    # "ID n" and a +x arrow parallel to the top edge (marker +x = top-left -> top-right corner).
+    y0 = w + round(1.5 * MM)
+    d.text((quiet, y0), f"ID {i}", font=big, fill=0)
+    ah = big.getbbox("ID")[3]
+    ax0, ax1, ay = quiet + side // 2, quiet + side, y0 + ah // 2 + 4
+    d.line([ax0, ay, ax1 - 20, ay], fill=0, width=5)
+    d.polygon([(ax1, ay), (ax1 - 28, ay - 14), (ax1 - 28, ay + 14)], fill=0)
+    d.text((quiet, y0 + ah + round(1.5 * MM)), f"+x right  {dict_name[5:]}  {size_mm:g} mm", font=small, fill=0)
     return tile
 
 
