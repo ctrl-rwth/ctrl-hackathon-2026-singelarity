@@ -48,8 +48,8 @@ ORGANIZER_MODEL = REPO.parent / "ctrl-hackathon-2026/insulate-the-wall/inspire-h
 
 class TnijdamPrimitives:
     def __init__(self, along_cm=0.0, across_cm=-8.0, yaw_deg=0.0, *, slab_model="mix", friction=DEFAULT_FRICTION,
-                 face="back", sim_fingers=0.35, model_dir=None, viewer=False, seed=0,
-                 extra_args=()):
+                 face="palm", sim_fingers=0.35, model_dir=None, viewer=False, seed=0,
+                 extra_args=(), scene_extra=None):
         model_dir = model_dir or (str(ORGANIZER_MODEL) if ORGANIZER_MODEL.is_dir() else None)
         argv = ["sweep", "--face", face, "--fingers-up-deg", "-15", "5", "--sim-fingers", str(sim_fingers)]
         if model_dir:
@@ -64,9 +64,17 @@ class TnijdamPrimitives:
         if self.layout is None:
             raise RuntimeError("no collision-free transit to the waiting pose")
 
-        self.robot = g.SimRobot(directory, add_level_b_scene(cfg, slab_model=slab_model, friction=friction),
+        base_scene = add_level_b_scene(cfg, slab_model=slab_model, friction=friction)
+
+        def scene(root):                       # scene_extra(root, cfg): add test objects (e.g. a plank)
+            base_scene(root)
+            if scene_extra is not None:
+                scene_extra(root, cfg)
+        self.robot = g.SimRobot(directory, scene,
                                 viewer=viewer, fingers=cfg.sim_fingers, face=cfg.face)
         m, d = self.robot.model, self.robot.data
+        m.opt.cone = mujoco.mjtCone.mjCONE_ELLIPTIC   # same contact model as benchmarks/runner.py
+        m.opt.impratio = 10.0
         self.dims = json.loads((ASSETS / "dimensions.json").read_text())
         self.tray_centre = np.array([cfg.standoff + self.dims["outer_width"] / 2, cfg.shift])
         self.slab_id = m.body("slab").id
@@ -111,6 +119,57 @@ class TnijdamPrimitives:
                 "yaw_deg": round(float(np.degrees(yaw)), 2),
                 "height_cm": round((float(d.xpos[self.slab_id][2]) - seated_z) * 100, 2),
                 "max_edge_cm": round((top - floor_z) * 100, 2) if self.base_geoms else None}
+
+    # ---- benchmark metric (same as benchmarks/runner.py: measure_max_edge_cm + pass rule) --------
+    def bench_metrics(self, pass_cm=2.5):
+        """max/min edge height of the 13 slab sections' long edges above seated, and Derck's pass rule."""
+        m, d = self.robot.model, self.robot.data
+        if not hasattr(self, "_edge_reader"):
+            every = {m.body(b).name for b in range(m.nbody)}
+            half_w = (self.dims["inner_width"] - 0.004)
+            reader = None
+            for pattern in ("section_{}_{}", "section_{}_side{}"):
+                pairs = [(pattern.format(i, 0), pattern.format(i, 2)) for i in range(13)]
+                if all(a in every and b in every for a, b in pairs):
+                    reader = ("split", [(m.body(a).id, m.body(b).id) for a, b in pairs], half_w / 6.0)
+                    break
+            if reader is None:
+                names = ["slab" if i == 6 and f"section_{i}" not in every else f"section_{i}" for i in range(13)]
+                reader = ("single", [m.body(n).id for n in names], half_w / 2.0)
+            self._edge_reader = reader
+        mode, items, hw = self._edge_reader
+        zs = []
+        for it in items:
+            b0, b2 = it if mode == "split" else (it, it)
+            zs.append(float((d.xpos[b0] - hw * d.xmat[b0].reshape(3, 3)[:, 1])[2]))
+            zs.append(float((d.xpos[b2] + hw * d.xmat[b2].reshape(3, 3)[:, 1])[2]))
+        seated_z = self.cfg.rim_height - self.dims["cavity_depth"] / 2.0
+        mx, mn = (max(zs) - seated_z) * 100, (min(zs) - seated_z) * 100
+        p = self.pose()
+        in_xy = abs(p["along_cm"]) < 25 and abs(p["across_cm"]) < 25
+        prof = [round((z - seated_z) * 100, 1) for z in zs]   # per section: near edge, far edge, ...
+        return {"max_edge_cm": round(mx, 2), "min_edge_cm": round(mn, 2), "near": prof[0::2], "far": prof[1::2],
+                "passed": bool(in_xy and -5.0 <= mx <= pass_cm and mn > -10.0)}
+
+    def slab_top_at(self, x, y):
+        """Height of the slab's top surface above the rim at harness point (x, y), or None if no slab there."""
+        m, d = self.robot.model, self.robot.data
+        along, inward = -x, y + press.BLOCK_HALF_WIDTH - press.TRAY["rim_width"]
+        p = press.tray_point(self.cfg, along, inward, 0.30)
+        geom = np.array([-1], dtype=np.int32)
+        body_of = m.geom_bodyid
+        slab_bodies = {self.slab_id} | {b for b in range(m.nbody) if (m.body(b).name or "").startswith("section_")}
+        # cast from above, skipping robot geoms: step down until we hit a slab body
+        start = p.copy()
+        for _ in range(6):
+            dist = mujoco.mj_ray(m, d, start, np.array([0, 0, -1.0]), None, 1, -1, geom)
+            if dist < 0:
+                return None
+            hit = start[2] - dist
+            if body_of[geom[0]] in slab_bodies:
+                return round(hit - (self.cfg.rim_height + self.cfg.height_offset), 4)
+            start = np.array([p[0], p[1], hit - 1e-3])
+        return None
 
     # ---- primitives --------------------------------------------------------------------------
     def push(self, x, y, heading_deg=90.0, length=0.10, height=0.03, bimanual=False):
@@ -166,7 +225,53 @@ class TnijdamPrimitives:
             Image.fromarray(r.render()).save(path, format="PNG")  # path or file-like
         return path
 
+    # ---- video ---------------------------------------------------------------------------------
+    def start_video(self, path, fps=25, width=960, height=540, distance=2.3, azimuth=200, elevation=-32, lookat=None):
+        """Record every control tick (sim time) to an mp4 via ffmpeg; caption = current primitive."""
+        import subprocess
+        from PIL import Image, ImageDraw
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        vis = self.robot.model.vis.global_
+        vis.offwidth, vis.offheight = max(vis.offwidth, width), max(vis.offheight, height)
+        self._renderer = mujoco.Renderer(self.robot.model, height, width)
+        cam = mujoco.MjvCamera()
+        cam.lookat[:] = lookat if lookat is not None else (*self.tray_centre, self.cfg.rim_height)
+        cam.distance, cam.azimuth, cam.elevation = distance, azimuth, elevation
+        self._cam, self.caption = cam, ""
+        self._ffmpeg = subprocess.Popen(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
+             "-r", str(fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "26", "-movflags", "+faststart",
+             str(path)], stdin=subprocess.PIPE)
+        every = max(1, round(1.0 / (fps * self.robot.dt))) if getattr(self.robot, "dt", None) else 2
+        tick, n = self.robot.tick, [0]
+
+        def recording_tick():
+            tick()
+            n[0] += 1
+            if n[0] % every:
+                return
+            self._renderer.update_scene(self.robot.data, self._cam)
+            img = Image.fromarray(self._renderer.render())
+            if self.caption:
+                dr = ImageDraw.Draw(img)
+                dr.rectangle([12, 12, 24 + 11 * len(self.caption), 44], fill=(0, 0, 0))
+                dr.text((20, 20), self.caption, fill=(255, 255, 255))
+            self._ffmpeg.stdin.write(img.tobytes())
+        self.robot.tick = recording_tick
+        self._video_path = path
+        return path
+
+    def stop_video(self):
+        if getattr(self, "_ffmpeg", None):
+            self._ffmpeg.stdin.close()
+            self._ffmpeg.wait()
+            self._ffmpeg = None
+            self._renderer.close()
+        return getattr(self, "_video_path", None)
+
     def close(self):
+        self.stop_video()
         self.player.release()
 
 
@@ -176,7 +281,7 @@ def main():
     ap.add_argument("--across-cm", type=float, default=-8.0, help="negative = towards the robot (near edge on the rim)")
     ap.add_argument("--yaw-deg", type=float, default=0.0)
     ap.add_argument("--slab-model", default="mix")
-    ap.add_argument("--face", choices=("palm", "back"), default="back")
+    ap.add_argument("--face", choices=("palm", "back"), default="palm")
     ap.add_argument("--viewer", action="store_true", help="open a MuJoCo window (macOS: run with mjpython)")
     ap.add_argument("--snapshot", type=Path, default=REPO / "runs/tnijdam_primitives")
     sub = ap.add_subparsers(dest="cmd")

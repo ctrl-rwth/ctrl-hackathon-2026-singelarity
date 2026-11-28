@@ -43,7 +43,27 @@ grip = slab travel / hand travel. Wool on timber mu = 1.3 (tilt test), hand mu =
    mujoco_warp 4.0.1 loads this model (skins included) but has no Metal backend; on CUDA, batch trials as worlds.
 4. Parameters marked as guesses: `poisson`, vertex `radius`, contact `solref`, hand shapes in `hand_xml`.
 
+## Robot in the loop (`robot_pull.py`)
+G1 + Inspire hands with the real control path (g1_arms joint law, press.py IK / collision checker) on the soft slab,
+MuJoCo 4. Needs the organizers' model next to the repo (`../ctrl-hackathon-2026`).
+
+```bash
+.venv-mj4/bin/python -m sim.slab_lab.robot_pull                         # press-and-drag on top: grip 0.07-0.16
+.venv-mj4/bin/python -m sim.slab_lab.robot_pull --pinch --thickness 0.058 --table-up 0.05 --table-front 0.15 \
+    --edge 0.06 --back-off 0.11 --reach -0.035 --pull 0.08 --curl 1.2 --thumb-yaw 1.0       # edge pinch-pull: grip 0.68
+```
+- **Press-and-drag on top does not work** in this physics (and a flat palm slides on the real slab too): pressing
+  harder also loads the slab onto the timber (mu 1.3), so friction to overcome grows as fast as the grip.
+  Fingers 5 cm deep with a x4-x10 stiff arm still give grip <= 0.16.
+- **Edge pinch-pull works**: thumbs under the overhanging near edge, fingers on top, squeeze, pull. The squeeze force
+  is internal to the hand. Half-thickness slab (5.8 cm, fits the 8.5 cm jaw): hands 8.1 cm, slab 5.5 cm.
+- Arm gains are Unitree's teleop values (kp 80 shoulders/elbow, 40 wrists): ~300-400 N/m at the hand, so 20 N of
+  push-back holds the hand ~6 cm off target. Pressing and pulling use `--gain` / `--press-gain` multipliers (x4);
+  whether the real robot allows that is unverified.
+- Reach with both hands at a 20 cm standoff: inward -6..+14 cm, 0..13 cm above the rim.
+
 ## Files
+- `robot_pull.py`, `pull_sweep.py`  G1 pull primitives on the soft slab and a parallel parameter sweep.
 - `sandwich.py`  model builder + tests (`bottle`, `droop`, `press_drag`), CLI `calibrate | grip | both`, `--sweep`.
 - `fit.py`       random search over core/skin stiffness against the targets, parallel over CPU cores.
 - `video.py`     renders the four tests.
