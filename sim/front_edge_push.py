@@ -1,13 +1,19 @@
-"""Push the exposed long face using the measured depth edge at each hand."""
+"""Push an exposed slab face using the measured depth edge at each hand."""
 from contextlib import contextmanager
+import json
+from dataclasses import dataclass
 
 import mujoco
 import numpy as np
 
+from .edge_approach import approach_face
+from .palm_clearance import SlabClearance
+from .panel_scene import ASSETS
 
-def front_edge_push(gym, renderer, budget, trace, *, incremental_approach=False):
+
+def front_edge_push(gym, renderer, budget, trace, *, incremental_approach=False, steer_laterally=False):
     with preshaped_hands(gym):
-        _push(gym, renderer, budget, trace, incremental_approach)
+        _push(gym, renderer, budget, trace, incremental_approach, steer_laterally)
 
 
 @contextmanager
@@ -35,28 +41,66 @@ def preshaped_hands(gym):
         gym.move_joints(open_posture, 400, increment=.15)
 
 
-def _plan_wrist(gym, hand, targets):
+@dataclass
+class WristPlan:
+    contact: np.ndarray
+    rotation: np.ndarray
+    errors: list
+    angles: tuple
+    cost: float
+    lead: float | None
+    outside_joints: np.ndarray
+
+
+def _plan_wrist(gym, hand, contact, targets, frame, grid=None):
     """Check the complete measured stroke in the robot kinematic model."""
+    meshes = grid.hands[hand] if grid is not None else None
     sign = (1, -1)[hand]
     best = None
-    for pitch, roll, yaw in ((-1., -1., -1.5), (-.7, -.6, -1.2),
-                             (-.5, -.35, -.85), (-.4, -.35, -.45)):
-        rotation = gym.orientation[hand].copy()
+    angles = [(-1., -1., -1.5), (-.7, -.6, -1.2), (-.5, -.35, -.85), (-.4, -.35, -.45)]
+    if meshes:
+        angles.extend((pitch, roll, yaw) for pitch in (-1., 0., 1.)
+                      for roll in (-1.4, 0., 1.4) for yaw in (-1.4, 0., 1.4))
+    for pitch, roll, yaw in angles:
+        rotation = np.array([[0.,0.,1.],[0.,-1.,0.],[1.,0.,0.]])
         for axis, angle in ((1, sign*roll), (0, pitch), (2, sign*yaw)):
             matrix = np.eye(3)
             plane = [(axis+1)%3, (axis+2)%3]
             c, s = np.cos(angle), np.sin(angle)
             matrix[np.ix_(plane, plane)] = [[c,-s],[s,c]]
             rotation = matrix @ rotation
+        rotation = frame @ rotation
         gym.ik.qpos[:] = gym.data.qpos
         errors = []
-        for target in targets:
+        outside_joints = None
+        outside_gap = np.inf
+        for index, target in enumerate(targets):
             gym.solve_palm(hand, target, rotation)
             mujoco.mj_kinematics(gym.model, gym.ik)
             errors.append(np.linalg.norm(gym.ik.site_xpos[gym.palms[hand]]-target))
-        if best is None or max(errors) < max(best[1]):
-            best = (rotation, errors, (pitch, sign*roll, sign*yaw))
-        if max(errors) < .022:
+            if index == 1:
+                if grid is not None:
+                    outside_gap = min(grid.gaps(gym.ik, hand)[:2])
+                outside_joints = gym.ik.qpos[gym.qpos_addresses[gym.arm[hand]]].copy()
+        cost = max(errors) + 4*max(.025-outside_gap, 0.)
+        palm_lead = None
+        if meshes:
+            # At the end of the stroke, project the encoder-conditioned hand
+            # meshes onto the inward normal of the observed face.
+            palm = other = -np.inf
+            for geom, name, hull in meshes:
+                world = hull @ gym.ik.geom_xmat[geom].reshape(3,3).T + gym.ik.geom_xpos[geom]
+                projection = np.max(world @ frame[:,1])
+                if name.endswith("hand_base_link"):
+                    palm = projection
+                else:
+                    other = max(other, projection)
+            palm_lead = palm-other
+            cost += 2*max(.008-palm_lead, 0.)
+        if best is None or cost < best.cost:
+            best = WristPlan(contact, rotation, errors, (pitch, sign*roll, sign*yaw),
+                             cost, palm_lead, outside_joints)
+        if max(errors) < .022 and outside_gap >= .025 and (palm_lead is None or palm_lead > .008):
             break
     return best
 
@@ -84,57 +128,125 @@ def _approach_segment(gym, target, rotations):
     return max_error <= .25
 
 
-def _push(gym, renderer, budget, trace, incremental_approach):
+def _far_edge_center(center, yaw, points, stance, length):
+    """Recover the centre along the slab axis when the near lip is occluded."""
+    axis = np.array([np.cos(yaw), np.sin(yaw)])
+    delta = points - center
+    along = delta @ axis
+    cross = delta @ np.array([-axis[1], axis[0]])
+    edges = []
+    bounds = np.linspace(-.18, .18, 13)
+    left_end = stance == "left-end"
+    for a, b in zip(bounds, bounds[1:]):
+        strip = along[(cross >= a) & (cross < b)]
+        if len(strip) >= 20 and np.ptp(strip) > .9*length:
+            edges.append(np.percentile(strip, 99.95 if left_end else .05))
+    if len(edges) < 6:
+        return center
+    offset = np.median(edges) + (-.5 if left_end else .5)*length
+    return center + axis*offset
+
+
+def _push(gym, renderer, budget, trace, incremental_approach, steer_laterally):
+    # Columns are lateral, forward and up as seen from the initial stance.
+    frame = np.eye(3)
+    end = gym.stance != "front"
+    origin = np.zeros(3)
+    if end:
+        length = json.loads((ASSETS/"dimensions.json").read_text())["inner_length"]
+        sign = 1 if gym.stance == "right-end" else -1
+        frame[:2,:2] = [[0,-sign],[sign,0]]
+        origin[:2] = gym.target
+    grid = None
     previous = None
     for _ in range(budget):
         center, yaw, points, heights = gym.survey(renderer)
+        if end:
+            center = _far_edge_center(center, yaw, points, gym.stance, length)
         along, across = center-gym.target
         if abs(along)<=.02 and -.04<=across<=.005 and abs(np.degrees(yaw))<=3:
             trace.append(dict(result="ready to press"))
             break
+        if end:
+            grid = SlabClearance(gym, points, heights, pad_cells=2)
+            center = (center-gym.target) @ frame[:2,:2]
+            points = (points-gym.target) @ frame[:2,:2]
+            across = center[1]
         if across >= -.025 or (previous is not None and across-previous < .003):
             trace.append(dict(result="no further inward stroke"))
             break
         previous = across
-        row = dict(across_mm=round(across*1000, 1), phase="approach")
+        row = dict(phase="approach")
+        row["forward_offset_mm" if end else "across_mm"] = round(across*1000,1)
         trace.append(row)
-        travel = min(.030, -across-.012)
+        steer = 0.
+        if steer_laterally:
+            # For small yaw, undoing the rotation moves the near end sideways
+            # by yaw times its (negative) longitudinal coordinate.
+            lateral = -center[0] - yaw*length/2
+            steer = np.clip(lateral/max(-across,.04), -.45, .45)
+        travel = min(.015 if end else .030, -across-.012)
         plans = []
         for hand, sign in enumerate((-1, 1)):
             best = None
             # Each shoulder has its own reach envelope. Move a hand along the
             # observed face when its first contact patch would be unreachable.
-            for x in (center[0]+sign*.20, sign*.20, sign*.16, sign*.24, sign*.12):
+            spans = (.18,.18,.16,.20,.12) if end else (.20,.20,.16,.24,.12)
+            patches = sign*np.array(spans)
+            patches[0] += center[0]
+            for x in patches:
                 patch = abs(points[:,0]-x) < .025
                 if patch.sum() < 30:
                     continue
                 y = np.percentile(points[patch,1], 2)
                 top = np.median(heights[patch & (points[:,1]<y+.09)])
-                contact = np.array([x, y-.035, top-.048])
+                # As the overhang shrinks the exposed short face backs onto
+                # timber. Stay on its upper lip for the next inward stroke.
+                depth = .015 if end and -across < .045 else .048
+                contact = np.array([x, y-.035, top-depth])
                 outside = contact + [0.,-.085,0.]
                 targets = (outside+[0.,0.,.15], outside, contact, contact+[0.,travel,0.])
-                rotation, errors, angles = _plan_wrist(gym, hand, targets)
-                if best is None or max(errors) < max(best[2]):
-                    best = (contact, rotation, errors, angles)
-                if max(errors) < .022:
+                world_targets = np.array(targets) @ frame.T + origin
+                plan = _plan_wrist(gym, hand, contact, world_targets, frame, grid)
+                if best is None or plan.cost < best.cost:
+                    best = plan
+                if max(plan.errors) < .022 and (plan.lead is None or plan.lead > .008):
                     break
             if best is None:
                 row["result"] = "edge obscured"
                 return
             plans.append(best)
 
-        face = np.array([p[0] for p in plans])
-        rotations = [p[1] for p in plans]
-        residuals = np.max([p[2] for p in plans], axis=0)
-        row["wrist_rotations_rad"] = [p[3] for p in plans]
+        face = np.array([p.contact for p in plans])
+        rotations = [p.rotation for p in plans]
+        residuals = np.max([p.errors for p in plans], axis=0)
+        if end:
+            row["palm_lead_mm"] = [round(p.lead*1000,1) for p in plans]
+        row["wrist_rotations_rad"] = [p.angles for p in plans]
         row["patch_x_m"] = face[:,0].round(3).tolist()
         row["ik_error_mm"] = (residuals*1000).round(1).tolist()
         if max(residuals) >= .022:
             row["result"] = "stroke outside reach"
             break
+        if steer_laterally:
+            # Keep the approach pose independent of steering. Reduce the
+            # lateral component if its finish falls outside either arm's reach.
+            for factor in (1., .5, 0.):
+                drift = factor*steer*(travel+.085)
+                finish = (face + [drift,travel,0.]) @ frame.T + origin
+                gym.ik.qpos[:] = gym.data.qpos
+                for h in range(2):
+                    gym.ik.qpos[gym.qpos_addresses[gym.arm[h]]] = plans[h].outside_joints
+                    gym.solve_palm(h, finish[h], rotations[h])
+                mujoco.mj_kinematics(gym.model, gym.ik)
+                if np.max(np.linalg.norm(gym.ik.site_xpos[gym.palms]-finish,axis=1)) < .022:
+                    break
+            steer *= factor
+            row["lateral_per_forward"] = round(float(steer), 3)
         path = []
 
         def go(target, steps):
+            target = target @ frame.T + origin
             incremental = incremental_approach and row["phase"] == "approach"
             for _ in range(3*steps if incremental else steps):
                 path.append(gym.data.ctrl.copy())
@@ -149,19 +261,27 @@ def _push(gym, renderer, budget, trace, incremental_approach):
 
         outside = face + [0.,-.085,0.]
         clearance = outside + [0., 0., .15]
-        if go(clearance,10) and go(outside,10):
+        if end:
+            row["waypoint"] = "outside face"
+            reached = approach_face(gym, grid, outside @ frame.T + origin,
+                                    np.concatenate([p.outside_joints for p in plans]), path, row)
+            if not reached and max(row.get("outside_error_mm", [np.inf])) < 50:
+                reached = go(outside, 3)
+        else:
+            reached = go(clearance,10) and go(outside,10)
+        if reached:
             row["phase"] = "push"
             before = gym.joint_guard.contact_impulse.copy()
             gym.peak_hand[:] = 0.
             for offset in np.arange(-.055, travel+.001,.015):
                 row["requested_offset_mm"] = round(1000*offset,1)
-                if not go(face+[0.,offset,0.],2):
+                if not go(face+[steer*(offset+.085),offset,0.],2):
                     break
             impulse = gym.joint_guard.contact_impulse-before
             row.update(peak_hand_N=gym.peak_hand.round(2).tolist(),
                        palm_Ns=impulse[1].round(2).tolist(), thumb_Ns=impulse[2].round(2).tolist())
         else:
-            row["result"] = "outside waypoint unreachable"
+            row.setdefault("result", "outside waypoint unreachable")
         row["phase"] = "withdraw"
         for command in reversed(path):
             gym.move_joints(command,400,increment=.18)

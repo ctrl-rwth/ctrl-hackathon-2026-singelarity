@@ -123,3 +123,18 @@ On seed 92 the raised approach reached descent in all four configurations. The t
 Run `python -m sim.motion_trials --seed 92 --motions palm-first --decisions 1 --front-distance .56 --matched-idle`. Each wrist compares 75 orientations using sampled points on its collision meshes and a 15 mm height grid from overhead depth. The arm approaches in segments and requests 1 mm of palm indentation followed by up to 12 mm of lateral travel. The grid describes the surface at survey time. Slab deflection, servo tracking and contact along the approach can change which link touches first.
 
 On the seed 92 lengthwise start, both palms touched first. Their accepted impulses were 23.74 and 18.49 N·s over the trial, with zero measured thumb impulse. After withdrawal the slab was only 0.3 mm closer along the tray than its equal-time parked control. Three of the four starts returned to park, one triggered a wrist-contact stop, and none seated. [Trial records](palm-first.jsonl)
+
+On a fresh seed, all four palm-first start families returned to park and the slab remained on top in each. [Fresh trial records](palm-first-fresh.jsonl)
+
+## Approaching a lengthwise overhang from the short end
+
+Use a left- or right-end initial stance facing the protruding face. The initial stance is supplied by the operator. An overhead depth survey estimates the lengthwise centre from the far lip and the measured slab length when the near lip is partly hidden. The G1 samples arm paths against the observed surface, the calibrated fixture and its own links. If simple approaches are obstructed, it searches both arms' joint space with RRT-Connect before sending joint references. The standing guard still monitors each executed tick.
+
+```sh
+python -m sim.motion_trials --seed 92 --families along --stance right-end --end-distance 1.04 --motions end-edge-glide --decisions 1 --matched-idle
+python -m sim.motion_trials --seed 94 --families along --stance left-end --end-distance 1.07 --motions end-edge-glide end-edge-steer --decisions 3 --matched-idle
+```
+
+In the first replay the slab finished 19.5 mm closer along its length than the parked control and 14.9 mm farther off-centre across its width. On seed 94 three straight strokes reduced lengthwise error by 47.8 mm relative to passive settling but increased transverse error by 42.8 mm. Both hands withdrew. The contact audit on seed 94 attributed the loads to fingers and recorded zero palm impulse. The slab remained on top. Steering on seed 94 reduced the final transverse offset from 48.2 to 32.3 mm, while the absolute lengthwise offset increased from 55.0 to 64.0 mm. On two fresh straight-stroke starts at 1.07 m, seed 98 withdrew and seed 99 tripped the ankle-roll command guard. Neither entered the cavity.
+
+[Short-end replay and equal-time parked comparison](../../assets/previews/astra-short-end-comparison.mp4) · [Standing trials, including rejected paths and protection stops](end-approach.jsonl)

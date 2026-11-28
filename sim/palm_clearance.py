@@ -5,34 +5,44 @@ import mujoco
 import numpy as np
 
 
+def hand_meshes(gym):
+    hands = []
+    directions = np.array(list(itertools.product((-1, 0, 1), repeat=3)))
+    directions = directions[directions.any(axis=1)]
+    model = gym.model
+    for hand, side in enumerate(("left", "right")):
+        shapes = []
+        for geom, body in enumerate(model.geom_bodyid):
+            name = model.body(body).name
+            if not model.geom_contype[geom] or not (geom in gym.hand_geoms[hand] or
+                    name.startswith((side+"_wrist", side+"_elbow"))):
+                continue
+            mesh = model.geom_dataid[geom]
+            if model.geom_type[geom] != mujoco.mjtGeom.mjGEOM_MESH:
+                raise ValueError(f"Expected a collision mesh for {name}")
+            start = model.mesh_vertadr[mesh]
+            vertices = model.mesh_vert[start:start+model.mesh_vertnum[mesh]]
+            hull = vertices[np.unique(np.argmax(vertices @ directions.T, axis=0))]
+            shapes.append((geom, name, hull))
+        hands.append(shapes)
+    return hands
+
+
 class SlabClearance:
     """Overhead depth samples in a 15 mm grid, queried with robot mesh points."""
     cell = .015
 
-    def __init__(self, gym, xy, z):
-        self.origin = xy.min(axis=0) - self.cell
+    def __init__(self, gym, xy, z, *, pad_cells=0):
+        self.origin = xy.min(axis=0) - (1+pad_cells)*self.cell
         index = np.floor((xy-self.origin)/self.cell).astype(int)
-        self.height = np.full(index.max(axis=0)+2, -np.inf)
+        self.height = np.full(index.max(axis=0)+2+pad_cells, -np.inf)
         np.maximum.at(self.height, tuple(index.T), z)
-        self.hands = []
-        directions = np.array(list(itertools.product((-1, 0, 1), repeat=3)))
-        directions = directions[directions.any(axis=1)]
-        model = gym.model
-        for hand, side in enumerate(("left", "right")):
-            shapes = []
-            for geom, body in enumerate(model.geom_bodyid):
-                name = model.body(body).name
-                if not model.geom_contype[geom] or not (geom in gym.hand_geoms[hand] or
-                        name.startswith((side+"_wrist", side+"_elbow"))):
-                    continue
-                mesh = model.geom_dataid[geom]
-                if model.geom_type[geom] != mujoco.mjtGeom.mjGEOM_MESH:
-                    raise ValueError(f"Expected a collision mesh for {name}")
-                start = model.mesh_vertadr[mesh]
-                vertices = model.mesh_vert[start:start+model.mesh_vertnum[mesh]]
-                hull = vertices[np.unique(np.argmax(vertices @ directions.T, axis=0))]
-                shapes.append((geom, name, hull))
-            self.hands.append(shapes)
+        if pad_cells:
+            padded = np.pad(self.height, pad_cells, constant_values=-np.inf)
+            width = 2*pad_cells+1
+            windows = np.lib.stride_tricks.sliding_window_view(padded, (width,width))
+            self.height = windows.max(axis=(-1,-2))
+        self.hands = hand_meshes(gym)
 
     def gaps(self, data, hand):
         palm = other = np.inf
