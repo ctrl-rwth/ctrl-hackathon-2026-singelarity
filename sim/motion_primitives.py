@@ -906,15 +906,58 @@ def human_place_sequence(player, hand, checker, cfg, layout, start_pose, rng=Non
     return {"aborts": aborts, "phases": phases}
 
 
+def bimanual_pull_back(player, hand, checker, cfg, layout, across_m=0.06, length=0.16, rng=None):
+    """Two-hand simultaneous top-friction drag toward the robot (P2_pull & flat bridge)."""
+    rng = np.random.default_rng(0) if rng is None else rng
+    # Clamp start y inside G1's reachable top-of-batt zone; pull straight toward robot (-pi/2).
+    y_candidates = [
+        float(np.clip(-0.36 + 0.35 * min(across_m, 0.25), -0.44, -0.28)),
+        -0.40,
+        -0.46,
+    ]
+    h_drag = max(0.02, sp.DEPTH - 0.015)
+    planned = None
+    for y0 in y_candidates:
+        for drag_len in (float(length), 0.12, 0.09):
+            try:
+                planned = press.plan_bimanual_sweep(
+                    hand, checker, cfg, layout,
+                    (0.18, y0, h_drag, -float(np.pi / 2), drag_len), rng,
+                )
+                break
+            except g.Abort:
+                continue
+        if planned is not None:
+            break
+    if planned is None:
+        # Fallback to single-hand scoop_lift_slide if far bridge is past bimanual reach.
+        return scoop_lift_slide(player, hand, checker, cfg, layout, side="right",
+                                x=0.18, y=-0.56, dx=0.0, dy=-0.08, lift=0.02, rng=rng)
+    res = press.run_sweep(player, hand, cfg, planned)
+    return {"primitive": "bimanual_pull_back", **res}
+
+
 def execute_primitive(name, player, hand, checker, cfg, layout, pose, rng=None):
     """Dispatch a router-selected physical motion primitive by name."""
     along, across, yaw = float(pose[0]), float(pose[1]), float(pose[2])
     if name == "couple_turn_cw":
-        return couple_turn(player, hand, checker, cfg, layout, direction="cw", length=0.16, rng=rng)
+        for clen in (0.12, 0.09, 0.06):
+            try:
+                return couple_turn(player, hand, checker, cfg, layout, direction="cw", length=clen, rng=rng)
+            except g.Abort:
+                if clen == 0.06:
+                    raise
     if name == "couple_turn_ccw":
-        return couple_turn(player, hand, checker, cfg, layout, direction="ccw", length=0.16, rng=rng)
+        for clen in (0.12, 0.09, 0.06):
+            try:
+                return couple_turn(player, hand, checker, cfg, layout, direction="ccw", length=clen, rng=rng)
+            except g.Abort:
+                if clen == 0.06:
+                    raise
     if name == "square_push":
-        return square_push(player, hand, checker, cfg, layout, across_m=across, length=0.12, rng=rng)
+        return square_push(player, hand, checker, cfg, layout, across_m=across, length=0.10, rng=rng)
+    if name == "bimanual_pull_back":
+        return bimanual_pull_back(player, hand, checker, cfg, layout, across_m=across, length=0.16, rng=rng)
     if name == "scoop_lift_slide":
         # Pick the overhanging side from the slab's current along offset and slide toward cavity centre.
         side = "right" if along >= 0.0 else "left"

@@ -26,7 +26,7 @@ DEFAULT_MODEL = "gpt-6-luna"
 DEFAULT_BASE_URL = "https://api.openai.com/v1/decisions"
 DEFAULT_TIMEOUT_S = 1.0
 DEFAULT_SKILLS = ("align_front", "pull_back", "seam_bridge")
-PRIMITIVE_SKILLS = ("couple_turn_cw", "couple_turn_ccw", "square_push", "scoop_lift_slide", "top_taps")
+PRIMITIVE_SKILLS = ("couple_turn_cw", "couple_turn_ccw", "square_push", "bimanual_pull_back", "scoop_lift_slide", "top_taps")
 ALIGNMENT_SCALE = ("very_poor", "poor", "fair", "good", "ready")
 TERMINAL_AND_RECOVERY_SKILLS = ("finish_press", "recover_hover", "abort")
 
@@ -173,7 +173,7 @@ class HeuristicRouter:
 
         if ready_to_press:
             square_count = sum(1 for s in recent_sweeps if s.get("skill") == "square_push")
-            if across_cm < -0.8 and _ok("square_push") and square_count < 2:
+            if across_cm < -2.2 and _ok("square_push") and square_count < 1:
                 return RouteDecision(
                     skill="square_push",
                     use_stochastic_sample=False,
@@ -181,7 +181,7 @@ class HeuristicRouter:
                     alignment_quality="good",
                     confidence=1.0,
                     source="heuristic",
-                    reason=f"wedge-trap guard: across_cm={across_cm:.1f} < -0.8 -> square_push before finish_press",
+                    reason=f"wedge-trap guard: across_cm={across_cm:.1f} < -2.2 -> square_push before finish_press",
                 )
             return RouteDecision(
                 skill="finish_press",
@@ -191,6 +191,17 @@ class HeuristicRouter:
                 confidence=1.0,
                 source="heuristic",
                 reason="pose is ready_to_press",
+            )
+
+        if across_cm > 3.5 and _ok("bimanual_pull_back"):
+            return RouteDecision(
+                skill="bimanual_pull_back",
+                use_stochastic_sample=False,
+                visual_hazard_prob=0.0,
+                alignment_quality=quality,
+                confidence=1.0,
+                source="heuristic",
+                reason=f"across_cm={across_cm:+.1f} > 3.5 -> two-hand bimanual_pull_back",
             )
 
         if (adjacent_tray_filled or across_cm > 12.0) and _ok("seam_bridge"):
@@ -205,7 +216,7 @@ class HeuristicRouter:
                 reason=why,
             )
 
-        if yaw_deg > 10.0 and _ok("couple_turn_cw"):
+        if yaw_deg > 5.5 and _ok("couple_turn_cw"):
             return RouteDecision(
                 skill="couple_turn_cw",
                 use_stochastic_sample=False,
@@ -213,10 +224,10 @@ class HeuristicRouter:
                 alignment_quality=quality,
                 confidence=1.0,
                 source="heuristic",
-                reason=f"large +yaw={yaw_deg:+.1f} deg -> bimanual CW yaw couple",
+                reason=f"+yaw={yaw_deg:+.1f} deg > 5.5 -> bimanual CW yaw couple",
             )
 
-        if yaw_deg < -10.0 and _ok("couple_turn_ccw"):
+        if yaw_deg < -5.5 and _ok("couple_turn_ccw"):
             return RouteDecision(
                 skill="couple_turn_ccw",
                 use_stochastic_sample=False,
@@ -224,7 +235,7 @@ class HeuristicRouter:
                 alignment_quality=quality,
                 confidence=1.0,
                 source="heuristic",
-                reason=f"large -yaw={yaw_deg:+.1f} deg -> bimanual CCW yaw couple",
+                reason=f"-yaw={yaw_deg:+.1f} deg < -5.5 -> bimanual CCW yaw couple",
             )
 
         if use_sample and _ok("scoop_lift_slide"):
