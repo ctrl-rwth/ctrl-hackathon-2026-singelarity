@@ -3,6 +3,7 @@
     python -m viz.slab_episode                         three episodes with the look-ahead planner
     python -m viz.slab_episode --episodes 5 --case diagonal --seed 3
     python -m viz.slab_episode --policy runs/slab_ppo.zip
+    python -m viz.slab_episode --policy runs/slab_mjlab/two.npz --web runs/web/two-hands     browser player
     python -m viz.slab_episode --spawn                 open a viewer and watch live
 
 The planner's trial sweeps are simulated but left out of the recording; only the sweeps it
@@ -36,6 +37,7 @@ def main():
     where.add_argument("--out", type=Path)
     where.add_argument("--spawn", action="store_true")
     where.add_argument("--connect", nargs="?", const="rerun+http://127.0.0.1:9876/proxy")
+    where.add_argument("--web", type=Path, help="Record for the browser player (viz/web.py) into this folder")
     parser.add_argument("--episodes", type=int, default=3)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--case", default="any", help="slab_env start case: any, diagonal, shifted, ...")
@@ -46,29 +48,42 @@ def main():
     parser.add_argument("--bimanual", action="store_true", help="Enable two-hand mirrored sweeps")
     parser.add_argument("--fps", type=float, default=30)
     parser.add_argument("--contacts", action="store_true")
+    parser.add_argument("--slab", default="bends", help="slab_env slab model (bends, legacy, biaxial, ...)")
     args = parser.parse_args()
 
+    web = args.web is not None
     out = args.out
-    if not (out or args.spawn or args.connect):
-        out = REPO / "runs" / "rerun" / f"slab-{datetime.now().strftime('%Y%m%d-%H%M%S')}.rrd"
-        out.parent.mkdir(parents=True, exist_ok=True)
-    mjrr.start(application="singelarity_slab_env", out=out, spawn=args.spawn, connect=args.connect)
-    recorder = mjrr.Recorder(fps=args.fps, contacts=args.contacts).install()
+    if web:
+        from viz import web as webrec
+        recorder = webrec.Recorder(fps=args.fps).install()
+    else:
+        if not (out or args.spawn or args.connect):
+            out = REPO / "runs" / "rerun" / f"slab-{datetime.now().strftime('%Y%m%d-%H%M%S')}.rrd"
+            out.parent.mkdir(parents=True, exist_ok=True)
+        mjrr.start(application="singelarity_slab_env", out=out, spawn=args.spawn, connect=args.connect)
+        recorder = mjrr.Recorder(fps=args.fps, contacts=args.contacts).install()
 
     import slab_env                                                    # after install(): its mujoco calls are wrapped
     import slab_policy
     model = slab_env.load_policy(args.policy) if args.policy else None
-    with_history = model is not None and slab_policy.policy_obs_dim(model) > 5
-    env = slab_env.SlabEnv(args.stance, filled_tray=args.filled_tray, with_history=with_history, bimanual=args.bimanual)
+    # what the policy was trained with, from its sizes: 5 inputs plain, 6 with the camera's confidence,
+    # 12 / 13 with Derck's history; 4 outputs one hand, 5 his mirrored pair, 8 two independent hands
+    inputs = slab_policy.policy_inputs(model) if model is not None else 5
+    outputs = slab_policy.policy_outputs(model) if model is not None else 4
+    env = slab_env.SlabEnv(args.stance, camera="confidence" if inputs in (6, 13) else "fixed", slab=args.slab,
+                           hands=2 if outputs == 8 else 1, filled_tray=args.filled_tray, with_history=inputs >= 12,
+                           bimanual=args.bimanual or outputs == 5)
     rim = env.rim
-    draw_static(env, slab_env)
+    if not web:
+        draw_static(env, slab_env)
 
     successes = 0
     for number in range(args.episodes):
         seed = args.seed + number
         rng = np.random.default_rng(seed + 1000)
         obs = env.reset(seed=seed, case=args.case)
-        stream = recorder.stream(env.model, env.data)
+        stream = recorder.stream(env.model, env.data, **({"name": f"{args.policy.stem if args.policy else 'planner'}"}
+                                                          if web else {}))
         stream.event("events", f"episode {number + 1} (seed {seed}): start {describe(env.pose())}", kind="text")
         log_pose(stream, env, 0.0)
         info, success = {}, False
@@ -77,11 +92,23 @@ def main():
             started = stream.now()
             obs, reward, terminated, truncated, info = env.step(action)
             x, y, height, heading, length = info["sweep"]
-            end = (x + length * np.cos(heading), y + length * np.sin(heading))
-            colour = (60, 130, 230) if info["on_top"] else (240, 140, 40)
-            stream.event(f"marks/sweeps/ep{number + 1}/sweep{sweep}",
-                         rr.Arrows3D(origins=[[x, y, rim + height]], vectors=[[end[0] - x, end[1] - y, 0]],
-                                     colors=[colour], radii=[0.006], labels=[str(sweep)]), kind="archetype", t=started)
+            hands = info.get("sweeps") or [(x, y, height, heading, length, info["on_top"])]
+            roles = info.get("roles") or ["move"]
+            for hand, (hx, hy, hh, hheading, hlength, *rest) in enumerate(hands):
+                role = roles[hand] if hand < len(roles) else "move"
+                if role not in ("move", "hold", "push", "drag"):
+                    continue
+                on_top = bool(rest[0]) if rest else info["on_top"]
+                colour = (240, 200, 60) if role == "hold" else ((60, 130, 230) if on_top else (240, 140, 40))
+                vector = [hlength * np.cos(hheading), hlength * np.sin(hheading), 0.0]
+                # on the top the hand is inside the slab: draw its arrow just above the slab
+                origin = [hx, hy, rim + (max(hh, slab_env.DEPTH + 0.02) if on_top or role == "hold" else hh)]
+                if web:
+                    stream.event(f"sweep{sweep}", (origin, vector, "#%02x%02x%02x" % colour, f"{sweep}"), kind="arrow", t=started)
+                else:
+                    stream.event(f"marks/sweeps/ep{number + 1}/sweep{sweep}/hand{hand}",
+                                 rr.Arrows3D(origins=[origin], vectors=[vector], colors=[colour], radii=[0.006],
+                                             labels=[str(sweep)]), kind="archetype", t=started)
             stream.event("plots/reward", reward)
             log_pose(stream, env, reward)
             kind = "press on top and drag" if info["on_top"] else "push the side"
@@ -99,7 +126,10 @@ def main():
         stream.event("events", f"episode {number + 1}: {outcome} after {sweep} sweeps", kind="text")
         print(f"episode {number + 1} (seed {seed}): {outcome} after {sweep} sweeps")
 
-    recorder.finish()
+    if web:
+        recorder.finish(args.web, title=f"slab episodes: {args.policy.name if args.policy else 'planner'}, {args.case} starts")
+    else:
+        recorder.finish()
     print(f"{successes}/{args.episodes} succeeded" + (f"; recording: {out}" if out else ""))
     return 0
 
