@@ -52,16 +52,29 @@ class WristPlan:
     outside_joints: np.ndarray
 
 
-def _plan_wrist(gym, hand, contact, targets, frame, grid=None):
+def _plan_wrist(gym, hand, contact, targets, frame, grid=None, surface_contact=False):
     """Check the complete measured stroke in the robot kinematic model."""
     meshes = grid.hands[hand] if grid is not None else None
+    fixture = []
+    if meshes:
+        obstacles = sorted(gym.tray_geoms | {g for g in range(gym.model.ngeom)
+                                            if gym.model.geom(g).name.startswith("stand")})
+        fixture = [(geom, obstacle) for geom, _, _ in meshes for obstacle in obstacles]
+    # A target on the exposed face describes the leading palm surface.
+    # Recover its offset from the wrist site using the measured hand pose.
+    if surface_contact:
+        site = gym.palms[hand]
+        geom, _, hull = next(shape for shape in meshes if shape[1].endswith("hand_base_link"))
+        world = hull @ gym.data.geom_xmat[geom].reshape(3,3).T + gym.data.geom_xpos[geom]
+        local_hull = (world-gym.data.site_xpos[site]) @ gym.data.site_xmat[site].reshape(3,3)
     sign = (1, -1)[hand]
     best = None
     angles = [(-1., -1., -1.5), (-.7, -.6, -1.2), (-.5, -.35, -.85), (-.4, -.35, -.45)]
     if meshes:
         angles.extend((pitch, roll, yaw) for pitch in (-1., 0., 1.)
                       for roll in (-1.4, 0., 1.4) for yaw in (-1.4, 0., 1.4))
-    for pitch, roll, yaw in angles:
+
+    def wrist_rotation(pitch, roll, yaw):
         rotation = np.array([[0.,0.,1.],[0.,-1.,0.],[1.,0.,0.]])
         for axis, angle in ((1, sign*roll), (0, pitch), (2, sign*yaw)):
             matrix = np.eye(3)
@@ -69,20 +82,56 @@ def _plan_wrist(gym, hand, contact, targets, frame, grid=None):
             c, s = np.cos(angle), np.sin(angle)
             matrix[np.ix_(plane, plane)] = [[c,-s],[s,c]]
             rotation = matrix @ rotation
-        rotation = frame @ rotation
+        return frame @ rotation
+
+    if surface_contact:
+        site_rotation = gym.data.site_xmat[site].reshape(3,3)
+        fingers = []
+        for geom, name, hull in meshes:
+            if not name.startswith(("L_", "R_")) or name.endswith("hand_base_link"):
+                continue
+            world = hull @ gym.data.geom_xmat[geom].reshape(3,3).T + gym.data.geom_xpos[geom]
+            fingers.extend((world-gym.data.site_xpos[site]) @ site_rotation)
+        fingers = np.array(fingers)
+        # Screen the hand geometry cheaply before solving full-arm IK.
+        candidates = []
+        for pitch in np.linspace(-np.pi, np.pi, 8, endpoint=False):
+            for roll in np.linspace(-1.5, 1.5, 7):
+                for yaw in np.linspace(-np.pi, np.pi, 8, endpoint=False):
+                    orientation = wrist_rotation(pitch, roll, yaw)
+                    axis = orientation.T @ frame[:,1]
+                    lead = (local_hull @ axis).max() - (fingers @ axis).max()
+                    if lead >= .008:
+                        candidates.append((lead, (pitch, roll, yaw)))
+        angles = [angleset for _, angleset in sorted(candidates, reverse=True)[:32]] + angles
+
+    for pitch, roll, yaw in angles:
+        rotation = wrist_rotation(pitch, roll, yaw)
+        offset = np.zeros(3)
+        if surface_contact:
+            hull_offsets = local_hull @ rotation.T
+            lead = hull_offsets @ frame[:,1]
+            offset = -np.mean(hull_offsets[lead > lead.max()-.003], axis=0)
         gym.ik.qpos[:] = gym.data.qpos
         errors = []
         outside_joints = None
         outside_gap = np.inf
+        rail_gap = np.inf
         for index, target in enumerate(targets):
+            target = target + offset
             gym.solve_palm(hand, target, rotation)
             mujoco.mj_kinematics(gym.model, gym.ik)
             errors.append(np.linalg.norm(gym.ik.site_xpos[gym.palms[hand]]-target))
+            if index >= 1:
+                for geom, obstacle in fixture:
+                    gap = mujoco.mj_geomDistance(gym.model, gym.ik, geom, obstacle, .04, None)
+                    rail_gap = min(rail_gap, gap)
             if index == 1:
                 if grid is not None:
                     outside_gap = min(grid.gaps(gym.ik, hand)[:2])
+                    outside_gap = min(outside_gap, rail_gap)
                 outside_joints = gym.ik.qpos[gym.qpos_addresses[gym.arm[hand]]].copy()
-        cost = max(errors) + 4*max(.025-outside_gap, 0.)
+        cost = max(errors) + 4*max(.025-outside_gap, 0.) + 4*max(.012-rail_gap, 0.)
         palm_lead = None
         if meshes:
             # At the end of the stroke, project the encoder-conditioned hand
@@ -96,11 +145,11 @@ def _plan_wrist(gym, hand, contact, targets, frame, grid=None):
                 else:
                     other = max(other, projection)
             palm_lead = palm-other
-            cost += 2*max(.008-palm_lead, 0.)
+            cost += (12 if surface_contact else 2)*max(.008-palm_lead, 0.)
         if best is None or cost < best.cost:
-            best = WristPlan(contact, rotation, errors, (pitch, sign*roll, sign*yaw),
+            best = WristPlan(contact+offset@frame, rotation, errors, (pitch, sign*roll, sign*yaw),
                              cost, palm_lead, outside_joints)
-        if max(errors) < .022 and outside_gap >= .025 and (palm_lead is None or palm_lead > .008):
+        if max(errors) < .022 and outside_gap >= .025 and rail_gap >= .012 and (palm_lead is None or palm_lead > .008):
             break
     return best
 
@@ -176,7 +225,16 @@ def _push(gym, renderer, budget, trace, incremental_approach, steer_laterally):
             trace.append(dict(result="no further inward stroke"))
             break
         previous = across
+        outside_lift = 0.
+        if end:
+            near = points[:,1] < center[1]-.48
+            middle = abs(points[:,1]-center[1]) < .10
+            if min(near.sum(), middle.sum()) >= 20:
+                rise = np.median(heights[near])-np.median(heights[middle])
+                outside_lift = np.clip(rise-.025, 0., .060)
         row = dict(phase="approach")
+        if outside_lift > 0:
+            row["outside_lift_mm"] = round(1000*outside_lift, 1)
         row["forward_offset_mm" if end else "across_mm"] = round(across*1000,1)
         trace.append(row)
         steer = 0.
@@ -203,11 +261,12 @@ def _push(gym, renderer, budget, trace, incremental_approach, steer_laterally):
                 # As the overhang shrinks the exposed short face backs onto
                 # timber. Stay on its upper lip for the next inward stroke.
                 depth = .015 if end and -across < .045 else .048
-                contact = np.array([x, y-.035, top-depth])
-                outside = contact + [0.,-.085,0.]
+                surface_contact = outside_lift > .020
+                contact = np.array([x, y if surface_contact else y-.035, top-depth])
+                outside = contact + [0.,-.085,outside_lift]
                 targets = (outside+[0.,0.,.15], outside, contact, contact+[0.,travel,0.])
                 world_targets = np.array(targets) @ frame.T + origin
-                plan = _plan_wrist(gym, hand, contact, world_targets, frame, grid)
+                plan = _plan_wrist(gym, hand, contact, world_targets, frame, grid, surface_contact)
                 if best is None or plan.cost < best.cost:
                     best = plan
                 if max(plan.errors) < .022 and (plan.lead is None or plan.lead > .008):
@@ -274,7 +333,7 @@ def _push(gym, renderer, budget, trace, incremental_approach, steer_laterally):
                     return True
             return False
 
-        outside = face + [0.,-.085,0.]
+        outside = face + [0.,-.085,outside_lift]
         clearance = outside + [0., 0., .15]
         if end:
             row["waypoint"] = "outside face"
@@ -290,7 +349,8 @@ def _push(gym, renderer, budget, trace, incremental_approach, steer_laterally):
             gym.peak_hand[:] = 0.
             for offset in np.arange(-.055, travel+.001,.015):
                 row["requested_offset_mm"] = round(1000*offset,1)
-                if not go(face+[steer*(offset+.085),offset,0.],2):
+                height = outside_lift * max(0., -offset/.085)
+                if not go(face+[steer*(offset+.085),offset,height],2):
                     break
             impulse = gym.joint_guard.contact_impulse-before
             row.update(peak_hand_N=gym.peak_hand.round(2).tolist(),
