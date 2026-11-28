@@ -249,6 +249,21 @@ def _push(gym, renderer, budget, trace, incremental_approach, steer_laterally):
             target = target @ frame.T + origin
             incremental = incremental_approach and row["phase"] == "approach"
             for _ in range(3*steps if incremental else steps):
+                standing = gym.joint_guard.standing
+                if row["phase"] == "push" and standing is not None:
+                    roll = standing.ankles[1::2]
+                    # Estimate directional travel remaining over the next
+                    # waypoint from the balance controller's position and rate.
+                    horizon = 400 * gym.model.opt.timestep
+                    predicted = gym.data.ctrl[roll] + horizon * standing.rate[1::2]
+                    limits = gym.joint_guard.command[roll]
+                    spare = np.minimum(predicted-limits[:,0], limits[:,1]-predicted)
+                    margin = float(np.min(spare))
+                    row["minimum_predicted_roll_reserve_rad"] = round(min(
+                        row.get("minimum_predicted_roll_reserve_rad", np.inf), margin), 4)
+                    if margin < .10:
+                        row["result"] = "withdraw for ankle roll reserve"
+                        return False
                 path.append(gym.data.ctrl.copy())
                 if incremental:
                     if not _approach_segment(gym, target, rotations):
