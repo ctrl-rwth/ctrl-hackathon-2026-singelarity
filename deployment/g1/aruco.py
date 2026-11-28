@@ -2,14 +2,17 @@
 
 Layout file (json): {"dictionary": "DICT_4X4_50", "size_m": 0.10,
                      "tags": {"0": [x, y, z, yaw_deg], "10": [x, y, z, yaw_deg, size_m],
-                              "6": [x, y, z, yaw_deg, size_m, roll_deg], ...}}
+                              "6": [x, y, z, yaw_deg, size_m, roll_deg, spin_deg], ...}}
 Keys starting with "_" are comments. Entries:
     x, y, z    centre of the black square in the world frame
     yaw_deg    direction of the marker's printed +x arrow (top-left -> top-right corner) in the world
     size_m     optional, black-square side (default: top-level size_m)
     roll_deg   optional, default 0 = lying flat, face up. 90 = standing upright, printed top edge up,
                face looking along world -y rotated by yaw (yaw 0: a tag on the near side of the frame,
-               facing the robot). Orientation = Rz(yaw) @ Rx(roll).
+               facing the robot).
+    spin_deg   optional, turn of the printed square in its own plane (counter-clockwise looking at
+               it), for a tag mounted rotated; scripts/tag_survey.py fills it in.
+    Orientation = Rz(yaw) @ Rx(roll) @ Rz(spin). size_m may be null to use the default.
 """
 import json
 import math
@@ -47,7 +50,8 @@ class ArucoLocalizer:
                     continue
                 x, y, z, yaw_deg = v[:4]
                 roll = math.radians(v[5]) if len(v) > 5 else 0.0
-                self.tags[int(k)] = T(rpy_to_R(roll, 0, math.radians(yaw_deg)), (x, y, z))
+                spin = math.radians(v[6]) if len(v) > 6 and v[6] is not None else 0.0
+                self.tags[int(k)] = T(rpy_to_R(roll, 0, math.radians(yaw_deg)) @ rpy_to_R(0, 0, spin), (x, y, z))
                 if len(v) > 4 and v[4] is not None:
                     self.sizes[int(k)] = float(v[4])
         self.size = size_m
