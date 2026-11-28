@@ -166,7 +166,7 @@ def load_policy(path):
     return PPO.load(path, device="cpu")
 
 
-def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=False, history=None):
+def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=False, history=None, max_length=None):
     """One decision from a measured slab pose. Returns a dict: the sweep in the tray block's
     frame, whether it is a drag on top or a push on the side, whether it uses both hands
     (`bimanual` for 5-output policies), whether pressing should start instead (`press`),
@@ -183,6 +183,8 @@ def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=F
         dy = length * np.sin(heading)
         heading = float(np.arctan2(dy, 0.0))
         length = float(abs(dy))
+    if max_length is not None:
+        length = min(length, float(max_length))
     return {"x": x, "y": y, "height_above_rim": height, "heading": heading, "length": length, "on_top": on_top,
             "bimanual": bimanual, "press": ready_to_press(offset, yaw), "action": action.tolist()}
 

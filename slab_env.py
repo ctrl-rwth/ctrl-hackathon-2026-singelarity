@@ -157,11 +157,11 @@ class SlabEnv:
     """reset() puts the slab somewhere wrong; step(action) sweeps the hand(s) once."""
 
     def __init__(self, stance="front", rim_height=0.798, horizon=10, noise=True, slab_model="biaxial-firm",
-                 filled_tray=False, with_history=False, bimanual=False):
+                 filled_tray=False, with_history=False, bimanual=False, max_length=None):
         self.model = build_model(rim_height, slab_model=slab_model, filled_tray=filled_tray, bimanual=bimanual)
         self.data = mujoco.MjData(self.model)
         self.rim, self.stance, self.horizon, self.noise = rim_height, stance, horizon, noise
-        self.filled_tray, self.with_history, self.bimanual = filled_tray, with_history, bimanual
+        self.filled_tray, self.with_history, self.bimanual, self.max_length = filled_tray, with_history, bimanual, max_length
         model = self.model
         self.slab = model.body("slab").id
         self.ends = [model.body("section_0").id, model.body(f"section_{SEGMENTS - 1}").id]
@@ -381,6 +381,8 @@ class SlabEnv:
             dy = length * np.sin(heading)
             heading = float(np.arctan2(dy, 0.0))
             length = float(abs(dy))
+        if self.max_length is not None:
+            length = min(length, float(self.max_length))
         before = self.error()
         valid = self.sweep(x, y, height, heading, length, two_hands=two_hands)
         self.steps += 1

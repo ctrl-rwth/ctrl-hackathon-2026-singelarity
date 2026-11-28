@@ -77,7 +77,7 @@ def add_level_b_scene(cfg, slab_model="biaxial-firm", friction=SLAB_TRAY_FRICTIO
 def run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
                 along_cm, across_cm, yaw_deg, sweeps, finish_press=True,
                 press_passes=2, press_force=35.0, friction=SLAB_TRAY_FRICTION,
-                record_out=None, spawn=False, router=None, skills=None):
+                record_out=None, spawn=False, router=None, skills=None, max_length=None):
     import g1_arms as g
     import press
     import slab_policy
@@ -176,7 +176,7 @@ def run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
         hist = (np.zeros(4), np.zeros(2), 0.0) if prev_pose is None else (
             last_act, np.array(pose[:2]) - np.array(prev_pose[:2]), pose[2] - prev_pose[2])
         choice = slab_policy.decide(active_pol, *pose, sweeps_left=1 - (k - 1) / 14.0,
-                                    sample=use_sample, history=hist)
+                                    sample=use_sample, history=hist, max_length=max_length)
         sweep = (choice["x"], choice["y"], choice["height_above_rim"], choice["heading"], choice["length"])
         kind = ("two-hand " if choice["bimanual"] else "") + ("drag" if choice["on_top"] else "push")
         print(f"sweep {k}: {skill_label}{kind} start=({sweep[0]:+.2f},{sweep[1]:+.2f}) len={sweep[4]*100:.1f}cm", flush=True)
@@ -251,6 +251,7 @@ def main():
     parser.add_argument("--overpress", type=float, default=0.02, help="Finishing press depth below rim (m)")
     parser.add_argument("--inward", type=float, default=0.06, help="Finishing press inward distance from near inner face (m)")
     parser.add_argument("--friction", type=float, default=SLAB_TRAY_FRICTION, help="Timber tray friction mu")
+    parser.add_argument("--max-length", type=float, default=None, help="Optional sweep length cap (m), e.g. 0.18 for --g1-safe policies")
     parser.add_argument("--router", choices=("none", "heuristic", "decisions"), default="none",
                         help="Optional multi-skill router (uses deployment/slab.json skills)")
     parser.add_argument("--suite", action="store_true", help="Run a 6-start Level B benchmark (toward, diagonal, along)")
@@ -323,7 +324,8 @@ def main():
                               along_cm, across_cm, yaw_deg, args.sweeps,
                               finish_press=not args.no_finish_press,
                               press_passes=args.press_passes, press_force=args.press_force,
-                              friction=args.friction, router=router, skills=skills)
+                              friction=args.friction, router=router, skills=skills,
+                              max_length=args.max_length)
             results.append((name, res))
         ok = sum(1 for _, r in results if r["aligned"])
         zero_abort = sum(1 for _, r in results if r["aborts"] == 0)
@@ -340,7 +342,7 @@ def main():
                 finish_press=not args.no_finish_press,
                 press_passes=args.press_passes, press_force=args.press_force,
                 friction=args.friction, record_out=args.out, spawn=args.spawn,
-                router=router, skills=skills)
+                router=router, skills=skills, max_length=args.max_length)
     return 0
 
 
