@@ -131,20 +131,20 @@ def lower_palms(gym, grid, active, row):
     return descent_path, gaps
 
 
-def correct_with_palms(gym, grid, correction, gaps, descent_path, active, row):
+def correct_with_palms(gym, grid, correction, gaps, descent_path, active, row, *, max_steps=6):
     row["slide_steps"] = []
     protected = np.array([grid.gaps(gym.data, hand, protected_only=True)[1] for hand in range(2)])
     moving = active & (gaps[:,0] < .005) & (gaps[:,1] > -.006) & (protected > .008)
     row["moving_hands"] = moving.tolist()
     if np.any(moving):
-        correction3 = np.column_stack((correction, np.zeros(2)))
+        correction3 = correction.copy()
         correction3[~moving] = 0.
         norms = np.linalg.norm(correction3, axis=1)
         directions = correction3/np.maximum(norms[:,None], 1e-9)
         goal = gym.data.site_xpos[gym.palms] + directions*np.minimum(norms,.045)[:,None]
         before = gym.joint_guard.contact_impulse.copy()
         try:
-            slide_palms(gym, goal, directions, descent_path, row["slide_steps"], grid=grid, audit_contact=True)
+            slide_palms(gym, goal, directions, descent_path, row["slide_steps"], max_steps=max_steps, grid=grid, audit_contact=True)
         finally:
             impulse = gym.joint_guard.contact_impulse-before
             row["slide_palm_Ns"] = impulse[1].round(3).tolist()
@@ -171,7 +171,7 @@ def approach_slide(gym, grid, hover, joints, waypoints, active, row):
         row["result"] = "hover unreachable"
 
 
-def execute_slide(gym, renderer, grid, points, heights, hover, joints, center, yaw, target, active, row, *, refresh_depth=False):
+def execute_slide(gym, renderer, grid, points, heights, hover, joints, center, yaw, target, active, row, *, refresh_depth=False, finish_tuck=False):
     approach = []
     approach_slide(gym, grid, hover, joints, approach, active, row)
     if "result" not in row and refresh_depth:
@@ -194,8 +194,12 @@ def execute_slide(gym, renderer, grid, points, heights, hover, joints, center, y
         xy = gym.data.site_xpos[gym.palms,:2]
         c, s = np.cos(yaw), np.sin(yaw)
         local = (xy-center) @ np.array([[c,-s],[s,c]])
-        correction = target+local-xy
-        correct_with_palms(gym, contact_grid, correction, gaps, descent, active, row)
+        correction = np.column_stack((target+local-xy, np.zeros(2)))
+        if finish_tuck:
+            correction[:] = [0., .045, -.015]
+            row["tuck_direction_mm_xyz"] = [0, 45, -15]
+        correct_with_palms(gym, contact_grid, correction, gaps, descent, active, row,
+                           max_steps=12 if finish_tuck else 6)
         impulse = gym.joint_guard.contact_impulse-before
         row["contact_peak_N"] = gym.peak_hand.round(2).tolist()
         row["palm_impulse_Ns"] = impulse[1].round(3).tolist()

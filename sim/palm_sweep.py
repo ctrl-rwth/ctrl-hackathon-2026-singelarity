@@ -8,7 +8,7 @@ from .palm_slide import execute_slide
 from .palm_clearance import SlabClearance, choose_slide_patches, plan_contact
 
 
-def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clearance=False, encoder_slide=False):
+def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clearance=False, encoder_slide=False, finish_tuck=False):
     end = gym.stance != "front"
     if end and not (encoder_slide and plan_clearance):
         raise ValueError("Short-end palm sweeps require the guarded encoder controller")
@@ -25,11 +25,23 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
         refresh_depth = end and decision > 0
         center, yaw, points, z = gym.survey(renderer, mask_robot=refresh_depth)
         along, across = center-gym.target
-        if abs(along)<=.020 and -.040<=across<=.005 and abs(np.degrees(yaw))<=3:
+        if not finish_tuck and abs(along)<=.020 and -.040<=across<=.005 and abs(np.degrees(yaw))<=3:
             trace.append(dict(result="ready to press"))
             break
         target = gym.target + [0., -.012]
         error = np.linalg.norm(center-target) + .50*abs(yaw)
+        if finish_tuck:
+            near = points[:,1] < center[1]-.09
+            far = points[:,1] > center[1]+.09
+            if min(near.sum(), far.sum()) < 20:
+                trace.append(dict(result="insufficient depth across both edges"))
+                break
+            near_z, far_z = np.median(z[near]), np.median(z[far])
+            if (near_z < gym.rim+.025 or far_z > gym.rim+.04
+                    or near_z-far_z < .035 or abs(along) > .04):
+                trace.append(dict(result="no accessible raised near edge"))
+                break
+            error = near_z
         if previous_error is not None and previous_error-error < .003:
             trace.append(dict(result="stalled"))
             break
@@ -54,6 +66,8 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
         surface = np.zeros(2) if end else np.array([np.median(p) for p in patches])
         row = dict(offset_mm=((center-target)*1000).round(1).tolist(),
                    yaw_deg=round(np.degrees(yaw),1))
+        if finish_tuck:
+            row["edge_heights_mm"] = ((np.array([near_z, far_z])-gym.rim)*1000).round(1).tolist()
         trace.append(row)
         touch_z = surface+.005
         if plan_clearance:
@@ -106,7 +120,7 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
             joints = np.concatenate([plan[4] if plan is not None else gym.data.ctrl[arm]
                                      for arm, plan in zip(gym.arm, plans)])
             execute_slide(gym, renderer, grid, points, z, hover, joints, center, yaw, target, active, row,
-                          refresh_depth=refresh_depth)
+                          refresh_depth=refresh_depth, finish_tuck=finish_tuck)
             gym.advance(250)
             if "result" in row:
                 break

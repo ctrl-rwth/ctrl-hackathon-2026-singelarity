@@ -98,6 +98,14 @@ class FrontGym(G1Scene):
                 z = self.rim-.116 + .605*abs(np.sin(tilt)) + .058*np.cos(tilt)
                 self.data.qpos[q:q+7] = [*(self.target+[along, across]), z,
                                          np.cos(tilt/2), 0, np.sin(tilt/2), 0]
+            elif kind == "caught-near":
+                tilt = rng.uniform(.26, .34)
+                offset = [rng.uniform(-.005, .005), rng.uniform(-.025, -.004)]
+                # Far bottom edge rests near the backing while the near edge
+                # overhangs the rail. Gravity settles the flexible slab.
+                z = self.rim-.116 + .25875*np.sin(tilt) + .058*np.cos(tilt)
+                self.data.qpos[q:q+7] = [*(self.target+offset), z,
+                                         np.cos(tilt/2), -np.sin(tilt/2), 0., 0.]
             else:
                 along, across, yaw = sample_pose(rng, kind, wide=wide)
                 self.data.qpos[q:q+7] = [*(self.target + [along, across]), self.rim+.068,
@@ -110,7 +118,7 @@ class FrontGym(G1Scene):
                 self.joint_guard.standing.initialize(self.data)
             mujoco.mj_forward(self.model, self.data)
             self.advance(500)
-            expected = "in, one end up" if kind == "caught-end" else "on top"
+            expected = {"caught-end": "in, one end up", "caught-near": "near edge up"}.get(kind, "on top")
             if self.score()["outcome"] == expected and not any(self.touching()):
                 self.ik.qpos[:] = self.data.qpos
                 self.park = self.data.ctrl.copy()

@@ -14,7 +14,7 @@ from .palm_sweep import palm_sweep
 from .panel_scene import set_rim_test_solver
 
 MOTIONS = ("park", "press", "sweep", "pivot")
-PALM_MOTIONS = ("palm-sweep", "surface-drag", "palm-first", "palm-slide")
+PALM_MOTIONS = ("palm-sweep", "surface-drag", "palm-first", "palm-slide", "palm-tuck")
 FRONT_MOTIONS = (*PALM_MOTIONS, "front-edge-push", "front-edge-glide", "front-face-glide")
 END_GLIDES = ("end-edge-glide", "end-edge-steer")
 
@@ -76,9 +76,11 @@ def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False,
                 row["actions"] = []
                 if motion in PALM_MOTIONS:
                     drag = motion != "palm-sweep"
-                    with preshaped_hands(gym, flat=motion=="palm-slide") if drag else nullcontext():
+                    encoder_slide = motion in ("palm-slide", "palm-tuck")
+                    with preshaped_hands(gym, flat=encoder_slide) if drag else nullcontext():
                         palm_sweep(gym, renderer, decisions, row["actions"], follow_surface=drag,
-                                   plan_clearance=motion in ("palm-first", "palm-slide"), encoder_slide=motion=="palm-slide")
+                                   plan_clearance=encoder_slide or motion=="palm-first",
+                                   encoder_slide=encoder_slide, finish_tuck=motion=="palm-tuck")
                 else:
                     front_edge_push(gym, renderer, decisions, row["actions"],
                                     incremental_approach=motion in ("front-edge-glide", "front-face-glide", *END_GLIDES),
@@ -136,7 +138,7 @@ def main():
     parser.add_argument("--seeds", type=int, default=1)
     parser.add_argument("--decisions", type=int, default=12)
     parser.add_argument("--motions", choices=(*MOTIONS, *FRONT_MOTIONS, *END_GLIDES, "push-only", "push-or-pat", "push-and-tuck"), nargs="+", default=MOTIONS)
-    parser.add_argument("--families", choices=(*KINDS, "caught-end"), nargs="+", default=KINDS)
+    parser.add_argument("--families", choices=(*KINDS, "caught-end", "caught-near"), nargs="+", default=KINDS)
     parser.add_argument("--stance", choices=("front", "left-end", "right-end"))
     parser.add_argument("--matched-idle", action="store_true", help="Replay each start with hands parked for the same number of accepted physics ticks")
     parser.add_argument("--wide-starts", action="store_true", help="Use the RL any-stance training ranges with the selected G1 stance")
@@ -154,6 +156,8 @@ def main():
         parser.error("Run long-side palm skills from the front stance")
     if args.stance == "front" and (end_motion or "caught-end" in args.families):
         parser.error("Short-end skills and fixtures require an end stance")
+    if "caught-near" in args.families and (args.stance in ("left-end", "right-end") or end_motion):
+        parser.error("The caught near-edge fixture requires the front stance")
     if args.seed < 0 or min(args.seeds, args.decisions) < 1:
         parser.error("Require a nonnegative seed and positive trial counts")
     for seed in range(args.seed, args.seed+args.seeds):
