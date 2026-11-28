@@ -7,7 +7,7 @@ from .edge_approach import approach_face
 from .palm_clearance import SlabClearance
 
 
-def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=None, audit_contact=False, face_contact=False, ticks=400):
+def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=None, audit_contact=False, face_contact=False, ticks=400, shorten_descent=False):
     # Keep the servo preload from the descent. Re-solving an absolute
     # wrist pose under load can rewind the shoulders before the palms advance.
     stalls = 0
@@ -73,15 +73,32 @@ def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=
                             trace.append(dict(held_hand=("left", "right")[side], protected_link=link))
                 blocked = not directions.any()
             else:
-                blockers = []
-                for side in moving:
-                    _, gap, link = grid.gaps(gym.ik, side, protected_only=True)
-                    if gap < .008:
-                        blockers.append(link)
-                    elif gym.stance != "front":
-                        link = grid.face_obstruction(gym.ik, side)
-                        if link:
+                def protected_links():
+                    blockers = []
+                    for side in moving:
+                        _, gap, link = grid.gaps(gym.ik, side, protected_only=True)
+                        if gap < .008:
                             blockers.append(link)
+                        elif gym.stance != "front":
+                            link = grid.face_obstruction(gym.ik, side)
+                            if link:
+                                blockers.append(link)
+                    return blockers
+
+                blockers = protected_links()
+                if blockers and shorten_descent:
+                    addresses = gym.qpos_addresses[arms]
+                    current = gym.data.ctrl[arms]
+                    delta = command[arms] - current
+                    for fraction in (.5, .25, .125):
+                        gym.ik.qpos[addresses] = gym.data.qpos[addresses] + fraction*delta
+                        mujoco.mj_kinematics(gym.model, gym.ik)
+                        if not protected_links() and not grid.near_fixture(gym.model, gym.ik):
+                            command[arms] = current + fraction*delta
+                            planned = np.asarray(planned)*fraction
+                            trace.append(dict(protected_links=blockers, accepted_step_scale=fraction))
+                            blockers = []
+                            break
                 blocked = bool(blockers)
             if blocked:
                 row = dict(result="non-palm link near slab")
@@ -128,7 +145,7 @@ def lower_palms(gym, grid, active, row):
         next_goal = gym.data.site_xpos[gym.palms].copy()
         next_goal[:,2] -= drop
         slide_palms(gym, next_goal, down*(drop >= .004)[:,None], descent_path, row["descent_steps"],
-                   max_steps=1, grid=grid)
+                   max_steps=1, grid=grid, shorten_descent=bool(gym.heading_offset_deg))
         if not row["descent_steps"] or "result" in row["descent_steps"][-1]:
             break
         if np.max(before_z-gym.data.site_xpos[gym.palms,2]) < .0003:

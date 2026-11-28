@@ -62,20 +62,25 @@ def attempt(gym, renderer, motion, decisions):
         gym.move(goals, ticks=500, increment=.18)
 
 
-def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False, matched_idle=False, front_distance=.60625, end_distance=.98, front_offset=0., centered_release=.025):
+def trial(seed, kind, motion, decisions, stance=None, standing=True, wide=False,
+          matched_idle=False, front_distance=.60625, end_distance=.98, front_offset=0.,
+          centered_release=.025, end_lateral_offset=0., heading_offset_deg=0.):
     at_end = kind in (END_FIXTURE, TAP_FIXTURE) or motion in (*END_MOTIONS, TAP_MOTION)
     stance = stance or ("left-end" if at_end else "front")
     gentle = stance != "front" and motion not in (*END_GLIDES, "palm-slide", TAP_MOTION)
     gym = FrontGym(1.4, camera_background=True, gentle=gentle, stance=stance, end_distance=end_distance,
                    standing=standing, front_distance=front_distance, front_offset=front_offset,
-                   damp_slab=kind != TAP_FIXTURE)
+                   damp_slab=kind != TAP_FIXTURE, end_lateral_offset=end_lateral_offset,
+                   heading_offset_deg=heading_offset_deg)
     set_rim_test_solver(gym.model)
     row = dict(seed=seed, family=kind, stance=stance, base="standing" if standing else "fixed", motion=motion, start_range="wide" if wide else "standard", completed=False)
+    row["heading_offset_deg"] = heading_offset_deg
     if stance == "front":
         row["front_distance_m"] = front_distance
         row["front_offset_m"] = front_offset
     else:
         row["end_distance_m"] = end_distance
+        row["end_lateral_offset_m"] = end_lateral_offset
     if kind == TAP_FIXTURE:
         row["centered_release_height_m"] = centered_release
     try:
@@ -177,7 +182,13 @@ def main():
                         help="Standing position along the long edge relative to tray centre in metres")
     parser.add_argument("--centered-release-height", type=float, default=.025,
                         help="Release height above the rim for the caught-both-ends fixture, in metres")
+    parser.add_argument("--end-lateral-offset", type=float, default=0.,
+                        help="Initial pelvis offset across the tray at a short end, in metres")
+    parser.add_argument("--heading-offset-deg", type=float, default=0.,
+                        help="Initial counterclockwise rotation from the selected stance heading")
     args = parser.parse_args()
+    if not np.isfinite([args.end_lateral_offset, args.heading_offset_deg]).all():
+        parser.error("End lateral offset and heading offset must be finite")
     if not np.isfinite(args.centered_release_height) or args.centered_release_height <= 0:
         parser.error("Centered release height must be positive and finite")
     if not np.isfinite(args.front_offset):
@@ -208,7 +219,9 @@ def main():
                                standing=not args.fixed_base, wide=args.wide_starts,
                                matched_idle=args.matched_idle, front_distance=args.front_distance,
                                end_distance=args.end_distance, front_offset=args.front_offset,
-                               centered_release=args.centered_release_height)
+                               centered_release=args.centered_release_height,
+                               end_lateral_offset=args.end_lateral_offset,
+                               heading_offset_deg=args.heading_offset_deg)
                 print(json.dumps(result), flush=True)
 
 

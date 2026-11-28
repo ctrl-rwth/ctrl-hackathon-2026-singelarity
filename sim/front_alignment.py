@@ -34,13 +34,17 @@ def sample_pose(rng, kind, *, wide=False):
 
 
 class FrontGym(G1Scene):
-    def __init__(self, friction, *, camera_background=False, stance="front", gentle=False, hand="both", end_distance=.84, rim_height=RIM, standing=False, front_distance=.60625, front_offset=0., damp_slab=True):
+    def __init__(self, friction, *, camera_background=False, stance="front", gentle=False,
+                 hand="both", end_distance=.84, rim_height=RIM, standing=False,
+                 front_distance=.60625, front_offset=0., damp_slab=True,
+                 end_lateral_offset=0., heading_offset_deg=0.):
         self.rim = rim_height
         self.enabled_hands = {"both": (0, 1), "left": (0,), "right": (1,)}[hand]
         self.gentle = gentle
         self.waypoint_ticks = 330 if gentle else 180
         self.stance = stance
         self.front_offset = front_offset
+        self.heading_offset_deg = heading_offset_deg
         self.camera_background = camera_background
         self.background_depth = None
         xml = scene_xml(self.rim, material="exact-fit")
@@ -50,13 +54,22 @@ class FrontGym(G1Scene):
             pelvis.insert(0, ET.Element("freejoint", name="g1_root"))
         xyz = np.fromstring(pelvis.get("pos"), sep=" ")
         station = np.fromstring(xml.find(".//body[@name='panel_1']").get("pos"), sep=" ")
-        positions = {"front": (station[0]+front_offset, station[1]-front_distance), "left-end": (-end_distance, station[1]),
-                     "right-end": (end_distance, station[1])}
+        positions = {
+            "front": (station[0]+front_offset, station[1]-front_distance),
+            "left-end": (-end_distance, station[1]+end_lateral_offset),
+            "right-end": (end_distance, station[1]+end_lateral_offset),
+        }
         quaternions = {"front": [2**-.5, 0, 0, 2**-.5], "left-end": [1, 0, 0, 0],
                        "right-end": [np.cos(np.pi/2), 0, 0, np.sin(np.pi/2)]}
         xyz[:2] = positions[stance]
         pelvis.set("pos", vec(xyz))
-        pelvis.set("quat", vec(quaternions[stance]))
+        rotation = quaternions[stance]
+        if heading_offset_deg:
+            half_angle = np.radians(heading_offset_deg)/2
+            cosine, sine = np.cos(half_angle), np.sin(half_angle)
+            w, _, _, z = rotation
+            rotation = [cosine*w-sine*z, 0., 0., sine*w+cosine*z]
+        pelvis.set("quat", vec(rotation))
         for pair in xml.findall("./contact/pair"):
             if "_rail_" in pair.get("geom1"):
                 pair.set("friction", f"{friction} {friction} .01 .001 .001")
