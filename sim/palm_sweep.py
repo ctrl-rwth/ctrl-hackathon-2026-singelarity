@@ -21,8 +21,9 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
         c, s = np.cos(angle), np.sin(angle)
         rotations[hand] = np.array([[c,0,s],[0,1,0],[-s,0,c]]) @ rotations[hand]
     previous_error = None
-    for _ in range(budget):
-        center, yaw, points, z = gym.survey(renderer)
+    for decision in range(budget):
+        refresh_depth = end and decision > 0
+        center, yaw, points, z = gym.survey(renderer, mask_robot=refresh_depth)
         along, across = center-gym.target
         if abs(along)<=.020 and -.040<=across<=.005 and abs(np.degrees(yaw))<=3:
             trace.append(dict(result="ready to press"))
@@ -100,8 +101,8 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
         row["phase"] = "approach"
         if encoder_slide:
             joints = np.concatenate([plan[4] for plan in plans])
-            contact_grid = SlabClearance(gym, points, z, include_shoulders=True, pad_cells=1)
-            execute_slide(gym, grid, contact_grid, hover, joints, center, yaw, target, row)
+            execute_slide(gym, renderer, grid, points, z, hover, joints, center, yaw, target, row,
+                          refresh_depth=refresh_depth)
             gym.advance(250)
             if "result" in row:
                 break

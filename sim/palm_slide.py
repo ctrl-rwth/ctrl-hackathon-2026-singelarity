@@ -4,6 +4,7 @@ import mujoco
 import numpy as np
 
 from .edge_approach import approach_face
+from .palm_clearance import SlabClearance
 
 
 def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=None, audit_contact=False, face_contact=False):
@@ -170,10 +171,21 @@ def approach_slide(gym, grid, hover, joints, waypoints, row):
         row["result"] = "hover unreachable"
 
 
-def execute_slide(gym, grid, contact_grid, hover, joints, center, yaw, target, row):
+def execute_slide(gym, renderer, grid, points, heights, hover, joints, center, yaw, target, row, *, refresh_depth=False):
     approach = []
     approach_slide(gym, grid, hover, joints, approach, row)
+    if "result" not in row and refresh_depth:
+        try:
+            _, _, fresh_points, fresh_heights = gym.survey(renderer, mask_robot=True)
+        except ValueError:
+            row["result"] = "insufficient depth after approach"
+        else:
+            # The parked view also covers regions occluded by the wrists.
+            points = np.concatenate((points, fresh_points))
+            heights = np.concatenate((heights, fresh_heights))
+            row["depth_samples_at_hover"] = len(fresh_heights)
     if "result" not in row:
+        contact_grid = SlabClearance(gym, points, heights, include_shoulders=True, pad_cells=1)
         row["phase"] = "descent"
         gym.peak_hand[:] = 0.
         before = gym.joint_guard.contact_impulse.copy()

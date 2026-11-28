@@ -121,7 +121,7 @@ class FrontGym(G1Scene):
                 return
         raise RuntimeError(f"No valid {kind} start")
 
-    def survey(self, renderer):
+    def survey(self, renderer, *, mask_robot=False):
         """Estimate the slab rectangle from calibrated camera colour and metric depth."""
         opts = mujoco.MjvOption()
         opts.sitegroup[:] = 0
@@ -138,7 +138,26 @@ class FrontGym(G1Scene):
         renderer.update_scene(self.data, camera="survey", scene_option=opts)
         rgb = renderer.render().astype(float)
         renderer.enable_depth_rendering()
-        depth = renderer.render()
+        depth = renderer.render().copy()
+        if mask_robot:
+            # Project the encoder-conditioned robot into the calibrated camera.
+            # Move the slab out of the reference depth image.
+            reference = mujoco.MjData(self.model)
+            reference.qpos[self.qpos_addresses] = self.data.qpos[self.qpos_addresses]
+            if self.joint_guard.standing:
+                root = self.model.joint("g1_root").qposadr[0]
+                reference.qpos[root:root+7] = self.data.qpos[root:root+7]
+            reference.qpos[self.model.joint("slab_free").qposadr[0]] += 4.
+            mujoco.mj_forward(self.model, reference)
+            renderer.update_scene(reference, camera="survey", scene_option=opts)
+            # Compare to the projected robot and empty fixture. A closer
+            # sample can still be insulation occluding the modeled robot.
+            reference_depth = renderer.render()
+            # Reserve one pixel around the modeled silhouette for small
+            # projection differences at a depth discontinuity.
+            padded = np.pad(reference_depth, 1, mode="edge")
+            robot_and_fixture_depth = np.lib.stride_tricks.sliding_window_view(
+                padded, (3, 3)).min(axis=(-1, -2))
         camera = self.model.camera("survey")
         rows, cols = np.indices(depth.shape)
         h, w = depth.shape
@@ -148,6 +167,8 @@ class FrontGym(G1Scene):
         z = camera.pos[2] - depth
         red, green, blue = rgb.transpose(2, 0, 1)
         mask = (red > blue*1.12) & (green > blue*1.04) & (z < self.rim+.24)
+        if mask_robot:
+            mask &= depth < robot_and_fixture_depth-.008
         bounds = [1, 99]
         if self.camera_background:
             mask &= ((self.background_depth-depth > .006) & (z > self.rim-.118)
