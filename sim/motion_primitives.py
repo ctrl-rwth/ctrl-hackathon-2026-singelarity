@@ -937,6 +937,70 @@ def bimanual_pull_back(player, hand, checker, cfg, layout, across_m=0.06, length
     return {"primitive": "bimanual_pull_back", **res}
 
 
+def forearm_roll_press(player, hand, checker, cfg, layout, side="both", inward=0.08,
+                       roll_rad=0.90, direction=1.0, rng=None):
+    """Lay the forearm / back-of-hand onto the slab and roll `wrist_roll` like a rolling pin.
+
+    Zero finger/thumb load; uses G1's `left_wrist_roll` (idx 7) / `right_wrist_roll` (idx 14)
+    to roll smoothly across the wool, breaking static friction while flattening and nudging it
+    into the cavity. `direction=+1.0` rolls inward (toward far wall), `-1.0` rolls toward robot.
+    """
+    rng = np.random.default_rng(0) if rng is None else rng
+    ready = layout["ready"]
+    twist = np.radians(cfg.sweep_twist_deg)
+    h_hover = min(cfg.sweep_approach, sp.DEPTH + 0.045)
+    h_contact = max(0.02, sp.DEPTH - 0.035)
+    sides = ("left", "right") if side == "both" else (side,)
+    wrist_roll_idx = {"left": 7, "right": 14}
+    results = []
+
+    for s in sides:
+        along = 0.22 if s == "left" else -0.22
+        hover_pt = press.tray_point(cfg, along, inward, h_hover)
+        plan_pt = None
+        for hover_pose in press.candidates(hand, checker, cfg, s, hover_pt, ready, ready, rng, starts=24, twist=twist)[:5]:
+            to_hover = checker.route(ready, press.with_arm(ready, hover_pose, s))
+            if to_hover is None:
+                continue
+            down_col = _plan_vertical_column(hand, checker, cfg, ready, s, along, inward,
+                                             hover_pose, h_hover, h_contact, step=0.01)
+            if not down_col:
+                continue
+            contact_q = down_col[-1].copy()
+            # Build smooth 10-knot forearm wrist_roll sweep while holding contact on the wool.
+            idx = wrist_roll_idx[s]
+            base_roll = float(contact_q[idx])
+            sign = float(direction) * (1.0 if s == "left" else -1.0)
+            q_lo, q_hi = float(hand.low[idx]), float(hand.high[idx])
+            roll_start = float(np.clip(base_roll - 0.5 * sign * roll_rad, q_lo + 0.05, q_hi - 0.05))
+            roll_end = float(np.clip(base_roll + 0.5 * sign * roll_rad, q_lo + 0.05, q_hi - 0.05))
+            roll_path = []
+            for frac in np.linspace(0.0, 1.0, 10):
+                q = contact_q.copy()
+                q[idx] = roll_start + frac * (roll_end - roll_start)
+                roll_path.append(q)
+            up_col = list(reversed(down_col[:-1])) + [press.with_arm(ready, hover_pose, s)]
+            back = to_hover[-2::-1] + [ready]
+            plan_pt = {"to_hover": to_hover, "down": down_col, "roll": roll_path, "up": up_col, "back": back}
+            break
+
+        if plan_pt is None:
+            results.append({"side": s, "status": "out of reach"})
+            continue
+
+        soft = np.ones(17)
+        soft[g.SIDES[s]] = cfg.press_gain
+        player.move(plan_pt["to_hover"], label=f"roll_hover_{s}")
+        touch = press.Touch(hand, cfg, s, max(cfg.force, 25.0))
+        player.move(plan_pt["down"], label=f"roll_down_{s}", speed=min(cfg.speed, 0.35), gain=soft, guard=touch, settle=0.05)
+        player.move(plan_pt["roll"], label=f"roll_wrist_{s}", speed=min(cfg.speed, 0.30), gain=soft, settle=0.10)
+        player.move(plan_pt["up"], label=f"roll_up_{s}", speed=min(cfg.speed, 0.40), gain=soft)
+        player.move(plan_pt["back"], label=f"roll_back_{s}")
+        results.append({"side": s, "status": "ok", "peak_force_n": round(touch.peak, 1)})
+
+    return {"primitive": "forearm_roll_press", "sides": results}
+
+
 def execute_primitive(name, player, hand, checker, cfg, layout, pose, rng=None):
     """Dispatch a router-selected physical motion primitive by name."""
     along, across, yaw = float(pose[0]), float(pose[1]), float(pose[2])
@@ -958,6 +1022,10 @@ def execute_primitive(name, player, hand, checker, cfg, layout, pose, rng=None):
         return square_push(player, hand, checker, cfg, layout, across_m=across, length=0.10, rng=rng)
     if name == "bimanual_pull_back":
         return bimanual_pull_back(player, hand, checker, cfg, layout, across_m=across, length=0.16, rng=rng)
+    if name == "forearm_roll_press":
+        direction = -1.0 if across > 0.01 else 1.0
+        return forearm_roll_press(player, hand, checker, cfg, layout, side="both", inward=0.08,
+                                  roll_rad=0.90, direction=direction, rng=rng)
     if name == "scoop_lift_slide":
         # Pick the overhanging side from the slab's current along offset and slide toward cavity centre.
         side = "right" if along >= 0.0 else "left"

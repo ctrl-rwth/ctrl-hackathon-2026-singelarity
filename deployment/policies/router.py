@@ -26,7 +26,7 @@ DEFAULT_MODEL = "gpt-6-luna"
 DEFAULT_BASE_URL = "https://api.openai.com/v1/decisions"
 DEFAULT_TIMEOUT_S = 1.0
 DEFAULT_SKILLS = ("align_front", "pull_back", "seam_bridge")
-PRIMITIVE_SKILLS = ("couple_turn_cw", "couple_turn_ccw", "square_push", "bimanual_pull_back", "scoop_lift_slide", "top_taps")
+PRIMITIVE_SKILLS = ("couple_turn_cw", "couple_turn_ccw", "square_push", "bimanual_pull_back", "forearm_roll_press", "scoop_lift_slide", "top_taps")
 ALIGNMENT_SCALE = ("very_poor", "poor", "fair", "good", "ready")
 TERMINAL_AND_RECOVERY_SKILLS = ("finish_press", "recover_hover", "abort")
 
