@@ -16,7 +16,7 @@ Pipeline (own process, so the robot's 50 Hz loop never waits on it):
   slab             depth -> box frame -> rim levelling -> 1 cm height map (short memory) -> known-size block fit.
   output           TCP, latest message only, to any number of clients (g1/extcam.py):
                      b"EXT1" u32 len, JSON header | u32 len, zlib float16 height grid | u32 len, float16 Nx3 cloud
-                     | u32 len, RGB JPEG (empty when throttled)
+                     | u32 len, RGB JPEG | u32 len, 16-bit PNG depth preview in mm, half res (both empty when throttled)
 Needs the gmcam code (tysdk.py, calib.py, export.py, rectify_check.py): ~/Documents/hackathon/gm461/gmcam or GMCAM_DIR.
 """
 import argparse
@@ -299,12 +299,14 @@ class Publisher(threading.Thread):
             c.close()
 
 
-def pack(header, grid, cloud, jpeg):
+def pack(header, grid, cloud, jpeg, depth_png=None):
     h = json.dumps(header).encode()
     g = zlib.compress(np.nan_to_num(grid, nan=np.float16(np.nan)).astype(np.float16).tobytes(), 1) if grid is not None else b""
     cl = cloud.astype(np.float16).tobytes() if cloud is not None else b""
     j = jpeg or b""
-    return b"".join([MAGIC, struct.pack("<I", len(h)), h, struct.pack("<I", len(g)), g, struct.pack("<I", len(cl)), cl, struct.pack("<I", len(j)), j])
+    dp = depth_png or b""
+    return b"".join([MAGIC, struct.pack("<I", len(h)), h, struct.pack("<I", len(g)), g, struct.pack("<I", len(cl)), cl, struct.pack("<I", len(j)), j,
+                     struct.pack("<I", len(dp)), dp])
 
 
 def main():
@@ -373,6 +375,7 @@ def main():
                 maps[(dw, dh)] = K2
             K2 = maps[(dw, dh)]
             z = fr.depth[::1, ::1].astype(np.float32) / 1000.0 * float(c.get("DepthScaleUnit") or 1.0)
+            depth_mm = (z[::2, ::2] * 1000.0).astype(np.uint16)
             v, u = np.mgrid[0:dh, 0:dw]; m = (z > 0.3) & (z < 3.5)
             Z = z[m]; P = np.stack([(u[m] - K2[0, 2]) / K2[0, 0] * Z, (v[m] - K2[1, 2]) / K2[1, 1] * Z, Z], 1)
         elif fr.left is not None:
@@ -384,6 +387,8 @@ def main():
             dm = maps[(w, h)]; K2 = dm["K2_Left"]
             L = cv2.remap(to8(fr.left), *dm["Left"], cv2.INTER_LINEAR); R = cv2.remap(to8(fr.right), *dm["Right"], cv2.INTER_LINEAR)
             disp = sgbm.compute(L, R).astype(np.float32) / 16.0
+            dq = disp[::2, ::2]
+            depth_mm = np.where(dq > 20, K2[0, 0] * B / np.maximum(dq, 1e-3) * 1000.0, 0).clip(0, 65535).astype(np.uint16)
             v, u = np.mgrid[0:h:2, 0:w:2]; dd = disp[::2, ::2]; m = dd > 20
             Z = K2[0, 0] * B / dd[m]; P = np.stack([(u[m] - K2[0, 2]) / K2[0, 0] * Z, (v[m] - K2[1, 2]) / K2[0, 0] * Z, Z], 1)
             P = P[(Z > 0.3) & (Z < 3.5)]
@@ -399,13 +404,14 @@ def main():
         cloud = pts[near]
         cloud = cloud[:: max(1, len(cloud) // 6000)]
         jpeg = fr.rgb if fr.rgb and fr.t - last_jpeg > 1.0 / a.jpeg_hz else None
+        depth_png = cv2.imencode(".png", depth_mm)[1].tobytes() if jpeg else None
         if jpeg:
             last_jpeg = fr.t
         dt_ms = (time.time() - t0) * 1000; proc_ms.append(dt_ms)
         header = {"t": t_obs, "seq": fr.seq, "T_box_cam": inv(pose.T_cam_box).tolist(), "T_box_rect": T_box_rect.tolist(),
                   "K_rgb": K_rgb.tolist(), "rgb_wh": [1280, 960], "levelled": levelled, "slab": slab_to_dict(fit),
                   "grid": {"shape": list(hm.z.shape)}, "proc_ms": round(dt_ms, 1), "pose_info": pose.info}
-        pub.box.put(pack(header, hm.snapshot(t_obs), cloud, jpeg))
+        pub.box.put(pack(header, hm.snapshot(t_obs), cloud, jpeg, depth_png))
         n_out += 1
         if rr is not None:
             rr.set_time("wall", timestamp=t_obs)

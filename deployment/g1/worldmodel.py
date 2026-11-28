@@ -119,6 +119,11 @@ class WorldModel(threading.Thread):
         rr.log("world/box/ext_cam", rr.Pinhole(image_from_camera=m.K_rgb, resolution=list(m.rgb_wh), image_plane_distance=0.3))
         if m.jpeg:
             rr.log("world/box/ext_cam/rgb", rr.EncodedImage(contents=m.jpeg, media_type="image/jpeg"))
+        if m.depth_png:
+            import cv2
+            d = cv2.imdecode(np.frombuffer(m.depth_png, np.uint8), cv2.IMREAD_UNCHANGED)
+            if d is not None:
+                rr.log("ext/depth", rr.DepthImage(d, meter=1000.0, colormap="turbo"))
         if m.cloud is not None and len(m.cloud):
             zc = np.clip((m.cloud[:, 2] + 0.15) / 0.3, 0, 1)
             rr.log("world/box/ext_cloud", rr.Points3D(m.cloud, radii=0.003,

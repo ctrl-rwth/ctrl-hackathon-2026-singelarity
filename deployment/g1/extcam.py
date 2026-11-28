@@ -27,6 +27,7 @@ class ExtCamMsg:
     grid: np.ndarray | None         # (ny, nx) float32 box-frame height map, NaN = unseen (g1/slabtrack grid)
     cloud: np.ndarray | None        # (N, 3) float32 box-frame points (downsampled)
     jpeg: bytes | None              # RGB frame, only every few messages
+    depth_png: bytes | None         # 16-bit PNG depth preview (mm, half res), sent with the RGB frame
     levelled: bool
     proc_ms: float
     pose_info: str
@@ -71,11 +72,11 @@ class ExtCamClient(threading.Thread):
                         if _recv_exact(s, 4) != MAGIC:
                             raise ConnectionError("bad magic")
                         h = json.loads(_recv_block(s))
-                        g, cl, j = _recv_block(s), _recv_block(s), _recv_block(s)
+                        g, cl, j, dp = _recv_block(s), _recv_block(s), _recv_block(s), _recv_block(s)
                         grid = np.frombuffer(zlib.decompress(g), np.float16).astype(np.float32).reshape(h["grid"]["shape"]) if g else None
                         cloud = np.frombuffer(cl, np.float16).astype(np.float32).reshape(-1, 3) if cl else None
                         m = ExtCamMsg(h["t"], h["seq"], np.array(h["T_box_cam"]), np.array(h["K_rgb"]), tuple(h["rgb_wh"]), h.get("slab"),
-                                      grid, cloud, j or None, bool(h.get("levelled")), float(h.get("proc_ms", 0)), h.get("pose_info", ""), time.time())
+                                      grid, cloud, j or None, dp or None, bool(h.get("levelled")), float(h.get("proc_ms", 0)), h.get("pose_info", ""), time.time())
                         with self._lock:
                             self._msg = m; self.n_rx += 1
             except (OSError, ConnectionError, ValueError) as e:
