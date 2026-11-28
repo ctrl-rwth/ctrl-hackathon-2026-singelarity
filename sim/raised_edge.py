@@ -19,8 +19,8 @@ END = WITHDRAWN + 100
 PANEL = "panel_2"
 
 
-def build(directory, friction=SLAB_TRAY_FRICTION, hands=2):
-    xml = scene_xml(RIM, split_stands=True, slab_tray_friction=friction)
+def build(directory, friction=SLAB_TRAY_FRICTION, hands=2, *, slab_model="coupled-strips"):
+    xml = scene_xml(RIM, split_stands=True, slab_tray_friction=friction, slab_model=slab_model)
     add_robot(xml, directory)
     pelvis = xml.find(".//body[@name='pelvis']")
     position = np.fromstring(pelvis.get("pos"), sep=" ")

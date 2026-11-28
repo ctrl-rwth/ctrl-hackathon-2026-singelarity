@@ -16,12 +16,13 @@ HISTORY = 4
 
 
 class CornerEnv:
-    def __init__(self, directory, worlds, device, stroke="sweep"):
+    def __init__(self, directory, worlds, device, stroke="sweep", slab_model="coupled-strips"):
         self.n, self.device = worlds, device
         self.move = MOVE if stroke == "sweep" else 2 * MOVE
         self.horizon = self.move + 10
         self.stroke = stroke
-        self.m = build(directory)
+        self.slab_model = slab_model
+        self.m = build(directory, slab_model=slab_model)
         f = self.fixture = RaisedEdge(self.m, "sweep", 0)
         self.t = lambda x: torch.as_tensor(x, device=device)
         # Precompute local inverse kinematics around each nominal palm pose.
@@ -80,7 +81,8 @@ class CornerEnv:
             m.geom_size[sorted(f.slab_geoms), None, :] * BOX_CORNERS
         ).float()
         # Five top front-edge samples, ordered from robot left to robot right.
-        self.landmarks = [m.geom(f"pad_surface_0_{k}").id for k in [2, 2, 1, 0, 0]]
+        ends = ["2_1", "2", "1", "0", "0_-1"] if slab_model == "coupled-strips" else ["2", "2", "1", "0", "0"]
+        self.landmarks = [m.geom(f"pad_surface_0_{k}").id for k in ends]
         size = m.geom_size[self.landmarks]
         self.local_points = self.t(
             size * np.array([[-1, y, 1] for y in [1, 0, 0, 0, -1]])

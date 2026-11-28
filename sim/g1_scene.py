@@ -8,7 +8,6 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
-from .flexible_slab import SEGMENTS
 from .reach_demo import ARM
 
 
@@ -83,7 +82,7 @@ class G1Scene:
             for g, b in enumerate(model.geom_bodyid)
             if model.body(b).name.startswith(("pad_", "section_")) or model.body(b).name == "slab"
         }
-        self.bases = [model.geom(f"base_{i}").id for i in range(SEGMENTS)]
+        self.bases = sorted(g for g in self.slab_geoms if model.geom(g).name.startswith("base_"))
         self.robot_dofs = np.flatnonzero(model.dof_bodyid >= model.body("pelvis").id)
         self.yaw = model.actuator("waist_yaw").id
         self.pitch = model.actuator("waist_pitch").id

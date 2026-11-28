@@ -1,4 +1,4 @@
-"""Articulated insulation proxy for lengthwise bending and local compression."""
+"""Insulation with coupled lengthwise strips and independently compressible surface cells."""
 
 import xml.etree.ElementTree as ET
 
@@ -8,14 +8,17 @@ import numpy as np
 SEGMENTS = 13
 PADS_ACROSS = 3
 BENDING_RIGIDITY = 1.15  # Effective EI in N m², calibrated against the overhang tests.
-BEND_DAMPING = 2.25  # N m s/rad per hinge. Provisional rebound estimate.
+BEND_DAMPING = 2.25  # Original full-width model, N m s/rad per hinge.
+STRIP_DAMPING = 2.1  # Provisional, per strip hinge.
+PAD_RELAXATION = .35  # Seconds, provisional ratio of damping to stiffness.
+PAD_ARMATURE = .04  # Additional slider inertia for stable contacts at a 2 ms time step.
 
 
 def values(array):
     return " ".join(map(str, array.ravel()))
 
 
-def add_flexible_slab(body, dims, deformable=None):
+def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model="coupled-strips"):
     """The caller owns the central body's free joint and world pose."""
     length = (dims["inner_length"] - .004) / SEGMENTS
     width = (dims["inner_width"] - .004) / PADS_ACROSS
@@ -51,12 +54,27 @@ def add_flexible_slab(body, dims, deformable=None):
         ET.SubElement(skin, "bone", body=name, bindpos=f"{x} {y} 0", bindquat="1 0 0 0",
                       vertid=values(ids), vertweight=values(weights[ids]))
 
-    def section(parent, index, direction=0):
+    if slab_model not in ("coupled-strips", "legacy"):
+        raise ValueError(f"Unknown slab model {slab_model}")
+    split = slab_model == "coupled-strips"
+    if split and tendons is None:
+        raise ValueError("Adjacent bending strips require a tendon section")
+
+    n_pads = PADS_ACROSS * (3 if split else 1)
+
+    def section(parent, index, direction=0, lane=1):
+        tag = str(index) if lane == 1 else f"{index}_{lane}"
+        y = (lane - 1) * width
         if direction:
-            parent = ET.SubElement(parent, "body", name=f"section_{index}", pos=f"{direction * length} 0 0")
-            ET.SubElement(parent, "joint", type="hinge", axis="0 1 0",
-                          pos=f"{-direction * length / 2} 0 0", stiffness=str(BENDING_RIGIDITY / length),
-                          damping=str(BEND_DAMPING), limited="true", range="-55 55")
+            parent = ET.SubElement(parent, "body", name=f"section_{tag}", pos=f"{direction * length} 0 0")
+            # Each strip carries one third of the original lengthwise stiffness.
+            stiffness = BENDING_RIGIDITY / length / (3 if split else 1)
+            damping = STRIP_DAMPING if split else BEND_DAMPING
+            ET.SubElement(parent, "joint", name=f"bend_{index}_{lane}", type="hinge", axis="0 1 0",
+                          pos=f"{-direction * length / 2} 0 0", stiffness=str(stiffness),
+                          damping=str(damping), limited="true", range="-.96 .96" if split else "-55 55")
+        elif y:
+            parent = ET.SubElement(parent, "body", name=f"section_{tag}", pos=f"0 {y} 0")
         # Slab elements contact the tray and external objects, including a test load.
         contact = dict(type="box", material="insulation", contype="2", conaffinity="1",
                        friction=".8 .01 .001", solref=".01 1")
@@ -64,22 +82,46 @@ def add_flexible_slab(body, dims, deformable=None):
             contact.update(rgba="0 0 0 0", group="3")
             x = (index - center) * length
             wx = np.maximum(0, 1 - np.abs(along - index))
-            bind(parent.get("name"), x, 0, wx * ~top)
-        ET.SubElement(parent, "geom", name=f"base_{index}", size=f"{length/2} {width*PADS_ACROSS/2} {depth*.30}",
-                      pos=f"0 0 {-depth*.20}", mass=str(mass * .85), **contact)
-        for col in range(PADS_ACROSS):
-            pad = ET.SubElement(parent, "body", name=f"pad_{index}_{col}", pos=f"0 {(col-1)*width} 0")
-            if skin is not None:
-                wy = np.maximum(0, 1 - np.abs(across - col))
-                bind(pad.get("name"), x, (col - 1) * width, wx * wy * top)
-            ET.SubElement(pad, "joint", type="slide", axis="0 0 1", range=f"{-depth*.34} 0",
-                          stiffness=str(pad_stiffness), damping="2")
-            ET.SubElement(pad, "geom", name=f"pad_surface_{index}_{col}", size=f"{length/2} {width/2} {depth*.21}",
-                          pos=f"0 0 {depth*.29}", mass=str(mass * .15 / PADS_ACROSS), **contact)
+            wy = np.maximum(0, 1 - np.abs(across - lane)) if split else 1
+            bind(parent.get("name"), x, y, wx * wy * ~top)
+        share = 1 / 3 if split else 1
+        ET.SubElement(parent, "geom", name=f"base_{tag}", size=f"{length/2} {width*PADS_ACROSS*share/2} {depth*.30}",
+                      pos=f"0 0 {-depth*.20}", mass=str(mass * .85 * share), **contact)
+        for col in ([lane] if split else range(PADS_ACROSS)):
+            count = 3 if split else 1
+            pad_width = width / count
+            for sub in range(-(count // 2), count // 2 + 1):
+                pad_y = (col - 1) * width + sub * pad_width
+                tag = f"{index}_{col}" + (f"_{sub}" if sub else "")
+                pad = ET.SubElement(parent, "body", name=f"pad_{tag}", pos=f"0 {pad_y-y} 0")
+                if skin is not None:
+                    # The top skin follows local surface cells independently of
+                    # the wider strips underneath. Clamp beyond the end cell.
+                    n = PADS_ACROSS * count
+                    u = np.clip(vertices[:, 1] / pad_width + (n - 1) / 2, 0, n - 1)
+                    wy = np.maximum(0, 1 - np.abs(u - (col * count + count // 2 + sub)))
+                    bind(pad.get("name"), x, pad_y, wx * wy * top)
+                damping = pad_stiffness * PAD_RELAXATION if split else 2.
+                ET.SubElement(pad, "joint", type="slide", axis="0 0 1", range=f"{-depth*.34} 0",
+                              stiffness=str(pad_stiffness), damping=str(damping),
+                              armature=str(PAD_ARMATURE if split else 0.))
+                ET.SubElement(pad, "geom", name=f"pad_surface_{tag}", size=f"{length/2} {pad_width/2} {depth*.21}",
+                              pos=f"0 0 {depth*.29}", mass=str(mass * .15 / n_pads), **contact)
         return parent
 
-    section(body, center)
-    for direction in (-1, 1):
-        parent = body
-        for offset in range(1, center + 1):
-            parent = section(parent, center + direction * offset, direction)
+    for lane in (range(3) if split else [1]):
+        anchor = section(body, center, lane=lane)
+        for direction in (-1, 1):
+            parent = anchor
+            for offset in range(1, center + 1):
+                parent = section(parent, center + direction * offset, direction, lane)
+
+    if split:
+        # Adjacent lanes resist differences in curvature. Uniform bending of
+        # all three leaves these differential springs unloaded.
+        for i in range(SEGMENTS):
+            if i != center:
+                for lane in (0, 1):
+                    spring = ET.SubElement(tendons, "fixed", stiffness="5", damping="0.35", springlength="0")
+                    for col, coef in ((lane, 1), (lane + 1, -1)):
+                        ET.SubElement(spring, "joint", joint=f"bend_{i}_{col}", coef=str(coef))

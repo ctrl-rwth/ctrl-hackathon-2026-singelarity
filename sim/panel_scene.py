@@ -24,7 +24,7 @@ def vec(values):
     return " ".join(str(float(x)) for x in values)
 
 
-def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_friction=SLAB_TRAY_FRICTION):
+def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_friction=SLAB_TRAY_FRICTION, slab_model="coupled-strips"):
     dims = json.loads((ASSETS / "dimensions.json").read_text())
     root = ET.Element("mujoco", model="measured_insulation_trays")
     ET.SubElement(root, "compiler", angle="radian")
@@ -88,7 +88,8 @@ def scene_xml(rim_height=.798, *, rigid=False, split_stands=False, slab_tray_fri
                       mass=str(float(np.mean(dims["slab_mass_samples_kg"]))), rgba="0 0 0 0", group="3",
                       friction=".8 .01 .001", solref=".01 1")
     else:
-        add_flexible_slab(slab, dims, ET.SubElement(root, "deformable"))
+        add_flexible_slab(slab, dims, ET.SubElement(root, "deformable"), slab_model=slab_model,
+                          tendons=ET.SubElement(root, "tendon") if slab_model != "legacy" else None)
     ET.SubElement(world, "body", name="slab_handle", pos=vec(slab_center), mocap="true")
     ET.SubElement(equality, "weld", name="slab_hold", body1="slab_handle", body2="slab",
                   relpose="0 0 0 1 0 0 0", active="false", solref=".01 1")

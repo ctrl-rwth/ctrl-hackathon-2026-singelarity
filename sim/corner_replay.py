@@ -13,7 +13,8 @@ from .raised_edge import build, model_directory
 def render(path, directory):
     with np.load(path) as record:
         states, dt = record["qpos"], float(record["dt"])
-    model = build(directory)
+        slab_model = str(record["slab_model"]) if "slab_model" in record else "legacy"
+    model = build(directory, slab_model=slab_model)
     data = mujoco.MjData(model)
     camera = mujoco.MjvCamera()
     camera.lookat[:] = [-0.61, 0.53, 0.85]

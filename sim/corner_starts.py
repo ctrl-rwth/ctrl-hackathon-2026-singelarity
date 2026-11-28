@@ -76,7 +76,7 @@ def generate(path, pairs, seed, directory):
     if len(states) < pairs * 2:
         raise RuntimeError(f"Only created {len(states) // 2}/{pairs} valid pairs")
     path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(path, qpos=states, qvel=velocities, seed=seed)
+    np.savez(path, qpos=states, qvel=velocities, seed=seed, slab_model="coupled-strips")
     print(
         f"Saved {pairs} physically paired catches to {path} in {attempt + 1} candidate pairs",
         flush=True,

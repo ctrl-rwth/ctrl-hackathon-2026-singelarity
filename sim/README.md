@@ -168,12 +168,13 @@ Separate box collision shapes represent the backing and four rails, preserving
 the cavity opening. Visual meshes are excluded from collision calculations.
 The team confirmed that the insulation slab measures 121 × 51.75 × 11.6 cm, matching
 the cavity length, width and depth. The collision geometry has 2 mm horizontal clearance per side. The
-slab uses 13 hinged sections and three spring-loaded surface pads per section.
-A textured skin follows the sections and pads. This approximates lengthwise bending
-and local indentation. Widthwise bending, tearing and robot finger grips are outside
-this model. Use `--rigid` to run the original solid slab. The slab body uses the mean of two weighed slabs (1.440 kg and
-1.515 kg), giving a simulation mass of 1.4775 kg. Frame densities and friction
-are estimates.
+slab has three parallel strips with 13 hinged sections each. Adjacent strips resist
+differences in bending, so one corner can move while the opposite side stays supported.
+Each section carries three compressible surface cells. The textured skin follows
+all 117 cells. The model uses the mean of the two weighed slabs (1.440 and 1.515 kg),
+giving a total mass of 1.4775 kg. Frame density and contact friction are estimates.
+Use `--rigid` for a solid slab. Archived corner start banks and replays without
+a material version use the original full-width sections.
 
 The team recorded the following bending measurements. We interpret the first
 distance as the length hanging over the edge and the second as the vertical drop
@@ -195,13 +196,20 @@ bottle mass and contact footprint are still unknown.
 Run `.venv/bin/python -m sim.check_slab` to compare the model with these experiments.
 The overhang check lets the whole slab settle on a straight table edge under gravity,
 then measures the free tip. A single effective bending rigidity of 1.15 N m² gives
-tip drops of 2.1, 6.1 and 14.8 cm for the three overhangs. This underestimates the
-shortest test by 1.4 cm.
+tip drops of about 2.0, 6.0 and 14.3 cm. The largest discrepancy is 1.5 cm at the shortest overhang.
 
-The center indentation check uses a vertically guided 0.50 kg load with an assumed
-5 × 5 cm flat base on one pad. Its base settles about 2.2 cm below the unloaded
-nominal surface. The spring stiffness comes from the center bottle measurement.
-Bending rigidity stays at 1.15 N m². Hinge damping was raised from 0.08 to 2.25 N m s/rad after the team observed excessive spring-back. The free-rebound check fixes the centre of the slab in zero gravity and releases a 134 mm tip deflection. Peak travel past flat fell from 110 mm to 0.5 mm. This isolates bending from wood friction. The coefficient is provisional. Physical recovery time, permanent creasing, and compression under other footprints still need measurement.
+The center indentation check uses a guided 0.50 kg load with an assumed 5 × 5 cm
+flat base. It settles about 2.1 cm below the nominal surface. The measured bottle
+depth sets the surface spring stiffness. For a supported corner, run
+`.venv/bin/python -m sim.slab_dent` to compare the materials under the same
+12 N downward force. The revised material dents about 41 mm at the pressed spot
+and less than 1 mm at a point 57 mm toward the center. About 13 mm of the dent
+remains 0.4 s after release. The hard-load response and recovery time are model
+predictions. Each cell returns to its resting thickness, so permanent compaction
+would need a further material model and measurements.
+
+[Watch the supported corner test](../assets/previews/slab-dent-comparison.mp4)
+or [watch the G1 policy on the revised slab](../assets/previews/g1-corner-coupled-strips.mp4).
 
 The [capture set](../assets/captures/README.md) includes the original scene photos and
 selected frames from both videos. The [SAM 3D visual meshes](../assets/sam3d/README.md)

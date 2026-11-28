@@ -20,7 +20,8 @@ def bench(dims, overhang):
     ET.SubElement(world, "geom", type="box", size="1 .5 .05", pos=f"{edge-1} 0 -.05")
     slab = ET.SubElement(world, "body", name="slab", pos=f"0 0 {dims['cavity_depth']/2}")
     ET.SubElement(slab, "freejoint")
-    add_flexible_slab(slab, dims)
+    ET.SubElement(root, "compiler", angle="radian")
+    add_flexible_slab(slab, dims, tendons=ET.SubElement(root, "tendon"))
     tip = slab.find(f".//body[@name='section_{SEGMENTS-1}']")
     ET.SubElement(tip, "site", name="tip", pos=f"{length/(2*SEGMENTS)} 0 {-dims['cavity_depth']/2}")
     if not overhang:
@@ -38,15 +39,16 @@ def free_rebound(dims):
     ET.SubElement(xml, "option", timestep=".002", gravity="0 0 0", integrator="implicitfast")
     ET.SubElement(ET.SubElement(xml, "asset"), "material", name="insulation")
     slab = ET.SubElement(ET.SubElement(xml, "worldbody"), "body", name="slab")
-    add_flexible_slab(slab, dims)
+    ET.SubElement(xml, "compiler", angle="radian")
+    add_flexible_slab(slab, dims, tendons=ET.SubElement(xml, "tendon"))
     tip = slab.find(f".//body[@name='section_{SEGMENTS-1}']")
     half_segment = (dims["inner_length"] - .004) / (2 * SEGMENTS)
     ET.SubElement(tip, "site", name="tip", pos=f"{half_segment} 0 0")
     model = mujoco.MjModel.from_xml_string(ET.tostring(xml, encoding="unicode"))
     data = mujoco.MjData(model)
     for i in range(SEGMENTS // 2 + 1, SEGMENTS):
-        joint = model.body(f"section_{i}").jntadr[0]
-        data.qpos[model.jnt_qposadr[joint]] = .07
+        for lane in range(3):
+            data.qpos[model.joint(f"bend_{i}_{lane}").qposadr[0]] = .07
     mujoco.mj_forward(model, data)
     initial = data.site("tip").xpos[2]
     peak = 0.

@@ -23,7 +23,11 @@ class Press(G1Scene):
             geom.set("mass", str(float(geom.get("mass")) * scale))
         super().__init__(mujoco.MjModel.from_xml_string(ET.tostring(xml, encoding="unicode")))
         self.motors = [self.model.actuator(name).id for name in JOINTS]
-        pads = [self.model.body(name) for name in ("pad_6_0", "pad_7_0")]
+        pads = [
+            self.model.body(f"pad_{section}_0{suffix}")
+            for section in (6, 7)
+            for suffix in ("_-1", "", "_1")
+        ]
         self.pad_q = self.model.jnt_qposadr[[p.jntadr[0] for p in pads]]
         self.substeps = round(PERIOD / 6 / self.model.opt.timestep)
         self.reset()

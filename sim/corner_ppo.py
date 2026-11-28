@@ -116,6 +116,7 @@ def train(env, bank, net, args):
                 seed=args.seed,
                 update=update + 1,
                 stroke=args.stroke,
+                slab_model=env.slab_model,
             ),
             temp,
         )
@@ -164,7 +165,7 @@ def evaluate(env, bank, net, args):
                     frames.append(env.d.qpos[:2].cpu().numpy().copy())
             if frames:
                 np.savez_compressed(
-                    args.output / f"replay-{mode}.npz", qpos=np.asarray(frames), dt=0.1
+                    args.output / f"replay-{mode}.npz", qpos=np.asarray(frames), slab_model=env.slab_model, dt=0.1
                 )
             w = env.contact_weight.cpu().numpy()
             xy = env.contact_sum.cpu().numpy()
@@ -251,8 +252,11 @@ def main():
     bank = test if args.eval_only else np.load(args.train_bank)
     if not args.eval_only and int(bank["seed"]) == int(test["seed"]):
         p.error("Use independently generated train and evaluation banks.")
+    slab_model = str(bank.get("slab_model", "legacy"))
+    if slab_model != str(test.get("slab_model", "legacy")):
+        p.error("Training and evaluation banks use different slab models.")
     env = CornerEnv(
-        model_directory(args.model_dir), args.worlds, args.device, args.stroke
+        model_directory(args.model_dir), args.worlds, args.device, args.stroke, slab_model
     )
     first = env.reset(bank, np.arange(env.n) % len(bank["qpos"]), 0)
     net = PPO(first[0].numel()).to(args.device)
@@ -264,6 +268,9 @@ def main():
         )
         if checkpoint.get("stroke", "sweep") != args.stroke:
             p.error("Use the stroke used during training.")
+        trained_on = checkpoint.get("slab_model", "legacy")
+        if trained_on != slab_model:
+            print(f"Material transfer evaluation: trained on {trained_on}, running on {slab_model}.", flush=True)
         net.load_state_dict(checkpoint["model"])
     else:
         train(env, bank, net, args)
