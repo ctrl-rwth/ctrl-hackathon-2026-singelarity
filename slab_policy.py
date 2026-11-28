@@ -322,7 +322,7 @@ def policy_outputs(policy):
 
 
 def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=False, confidence=0.5, history=None,
-           max_length=None, corner_heights=None):
+           max_length=None, corner_heights=None, level0_mode=None):
     """One decision from a measured slab pose. Returns a dict: the sweep in the tray block's
     frame, whether it is a drag on top or a push on the side, and whether pressing should start
     instead (`press`: the pose already satisfies ready_to_press).
@@ -345,6 +345,28 @@ def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=F
     action = np.asarray(policy.predict(seen, deterministic=not sample)[0], float)
     names = ("x", "y", "height_above_rim", "heading", "length", "on_top")
     outputs = policy_outputs(policy)
+    if outputs == 6:
+        a = np.clip(action, -1.0, 1.0)
+        out = dict(zip(names, sweep_from_action(a[:4], offset, yaw, stance)))
+        if level0_mode == "press":
+            out["length"] = 0.0
+            z0 = 0.125
+            z1 = 0.00 + 0.5 * (float(a[5]) + 1.0) * 0.08
+        elif level0_mode == "wipe":
+            out["length"] = float(np.clip(out["length"], 0.04, 0.12))
+            z0 = 0.06 + 0.5 * (float(a[4]) + 1.0) * 0.06
+            iron_drop = 0.01 + 0.5 * (float(a[5]) + 1.0) * 0.03
+            z1 = max(z0 - iron_drop, 0.02)
+        else:
+            z0 = 0.01 + 0.5 * (float(a[4]) + 1.0) * 0.11
+            z1 = 0.00 + 0.5 * (float(a[5]) + 1.0) * 0.11
+        out["height_above_rim"] = float(np.clip(z0, 0.01, DEPTH + 0.04))
+        out["z_start"] = z0
+        out["z_end"] = z1
+        if max_length is not None:
+            out["length"] = min(float(out["length"]), float(max_length))
+        out["acts"] = (out["length"] >= SHORTEST) or (abs(z1 - z0) >= SHORTEST)
+        return {**out, "bimanual": False, "press": ready_to_press(offset, yaw), "action": action.tolist()}
     if outputs in (12, 14):
         a = np.clip(action, -1.0, 1.0)
         stride = 7 if outputs == 14 else 6
@@ -352,8 +374,18 @@ def decide(policy, along, across, yaw, sweeps_left=1.0, stance="front", sample=F
         sweeps = []
         for h, sweep in enumerate(pair_2d):
             d = dict(zip(names, sweep))
-            z0 = -0.02 + 0.5 * (float(a[stride * h + 4]) + 1.0) * 0.14
-            z1 = -0.02 + 0.5 * (float(a[stride * h + 5]) + 1.0) * 0.14
+            if level0_mode == "press":
+                d["length"] = 0.0
+                z0 = 0.125
+                z1 = 0.00 + 0.5 * (float(a[stride * h + 5]) + 1.0) * 0.08
+            elif level0_mode == "wipe":
+                d["length"] = float(np.clip(d["length"], 0.04, 0.12))
+                z0 = 0.06 + 0.5 * (float(a[stride * h + 4]) + 1.0) * 0.06
+                iron_drop = 0.01 + 0.5 * (float(a[stride * h + 5]) + 1.0) * 0.03
+                z1 = max(z0 - iron_drop, 0.02)
+            else:
+                z0 = -0.02 + 0.5 * (float(a[stride * h + 4]) + 1.0) * 0.14
+                z1 = -0.02 + 0.5 * (float(a[stride * h + 5]) + 1.0) * 0.14
             d["height_above_rim"] = float(np.clip(z0, 0.01, DEPTH + 0.04))
             d["z_start"] = z0
             d["z_end"] = z1

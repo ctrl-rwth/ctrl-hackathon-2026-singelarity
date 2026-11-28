@@ -105,7 +105,8 @@ class SlabBatch:
                  seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_cut=True, cases=None,
                  drags=True, noise_model="fixed", stop_rule=False, ranges=None, stop_tolerance=None, hands=1,
                  slab="bends", filled_tray=False, with_history=False, with_corners=False, action_3d=False,
-                 action_grip=False, bimanual=False, rewards=None, continue_on=(), grip_turn_reward=False):
+                 action_grip=False, level0_mode="none", bimanual=False, rewards=None, continue_on=(),
+                 grip_turn_reward=False):
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         # slab_env builds the model (with priorities) and its ids; hands=2 adds "hand2", slab="bends"
@@ -120,6 +121,7 @@ class SlabBatch:
         self.filled_tray, self.with_history, self.with_corners, self.action_3d, self.action_grip, self.bimanual = (
             filled_tray, with_history, bool(with_corners), bool(action_3d), bool(action_grip), bimanual
         )
+        self.level0_mode = str(level0_mode or "none")
         self.grip_turn_reward = bool(grip_turn_reward)
         if filled_tray:
             nconmax, njmax = max(nconmax, 512), max(njmax, 2200)
@@ -186,6 +188,9 @@ class SlabBatch:
         per_hand = (6 if self.action_3d else 4) + (1 if self.action_grip else 0)
         self.num_actions = 5 if bimanual else per_hand * self.hands
         self.base_hand_friction = torch.ones((num_envs, self.hands), dtype=torch.float32, device=self.device)
+        self.last_contact_frac = torch.zeros((num_envs, self.hands), dtype=torch.float32, device=self.device)
+        self.last_peak_fz = torch.zeros((num_envs, self.hands), dtype=torch.float32, device=self.device)
+        self.prev_hand_xy = torch.full((num_envs, self.hands, 2), 99.0, dtype=torch.float64, device=self.device)
         self.hand_q = ids([[model.joint(f"{h}_{a}").qposadr[0] for a in "xyz"] for h in names])
         self.hand_v = ids([[model.joint(f"{h}_{a}").dofadr[0] for a in "xyz"] for h in names])
         self.hand_u = ids([[model.actuator(f"{h}_{a}").id for a in "xyz"] for h in names])
@@ -415,7 +420,10 @@ class SlabBatch:
         sign = self.rng.choice([-1, 1], size=2)
         offset = np.array([self.rng.uniform(-0.05, 0.05), self.rng.uniform(-0.06, 0.04)])
         yaw = sign[0] * np.radians(self.rng.uniform(0, 6))
-        if kind == "seam":                                            # scenario 2: across the seam
+        if kind == "level0":                                          # Level 0: aligned on rails, ready to press/wipe in
+            offset = np.array([self.rng.uniform(-0.015, 0.015), self.rng.uniform(-0.025, 0.010)])
+            yaw = sign[0] * np.radians(self.rng.uniform(0.0, 2.5))
+        elif kind == "seam":                                          # scenario 2: across the seam
             offset[1] = self.rng.uniform(0.18, 0.34)
         elif kind == "diagonal":
             yaw = sign[0] * np.radians(self.rng.uniform(10, 30 * wide))
@@ -477,6 +485,7 @@ class SlabBatch:
         self._draw_camera(worlds)
         self._observe(worlds)
         self.last_action[worlds], self.moved_true[worlds], self.moved_seen[worlds] = 0.0, 0.0, 0.0
+        self.prev_hand_xy[worlds] = 99.0
 
     # ---- one sweep in every world
     def _sweep(self, valid, x, y, height, heading, length, height_end=None, grip=None):
@@ -515,6 +524,9 @@ class SlabBatch:
         data = self.sim.data
         ctrl = data.ctrl
         frozen_q, frozen_v = data.qpos.clone(), data.qvel.clone()
+        contact_ticks = torch.zeros((self.num_envs, self.hands), dtype=torch.float32, device=self.device)
+        phase2_ticks = torch.zeros((self.num_envs, self.hands), dtype=torch.float32, device=self.device)
+        peak_fz = torch.zeros((self.num_envs, self.hands), dtype=torch.float32, device=self.device)
         for k in range(total):
             done = finish <= k                                        # sweep and rest over: hold that state,
             if bool(done.any()):                                      # as slab_env.py stops simulating there
@@ -530,9 +542,17 @@ class SlabBatch:
             self._hand_to(valid & (last == k), self._park())          # done: park it, the slab rests
             for _ in range(self.substeps):
                 self.sim.step()
+            in_p2 = valid & (kk >= end1) & (kk < first)
+            if bool(in_p2.any()):
+                fz = data.actuator_force[:, self.hand_u[:, 2]].abs().to(torch.float32)
+                phase2_ticks = phase2_ticks + in_p2.to(torch.float32)
+                contact_ticks = contact_ticks + (in_p2 & (fz > 2.0)).to(torch.float32)
+                peak_fz = torch.where(in_p2, torch.maximum(peak_fz, fz), peak_fz)
             if bool(done.any()):
                 data.qpos[:] = torch.where(done[:, None], frozen_q, data.qpos)
                 data.qvel[:] = torch.where(done[:, None], frozen_v, data.qvel)
+        self.last_contact_frac = contact_ticks / torch.clamp(phase2_ticks, min=1.0)
+        self.last_peak_fz = peak_fz
         stopped = finish < total                                       # worlds that were held: recompute poses
         if bool(stopped.any()):
             data.qpos[:] = torch.where(stopped[:, None], frozen_q, data.qpos)
@@ -562,7 +582,24 @@ class SlabBatch:
                 x = side * (sp.FRONT_NEAR + share * (sp.FRONT_FAR - sp.FRONT_NEAR))
                 table_a0 = side * share - (1e-9 if side < 0 else 0.0)     # the table's left lobe starts at -0 - 1e-9
             sx, sy, height, heading, length, on_top = sweep_from_action(part, off, yw, self.stance, x=x)
-            if self.action_3d:
+            if self.level0_mode == "press":
+                # Pure vertical pressing from above the slab top down to [0, +8 cm] above rim (zero sideways plowing!)
+                length = torch.zeros_like(length)
+                z0_rel = torch.full_like(length, 0.125)
+                z1_rel = 0.00 + 0.5 * (a[:, stride * h + (5 if self.action_3d else 3)] + 1.0) * 0.08
+                height = self.rim + z0_rel
+                height_end = self.rim + z1_rel
+                dz_move = (z1_rel - z0_rel).abs()
+            elif self.level0_mode == "wipe":
+                # Surface-tracking press-and-wipe: 4-12 cm smooth wipe on top, max 4 cm downward ironing, NEVER buried below +2 cm
+                length = torch.clamp(length, min=0.04, max=0.12)
+                z0_rel = 0.06 + 0.5 * (a[:, stride * h + (4 if self.action_3d else 2)] + 1.0) * 0.06   # [+6, +12 cm]
+                iron_drop = 0.01 + 0.5 * (a[:, stride * h + (5 if self.action_3d else 3)] + 1.0) * 0.03 # [1, 4 cm] press
+                z1_rel = torch.clamp(z0_rel - iron_drop, min=0.02)
+                height = self.rim + z0_rel
+                height_end = self.rim + z1_rel
+                dz_move = (z1_rel - z0_rel).abs()
+            elif self.action_3d:
                 z0_rel = -0.02 + 0.5 * (a[:, stride * h + 4] + 1.0) * 0.14   # [-2 cm, +12 cm] above rim
                 z1_rel = -0.02 + 0.5 * (a[:, stride * h + 5] + 1.0) * 0.14   # [-2 cm, +12 cm] above rim
                 height = self.rim + z0_rel
@@ -586,7 +623,13 @@ class SlabBatch:
                 except TypeError:                                    # a slab_policy without the two-hand table
                     limit = sp.sweep_limit(*args)
                 length = torch.minimum(length, torch.as_tensor(limit, dtype=length.dtype, device=length.device))
-            if self.hands == 1:
+            if self.level0_mode in ("press", "wipe"):
+                valid = valid & on_top
+                moves = (dz_move >= 0.02) if self.level0_mode == "press" else (length >= 0.03)
+                if self.hands == 2:
+                    moving.append(valid & moves)
+                valid = valid & moves
+            elif self.hands == 1:
                 if not self.drags:                                   # push-only: a sweep on the top does nothing
                     valid = valid & ~on_top
             else:
@@ -669,14 +712,34 @@ class SlabBatch:
         broken = ~(torch.isfinite(self.sim.data.qpos).all(1) & torch.isfinite(self.sim.data.qvel).all(1))
         outcome = torch.where(broken, 0, self._outcome())
         offset, yaw = self._pose()
-        reward = before - self._error(offset, yaw) - 0.02 - 0.1 * (~valid).float() + self.reward_of[outcome]
-        if self.action_grip:
-            # Tiny effort cost so grip stays open unless needed, plus finger-safety penalty on hard downward presses
-            pressing_hard = (height_end < (self.rim + 0.02)).to(grip.dtype)
-            reward = reward - 0.01 * grip.mean(1) - 0.04 * (grip * pressing_hard).mean(1)
-        if corners_before is not None:
+        after_err = self._error(offset, yaw)
+        if self.level0_mode in ("press", "wipe"):
+            had_contact = (self.last_peak_fz > 2.0).any(1)
             corners_after = self._corners().clamp(min=0.0).mean(1)
-            reward = reward + 0.35 * (corners_before - corners_after)
+            delta_c = (corners_before - corners_after) if corners_before is not None else torch.zeros_like(after_err)
+            cur_xy = torch.stack([x, y], -1)
+            repeat_spot = ((cur_xy - self.prev_hand_xy).norm(dim=-1) < 0.03).any(1).float()
+            self.prev_hand_xy = torch.where(hands_valid[..., None], cur_xy, self.prev_hand_xy)
+            drift_pen = 1.5 * torch.clamp(after_err - before, min=0.0)
+            contact_bonus = 0.08 * self.last_contact_frac.mean(1)
+            seated_bonus = (outcome == 1).float() * 3.0
+            miss_pen = (~had_contact).float() * 0.20
+            reward = (
+                torch.where(had_contact, 2.5 * delta_c, torch.zeros_like(delta_c))
+                + contact_bonus + seated_bonus
+                - drift_pen - miss_pen - 0.08 * repeat_spot - 0.03
+                - 0.1 * (~valid).float()
+                - (outcome == 5).float() * 2.0
+            )
+        else:
+            reward = before - after_err - 0.02 - 0.1 * (~valid).float() + self.reward_of[outcome]
+            if self.action_grip:
+                # Tiny effort cost so grip stays open unless needed, plus finger-safety penalty on hard downward presses
+                pressing_hard = (height_end < (self.rim + 0.02)).to(grip.dtype)
+                reward = reward - 0.01 * grip.mean(1) - 0.04 * (grip * pressing_hard).mean(1)
+            if corners_before is not None:
+                corners_after = self._corners().clamp(min=0.0).mean(1)
+                reward = reward + 0.35 * (corners_before - corners_after)
         if self.grip_turn_reward:
             yaw_before = true_before[1].abs()
             yaw_after = yaw.abs()
@@ -836,7 +899,7 @@ def train(args):
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
                       filled_tray=args.filled_tray, with_history=args.with_history, with_corners=args.with_corners,
-                      action_3d=args.action_3d, action_grip=args.action_grip, bimanual=args.bimanual,
+                      action_3d=args.action_3d, action_grip=args.action_grip, level0_mode=args.level0_mode, bimanual=args.bimanual,
                       rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on),
                       grip_turn_reward=args.grip_turn_reward)
     # one folder for all processes (only rank 0 writes): RUN_STAMP from the launcher, else the time
@@ -861,7 +924,7 @@ def evaluate(args):
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
                       filled_tray=args.filled_tray, with_history=args.with_history, with_corners=args.with_corners,
-                      action_3d=args.action_3d, action_grip=args.action_grip, bimanual=args.bimanual,
+                      action_3d=args.action_3d, action_grip=args.action_grip, level0_mode=args.level0_mode, bimanual=args.bimanual,
                       rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on),
                       grip_turn_reward=args.grip_turn_reward)
     if args.checkpoint:
@@ -987,6 +1050,8 @@ def main():
                         help="True 3D output per hand: 6D (x, y, dx, dy, z_start, z_end) -> 12D for two hands")
     parser.add_argument("--action-grip", action="store_true",
                         help="Continuous [0, 1] hand closeness/grip per hand (+1D per hand -> 14D with --action-3d --hands 2)")
+    parser.add_argument("--level0-mode", choices=("none", "press", "wipe"), default="none",
+                        help="Non-reward-hacking Level-0 pressing modes: 'press' (pure vertical) or 'wipe' (surface-tracking press+wipe)")
     parser.add_argument("--push-only", action="store_true", help="Same as --no-drags")
     parser.add_argument("--no-away", action="store_true", help="Start kinds diagonal,toward,along")
     parser.add_argument("--slab", default="bends",
