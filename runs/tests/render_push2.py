@@ -4,12 +4,15 @@ from PIL import Image, ImageDraw
 import slab_env as se, slab_policy as sp
 
 across, out = float(sys.argv[1]), sys.argv[2]
+along = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
+yaw_deg = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0
 env = se.SlabEnv("front", noise=False, slab="mix", hands=2)
 env.reset(seed=0, case="toward")
 m, d = env.model, env.data
 m.geom_friction[env.tray_geoms, 0] = 1.3
 mujoco.mj_resetData(m, d)
-d.qpos[env.slab_q:env.slab_q + 7] = (sp.TARGET[0], sp.TARGET[1] + across, env.on_rails + 0.01, 1, 0, 0, 0)
+yaw = np.radians(yaw_deg)
+d.qpos[env.slab_q:env.slab_q + 7] = (sp.TARGET[0] + along, sp.TARGET[1] + across, env.on_rails + 0.01, np.cos(yaw / 2), 0, 0, np.sin(yaw / 2))
 env._park()
 names = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) or "" for g in range(m.ngeom)]
 colour = {"near_rail": (0.9, 0.3, 0.3, 1), "far_rail": (0.3, 0.8, 0.3, 1), "end_rail": (0.6, 0.6, 0.6, 1), "backing": (0.35, 0.35, 0.4, 1)}
@@ -44,8 +47,8 @@ def step(model, data, nstep=1):
 mujoco.mj_step = step
 mujoco.mj_step(m, d, nstep=1000); snap(f"settled ({env.outcome()})")
 start = count[0]; snaps.update({start + 400: "hands down", start + 1100: "mid push", start + 1700: "end of push"})
-y0 = sp.TARGET[1] + across - sp.SLAB[1] - 0.06
-env.sweep_both([(-0.25, y0, sp.SIDE_HEIGHT, np.pi / 2, 0.12), (0.25, y0, sp.SIDE_HEIGHT, np.pi / 2, 0.12)], ["move", "move"])
+y0 = sp.TARGET[1] + across - sp.SLAB[1] - 0.04
+env.sweep_both([(-0.25, y0, sp.SIDE_HEIGHT, np.pi / 2, 0.10), (0.25, y0, sp.SIDE_HEIGHT, np.pi / 2, 0.10)], ["move", "move"])
 snap(f"after ({env.outcome()})")
 W = Image.new("RGB", (420 * 3, 300 * len(rows)), "black")
 for i, tiles in enumerate(rows):

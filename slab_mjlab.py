@@ -29,6 +29,7 @@ Where this differs from slab_env.py:
 
 import argparse
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -102,7 +103,7 @@ class SlabBatch:
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
                  seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_cut=True, cases=None,
                  drags=True, noise_model="fixed", stop_rule=False, ranges=None, stop_tolerance=None, hands=1,
-                 slab="bends", filled_tray=False, with_history=False, bimanual=False):
+                 slab="bends", filled_tray=False, with_history=False, bimanual=False, rewards=None):
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         # slab_env builds the model (with priorities) and its ids; hands=2 adds "hand2", slab="bends"
@@ -143,7 +144,7 @@ class SlabBatch:
                     "arm_cut": self.arm_cut, "cases": self.cases,
                     "drags": drags, "noise_model": noise_model, "stop_rule": stop_rule,
                     "filled_tray": filled_tray, "with_history": with_history, "bimanual": bimanual,
-                    "hands": hands, "slab": slab,
+                    "hands": hands, "slab": slab, "rewards": None,
                     "ranges": self.ranges, "stop_tolerance": self.stop_tolerance}
         self.rng = np.random.default_rng(seed)
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
@@ -195,8 +196,15 @@ class SlabBatch:
         self.top = cpu.park + se.HAND[2]
         self.seated_z, self.on_rails, self.rim = cpu.seated_z, cpu.on_rails, rim_height
         self.chunk = 10 * model.opt.timestep                        # slab_env.py sets the hand's target every 10 steps
+        # physics steps per control tick: 10 at slab_env's time step; fewer with a larger --solver timestep=,
+        # so a sweep keeps its length in seconds
+        self.substeps = max(1, round(self.chunk / float(self.cfg["mujoco"]["timestep"])))
         self.target, self.aim = f32(sp.TARGET), f32(sp.AIM)
-        self.reward_of = f32([0.0] + [se.REWARD.get(name, 0.0) for name in OUTCOMES[1:]])
+        # rewards: overrides of slab_env.REWARD per outcome, e.g. {"near edge up": 1.0} when only a seated
+        # slab should count as done
+        self.rewards = dict(se.REWARD) | dict(rewards or {})
+        self.cfg["rewards"] = self.rewards
+        self.reward_of = f32([0.0] + [self.rewards.get(name, 0.0) for name in OUTCOMES[1:]])
         self.success_of = torch.tensor([name in se.SUCCESS for name in OUTCOMES], device=self.device)
         self.episode_length_buf = torch.zeros(num_envs, dtype=torch.long, device=self.device)
         zeros = lambda *shape: torch.zeros(shape, dtype=torch.float32, device=self.device)
@@ -466,7 +474,7 @@ class SlabBatch:
                 target = torch.where(inside[..., None], start + (goal - start) * blend[..., None], target)
             ctrl[:, self.hand_u] = target.to(torch.float32)
             self._hand_to(valid & (last == k), self._park())          # done: park it, the slab rests
-            for _ in range(10):
+            for _ in range(self.substeps):
                 self.sim.step()
             if bool(done.any()):
                 data.qpos[:] = torch.where(done[:, None], frozen_q, data.qpos)
@@ -725,13 +733,25 @@ def speed(args):
 
 
 def train(args):
+    """PPO training. On several GPUs, start it with torchrun (one process per GPU, e.g.
+    `torchrun --standalone --nproc_per_node=4 slab_mjlab.py train ...`): each process simulates its
+    own --envs worlds on its own GPU and RSL-RL averages the gradients, so a 4-GPU iteration
+    collects four times the experience in about the same time."""
     from rsl_rl.runners import OnPolicyRunner
-    batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=args.seed, solver=args.solver,
+    rank, world = int(os.getenv("LOCAL_RANK", "0")), int(os.getenv("WORLD_SIZE", "1"))
+    seed = args.seed
+    if world > 1:                                                     # RSL-RL wants cuda:<local rank>
+        args.device = f"cuda:{rank}"
+        torch.cuda.set_device(rank)
+        seed = args.seed + 1000 * int(os.getenv("RANK", "0"))        # different starts and physics per GPU
+    batch = SlabBatch(num_envs=args.envs, device=args.device, stance=args.stance, seed=seed, solver=args.solver,
                       arm_cut=not args.no_arm_cut, cases=args.cases,
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
-                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual)
-    log_dir = Path(args.out) / time.strftime("%Y%m%d-%H%M%S")
+                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
+                      rewards=args.rewards, horizon=args.horizon)
+    # one folder for all processes (only rank 0 writes): RUN_STAMP from the launcher, else the time
+    log_dir = Path(args.out) / (os.getenv("RUN_STAMP") or time.strftime("%Y%m%d-%H%M%S"))
     runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
         runner.load(args.resume)
@@ -745,7 +765,8 @@ def evaluate(args):
                       arm_cut=not args.no_arm_cut, cases=args.cases,
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
-                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual)
+                      filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
+                      rewards=args.rewards, horizon=args.horizon)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -876,6 +897,9 @@ def main():
                         help="Override a slab_env.RANGES entry, e.g. timber_friction=0.6,1.4 (repeatable)")
     parser.add_argument("--stop-tolerance", metavar="ALONG_CM,YAW_DEG,ACROSS_LOW_CM,ACROSS_HIGH_CM",
                         help="Stop rule and 'lined up' tolerances (default 2,3,-4,0.5 as ready_to_press)")
+    parser.add_argument("--reward", dest="rewards", action="append", default=[], metavar="OUTCOME=VALUE",
+                        help='Override slab_env.REWARD, e.g. "near edge up=1" (repeatable)')
+    parser.add_argument("--horizon", type=int, default=10, help="Sweeps per episode")
     parser.add_argument("--stop-rule", action="store_true",
                         help="End an episode when ready_to_press holds for the seen pose (rewarded by the truth)")
     parser.add_argument("--solver", default="", help='MujocoCfg overrides of slab_env\'s options, e.g. "cone=elliptic,impratio=10,iterations=20"')
@@ -889,6 +913,7 @@ def main():
         return int(value) if key.endswith("iterations") else float(value)
     args.solver = {k: option(k, v) for k, v in (item.split("=") for item in args.solver.split(",") if item)}
     args.ranges = {key: tuple(float(v) for v in span.split(",")) for key, span in (item.split("=") for item in args.ranges)}
+    args.rewards = {key: float(value) for key, value in (item.rsplit("=", 1) for item in args.rewards)}
     if args.stop_tolerance:
         along, yaw, low, high = (float(v) for v in args.stop_tolerance.split(","))
         args.stop_tolerance = (along / 100, math.radians(yaw), low / 100, high / 100)
