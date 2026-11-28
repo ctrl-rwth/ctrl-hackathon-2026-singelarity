@@ -258,3 +258,11 @@ The press now estimates the raised tip from a narrow outer depth stripe and keep
 Paired release checkpoints compare the active and parked geometries after every retreat. From the left, the first release at 25.3 simulated seconds showed 37.5 mm at the pressed end against 41.9 mm hands off. At the final release checkpoint, 156.7 seconds, the active end was still 3.0 mm proud and the parked run had already passed strict seating. Both passed by the end of the final wait. Shorter approach and return timings and lower planted stances were tested on the left. None produced a strict seat while the equal-time parked slab was still raised.
 
 The higher 75 mm release also passed at the end of both active and parked runs. The first stroke carried measurable palm impulse and the later strokes carried none, despite continued depth progress.
+
+### Clearance at the shallow finish
+
+The short-end press logs the estimated gap from each palm and the nearest non-palm link to the depth surface, before and after the stroke. These readings use the pre-approach depth image and encoder-derived link positions. On the shallow 25 mm release, the first stroke at 0.93 m left the palm gaps at 26.1 and 27.0 mm, with zero applied palm impulse. Tests with a 45 mm downward request and shorter stance distances of 0.86 m and 0.89 m still stopped near the short rail. At 0.80 m and 0.83 m the closer planted approaches triggered hip-to-stand contact stops.
+
+A deeper 117 mm release started 49.9 mm proud at both ends after the five-second reset. Four presses reduced the near end to 20.4 mm, compared with 23.4 mm hands off. The fourth press delivered zero palm impulse. The far end differed from idle by 0.1 mm and both trials failed strict seating.
+
+On the 50 mm release, the first unloaded third stroke ended 9.6 and 10.2 mm above the sampled surface. Later unloaded strokes ended progressively farther from it. The last two attempted strokes were obstructed by the wrist pitch link at the short rail. Trial subdivisions down to one eighth of the joint increment could not clear the rail. Longer strokes, inboard targets, and the closer stance variants did not restore late palm contact, so the production stroke and clearance limits remain as tested for the earlier loaded press.

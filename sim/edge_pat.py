@@ -119,6 +119,12 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, press=Fals
             row["phase"] = "incremental press"
             grid = SlabClearance(gym, points, heights, include_shoulders=True, pad_cells=1)
             palms = gym.data.site_xpos[gym.palms].copy()
+
+            def observed_gaps():
+                return [[round(1000*gap, 1) if np.isfinite(gap) else None
+                         for gap in grid.gaps(gym.data, side)[:2]] for side in range(2)]
+
+            row["press_start_gaps_mm"] = observed_gaps()
             # Request a bounded stroke from the encoder pose and retain the
             # shoulder reference between steps to build load gradually.
             stroke = np.array([-sign*.006, 0., -.025])
@@ -136,6 +142,7 @@ def push_or_pat(gym, renderer, budget, *, allow_pat=True, tuck=False, press=Fals
                 row["press_palm_Ns"] = impulse[1].round(3).tolist()
                 row["press_thumb_Ns"] = impulse[2].round(3).tolist()
                 row["press_peak_normal_N"] = gym.peak_hand.round(2).tolist()
+                row["press_end_gaps_mm"] = observed_gaps()
         if pat and tuck:
             # Translate the loaded palms toward the opening by the observed
             # overhang. Preserve the far edge that is already down.
