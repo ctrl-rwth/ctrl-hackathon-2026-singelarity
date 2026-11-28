@@ -288,6 +288,8 @@ def main():
                         help="Optional multi-skill router (uses deployment/slab.json skills)")
     parser.add_argument("--with-primitives", action="store_true",
                         help="Expose G1 motion primitives (couple_turn, square_push, scoop_lift_slide, top_taps) to the router")
+    parser.add_argument("--face", choices=("palm", "back"), default="palm", help="Which side of the hand contacts the slab (default: palm down)")
+    parser.add_argument("--sim-fingers", type=float, default=0.35, help="Simulated Inspire finger curl (0=open palm, 1.7=closed fist)")
     parser.add_argument("--suite", action="store_true", help="Run a 6-start Level B benchmark (toward, diagonal, along)")
     parser.add_argument("--out", type=Path, default=REPO / "runs/rerun/level-b-g1.rrd")
     parser.add_argument("--spawn", action="store_true")
@@ -299,7 +301,7 @@ def main():
     import press
     import slab_policy
 
-    cfg = press.parse(["sweep", "--model-dir", args.model_dir,
+    cfg = press.parse(["sweep", "--face", args.face, "--sim-fingers", str(args.sim_fingers), "--model-dir", args.model_dir,
                        "--overpress", str(args.overpress), "--inward", str(args.inward)])
     directory = g.model_directory(cfg.model_dir)
     wrist = g.Body(directory, cfg.face)

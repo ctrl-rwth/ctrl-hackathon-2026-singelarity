@@ -230,7 +230,7 @@ def _init_g1_planner(model_dir: str):
     import g1_arms as g
     import press
 
-    cfg = press.parse(["sweep", "--model-dir", model_dir, "--overpress", "0.02", "--inward", "0.06"])
+    cfg = press.parse(["sweep", "--face", "palm", "--sim-fingers", "0.35", "--model-dir", model_dir, "--overpress", "0.02", "--inward", "0.06"])
     directory = g.model_directory(cfg.model_dir)
     wrist = g.Body(directory, cfg.face)
     hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)
