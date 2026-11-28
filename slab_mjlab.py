@@ -144,14 +144,14 @@ class SlabBatch:
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
                  seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_reach=None, arm_reach_both=None,
                  push_only=False, no_away=False, filled_tray=False, with_history=False, bimanual=False,
-                 ready_reward=False, pull_back=False):
+                 ready_reward=False, pull_back=False, g1_safe=False):
         import inspect
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise,
                                     filled_tray=filled_tray, with_history=with_history, bimanual=bimanual)
         model = cpu.model
-        self.bimanual, self.ready_reward, self.pull_back = bimanual, ready_reward, pull_back
+        self.bimanual, self.ready_reward, self.pull_back, self.g1_safe = bimanual, ready_reward, pull_back, g1_safe
         self.num_envs, self.num_actions, self.max_episode_length = num_envs, (5 if bimanual else 4), horizon
         self.device, self.stance, self.horizon, self.noise = torch.device(device), stance, horizon, noise
         self.push_only, self.no_away = push_only, no_away
@@ -479,6 +479,9 @@ class SlabBatch:
                 covered = torch.where(two_hands, torch.minimum(covered_both, covered_both2), covered)
             valid = valid & (covered >= 0)
             length = torch.minimum(length, covered.clamp(min=0))
+        if self.g1_safe:
+            # Keep sweeps inside the G1's zero-abort wrist-torque envelope (<=18 cm) and discourage arm-cut pushes.
+            length = torch.clamp(length, max=0.18)
         self._sweep(valid, x, y, height, heading, length, two_hands=two_hands)
         self.episode_length_buf += 1
         # A world whose physics blew up (float32 Warp, about one sweep in 1500 here) ends without
@@ -488,7 +491,8 @@ class SlabBatch:
         offset, yaw = self._pose()
         aligned = (offset[:, 0].abs() <= 0.020) & (yaw.abs() <= math.radians(3.0)) & (offset[:, 1] >= -0.04) & (offset[:, 1] <= 0.005)
         ready_win = (self.ready_reward and (outcome == 0) & aligned & ~broken) if self.ready_reward else torch.zeros_like(broken)
-        reward = before - self._error(offset, yaw) - 0.02 - 0.1 * (~valid).float() + self.reward_of[outcome] + 3.5 * ready_win.float()
+        arm_cut = (valid & (length < asked - 0.011)) if self.arm_reach is not None else torch.zeros_like(valid)
+        reward = before - self._error(offset, yaw) - 0.02 - 0.1 * (~valid).float() - (0.08 * arm_cut.float() if self.g1_safe else 0.0) + self.reward_of[outcome] + 3.5 * ready_win.float()
         reward = torch.where(broken, 0.0, reward)
         terminated = ((outcome != 0) | ready_win) & ~broken
         truncated = (self.episode_length_buf >= self.horizon) | broken
@@ -607,7 +611,7 @@ def train(args):
                       arm_reach=args.arm_reach, arm_reach_both=args.arm_reach_both,
                       push_only=args.push_only, no_away=args.no_away,
                       filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
-                      ready_reward=args.ready_reward, pull_back=args.pull_back)
+                      ready_reward=args.ready_reward, pull_back=args.pull_back, g1_safe=args.g1_safe)
     if args.amp_demos:
         from tools.reference_motion import AMPWrapper
         batch = AMPWrapper(batch, args.amp_demos, style_weight=args.amp_weight,
@@ -627,7 +631,7 @@ def evaluate(args):
                       arm_reach=args.arm_reach, arm_reach_both=args.arm_reach_both,
                       push_only=args.push_only, no_away=args.no_away,
                       filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
-                      ready_reward=args.ready_reward, pull_back=args.pull_back)
+                      ready_reward=args.ready_reward, pull_back=args.pull_back, g1_safe=args.g1_safe)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -742,6 +746,7 @@ def main():
     parser.add_argument("--horizon", type=int, default=10, help="Max sweeps per episode")
     parser.add_argument("--ready-reward", action="store_true", help="Award +3.5 terminal success when aligned in ready_to_press while on top")
     parser.add_argument("--pull-back", action="store_true", help="Include 25%% slightly-far (across +0.5..+5.5cm) starts to train top-drag pull-back")
+    parser.add_argument("--g1-safe", action="store_true", help="Cap sweeps <=18cm and penalize arm-cut pushes to stay inside G1 zero-abort wrist-torque envelope")
     parser.add_argument("--push-only", action="store_true", help="Disallow top drags (side pushes only)")
     parser.add_argument("--no-away", action="store_true", help="Exclude unreachable 'away' starts from front-stance training")
     parser.add_argument("--filled-tray", action="store_true", help="Scenario 2: fill far tray with installed batt and start across the seam")
