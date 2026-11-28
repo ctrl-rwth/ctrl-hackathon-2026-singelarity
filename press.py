@@ -667,18 +667,40 @@ def run_pass(player, body, cfg, layout, pause, limit, hold, references=None):
         touch = Touch(body, cfg, side, limit, (references or {}).get(name))
         truth = getattr(player.robot, "profile", None)            # the simulation knows the real answer
         before = truth() if truth else None
+        push, peak = [0.0], [0.0]
+        wanted = cfg.press_push if np.isfinite(limit) else 0.0    # never while recording free air
+
+        def guard(q, q_des, kp):
+            """The touch guard, plus a push: once the slab is met, a downward force is added through
+            the arm's torques, rising over half a second. The arm's own stiffness gives about 4.5 N
+            per centimetre that the target lies below the surface, and the target cannot go below
+            about the rim, so without the push a nearly seated slab is hardly pressed at all."""
+            force, _ = touch(q, q_des, kp)
+            if wanted and touch.contact is not None:
+                push[0] = min(wanted, push[0] + wanted * 0.02 / 0.5)
+                player.extra[:] = 0.0
+                player.extra[g.SIDES[side]] = -body.contact(side, q)[3][2, g.SIDES[side]] * push[0]
+            peak[0] = max(peak[0], force + push[0])
+            return force + push[0], force + push[0] > limit
+
         player.move(segment["there"], label=f"approach {name}")
-        outcome = player.move(segment["down"], label=f"press {name}", speed=cfg.press_speed, gain=soft,
-                              guard=touch, settle=0.3)
-        player.hold(hold, label=f"hold {name}", gain=soft)
-        end, where = touch.lowest(player.robot.state()[0])
-        after = truth() if truth else None
+        try:
+            outcome = player.move(segment["down"], label=f"press {name}", speed=cfg.press_speed, gain=soft,
+                                  guard=guard, settle=0.3)
+            player.hold(hold, label=f"hold {name}", gain=soft)
+            end, where = touch.lowest(player.robot.state()[0])
+            after = truth() if truth else None
+            for step in range(15, -1, -1):                        # take the push off over 0.3 s
+                player.extra *= step / (step + 1)
+                player.hold(0.02, label=f"hold {name}", gain=soft)
+        finally:
+            player.extra[:] = 0.0
         player.back_to(segment["there"][-1], label=f"lift {name}", gain=soft)   # up the way it came down
         player.move(segment["back"], label=f"back {name}")
         result = {"along": segment["along"], "side": side,
                   "outcome": "force limit" if outcome == "guard" else "end of travel",
                   "contact_cm": None if touch.contact is None else round(100 * touch.contact, 1),
-                  "end_cm": round(100 * end, 1), "peak_force_n": round(touch.peak, 1)}
+                  "end_cm": round(100 * end, 1), "peak_force_n": round(peak[0], 1)}
         if not np.isfinite(limit):
             result["free_air"] = [[round(float(h), 4) for h, _ in touch.samples], [round(float(f), 3) for _, f in touch.samples]]
         if truth:                                                # the true surface under the same spots
@@ -836,6 +858,8 @@ def parse(argv):
     what.add_argument("--slab-on-top", type=float, default=None, metavar="METRES", help="The slab still lies on the rims and may "
                       "hang this far over the tray's edge towards the robot: arms keep clear of where it may be, except to sweep it")
     what.add_argument("--force", type=float, default=20.0, help="Force at which a press stops, newtons")
+    what.add_argument("--press-push", type=float, default=0.0, help="Downward force added through the arm's torques once "
+                      "the slab is met, newtons (0: the arm's stiffness alone presses); counts towards --force")
     what.add_argument("--probe-force", type=float, default=6.0, help="probe: force at which a touch stops, newtons")
     what.add_argument("--contact-force", type=float, default=3.0, help="Force that counts as having met the slab, newtons")
     what.add_argument("--press-gain", type=float, default=1.0, help="Stiffness of the pressing arm, 1 = normal")

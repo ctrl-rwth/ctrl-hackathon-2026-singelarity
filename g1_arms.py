@@ -453,11 +453,12 @@ class Player:
         self.label = "idle"
         self.clock = 0.0
         self._last = None
+        self.extra = np.zeros(17)                                # joint torques added to the gravity feedforward
 
     def _send(self, q_des, gain=None, force=np.nan):
         q, dq = self.robot.state()
         kp = KP if gain is None else KP * gain
-        tau = np.clip(self.feedforward * self.body.gravity(q_des), -0.8 * self.body.torque_limit,
+        tau = np.clip(self.feedforward * self.body.gravity(q_des) + self.extra, -0.8 * self.body.torque_limit,
                       0.8 * self.body.torque_limit)
         rate = np.zeros(17) if self._last is None else (q_des - self._last) / self.robot.dt
         self._last = q_des.copy()
@@ -546,6 +547,7 @@ class Player:
 
     def release(self, ramp=2.0):
         """Retrace to the take-over pose and hand the arms back. Safe to call after an Abort."""
+        self.extra[:] = 0.0                                      # nothing pushes on the way back
         if self.target is None:
             return
         try:
