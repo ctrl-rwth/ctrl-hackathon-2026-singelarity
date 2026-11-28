@@ -105,7 +105,7 @@ class SlabBatch:
                  seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_cut=True, cases=None,
                  drags=True, noise_model="fixed", stop_rule=False, ranges=None, stop_tolerance=None, hands=1,
                  slab="bends", filled_tray=False, with_history=False, bimanual=False, rewards=None,
-                 continue_on=()):
+                 continue_on=(), grip_turn_reward=False):
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         # slab_env builds the model (with priorities) and its ids; hands=2 adds "hand2", slab="bends"
@@ -118,6 +118,7 @@ class SlabBatch:
         extra = {"filled_tray": True} if filled_tray else {}
         self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise, hands=hands, slab=slab, **extra)
         self.filled_tray, self.with_history, self.bimanual = filled_tray, with_history, bimanual
+        self.grip_turn_reward = bool(grip_turn_reward)
         if filled_tray:
             nconmax, njmax = max(nconmax, 512), max(njmax, 2200)
         model = cpu.model
@@ -609,6 +610,14 @@ class SlabBatch:
         outcome = torch.where(broken, 0, self._outcome())
         offset, yaw = self._pose()
         reward = before - self._error(offset, yaw) - 0.02 - 0.1 * (~valid).float() + self.reward_of[outcome]
+        if self.grip_turn_reward:
+            yaw_before = true_before[1].abs()
+            yaw_after = yaw.abs()
+            moved = ((offset - true_before[0]).norm(dim=1) > 0.015) | ((yaw_before - yaw_after).abs() > math.radians(1.5))
+            both_engaged = (hands_valid.all(1) & moved) if self.hands == 2 else (valid & moved)
+            yaw_progress = (yaw_before - yaw_after) / 0.25
+            yaw_aligned_bonus = ((yaw_before > math.radians(5.0)) & (yaw_after <= math.radians(3.0))).float() * 0.5
+            reward = reward + 0.15 * both_engaged.float() + 0.6 * yaw_progress + yaw_aligned_bonus
         self._observe(torch.arange(self.num_envs, device=self.device))   # what the robot sees after this sweep
         if self.with_history:                                        # Derck's layout: what was done, what changed
             change = lambda now, then: torch.cat([(now[0] - then[0]) / sp.POSE_SCALE,
@@ -760,7 +769,8 @@ def train(args):
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
                       filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
-                      rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on))
+                      rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on),
+                      grip_turn_reward=args.grip_turn_reward)
     # one folder for all processes (only rank 0 writes): RUN_STAMP from the launcher, else the time
     log_dir = Path(args.out) / (os.getenv("RUN_STAMP") or time.strftime("%Y%m%d-%H%M%S"))
     env = batch
@@ -783,7 +793,8 @@ def evaluate(args):
                       drags=not args.no_drags, noise_model=args.noise_model, stop_rule=args.stop_rule,
                       ranges=args.ranges, stop_tolerance=args.stop_tolerance, hands=args.hands, slab=args.slab,
                       filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
-                      rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on))
+                      rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on),
+                      grip_turn_reward=args.grip_turn_reward)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -923,6 +934,8 @@ def main():
                         help='An outcome that does not end the episode and earns nothing, e.g. "near edge up" (repeatable)')
     parser.add_argument("--stop-rule", action="store_true",
                         help="End an episode when ready_to_press holds for the seen pose (rewarded by the truth)")
+    parser.add_argument("--grip-turn-reward", action="store_true",
+                        help="Explicitly reward two-hand physical grip engagement and yaw-couple turning alignment")
     parser.add_argument("--solver", default="", help='MujocoCfg overrides of slab_env\'s options, e.g. "cone=elliptic,impratio=10,iterations=20"')
     args = parser.parse_args()
     args.no_drags = args.no_drags or args.push_only
