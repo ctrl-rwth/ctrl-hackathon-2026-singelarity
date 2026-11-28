@@ -121,13 +121,14 @@ class Checker:
         steps = max(2, int(np.ceil(np.abs(end - start).max() / 0.04)))
         return all(self.clear(start + (end - start) * t, slab) for t in np.linspace(0, 1, steps + 1))
 
-    def route(self, start, end):
-        """Knots from `start` to `end` that stay clear of everything, slab included, or None.
+    def route(self, start, end, slab=True):
+        """Knots from `start` to `end` that stay clear of everything (the slab too, unless
+        slab=False), or None.
 
         Tries the straight line in joint space, then moving the joints in groups one after the
         other, in every order: waist, then per joint for both arms together.
         """
-        if self.clear_line(start, end, slab=True):
+        if self.clear_line(start, end, slab=slab):
             return [end]
         groups = [[0, 1, 2]] + [[3 + i, 10 + i] for i in range(4)] + [[7, 8, 9, 14, 15, 16]]
         for order in itertools.permutations(range(len(groups))):
@@ -137,7 +138,7 @@ class Checker:
                 step[groups[index]] = end[groups[index]]
                 if np.abs(step - pose).max() < 1e-6:
                     continue
-                if not self.clear_line(pose, step, slab=True):
+                if not self.clear_line(pose, step, slab=slab):
                     break
                 knots.append(step)
                 pose = step
@@ -146,7 +147,7 @@ class Checker:
         return None
 
 
-def candidates(body, checker, cfg, side, target, base, reference, rng, starts=16):
+def candidates(body, checker, cfg, side, target, base, reference, rng, starts=16, twist=0.0):
     """Arm poses with the hand's pressing point at `target`, most comfortable first.
 
     The solver starts from the reference pose and from variations of it, so the answers stay in
@@ -161,7 +162,7 @@ def candidates(body, checker, cfg, side, target, base, reference, rng, starts=16
         seed[arm] = reference[arm] + (0 if attempt == 0 else rng.normal(0, 0.5, 7))
         seed = body.clamp(seed)
         pose, error, violation = body.solve(side, target, seed, fingers_up=band, bank=np.radians(8), heading=(1.0, 0.0),
-                                            posture=seed, iterations=120)
+                                            waist_yaw=twist, posture=seed, iterations=120)
         if error > REACHED or violation > 0.02 or not checker.clear(pose):
             continue
         elbow, wrist, point = body.arm_points(side, pose)
@@ -268,27 +269,39 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng):
             poses.append(with_arm(ready, pose, side))
         return poses
 
-    for start in candidates(body, checker, cfg, side, point(0.0, height), ready, ready, rng)[:5]:
-        down = climb(start, 0.0)
-        if down:
+    twist = np.radians(cfg.sweep_twist_deg)                          # the waist may turn towards the working arm
+    def way_in(pose, travelled):
+        """Knots from the waiting pose down to `pose`: straight down from above if the arm can do
+        that, otherwise any clear path (the slab is not in the way of a path that ends on it)."""
+        column = climb(pose, travelled)
+        if column:
+            above = checker.route(ready, column[-1])
+            if above is not None:
+                return above + column[-2::-1] + [with_arm(ready, pose, side)]
+        return checker.route(ready, with_arm(ready, pose, side), slab=False)
+
+    best = None
+    for start in candidates(body, checker, cfg, side, point(0.0, height), ready, ready, rng, starts=32, twist=twist)[:6]:
+        enter = way_in(start, 0.0)
+        if enter is None:
+            continue
+        path, pose, covered = [], start, 0.0
+        for travelled in np.arange(0.01, length + 1e-9, 0.01):
+            pose_next, error, violation = body.solve(side, point(travelled, height), pose, fingers_up=band, bank=np.radians(8),
+                                                     posture=pose, iterations=60)
+            if error > REACHED or violation > 0.02 or not checker.clear(pose_next):
+                break
+            pose, covered = pose_next, float(travelled)
+            path.append(with_arm(ready, pose, side))
+        leave = way_in(pose, covered)
+        if leave is not None and (best is None or covered > best["covered"]):
+            best = {"side": side, "enter": enter, "along": path, "leave": leave[-2::-1] + [ready], "covered": covered,
+                    "direction": direction}
+        if best and best["covered"] >= length - 0.011:
             break
-    else:
-        raise g.Abort(f"the {side} wrist cannot get down to the start of the sweep")
-    path, pose, covered = [], start, 0.0
-    for travelled in np.arange(0.01, length + 1e-9, 0.01):
-        pose_next, error, violation = body.solve(side, point(travelled, height), pose, fingers_up=band, bank=np.radians(8),
-                                                 posture=pose, iterations=60)
-        if error > REACHED or violation > 0.02 or not checker.clear(pose_next):
-            break
-        pose, covered = pose_next, float(travelled)
-        path.append(with_arm(ready, pose, side))
-    up = climb(pose, covered)
-    there = checker.route(ready, down[-1])
-    back = checker.route(up[-1], ready) if up else None
-    if up is None or there is None or back is None:
-        raise g.Abort(f"no clear way for the {side} arm into or out of this sweep")
-    return {"side": side, "there": there, "down": down[-2::-1] + [with_arm(ready, start, side)], "along": path, "up": up,
-            "back": back, "covered": covered, "direction": direction}
+    if best is None:
+        raise g.Abort(f"the {side} hand cannot get to the start of this sweep and away again")
+    return best
 
 
 def run_sweep(player, body, cfg, plan_):
@@ -297,8 +310,8 @@ def run_sweep(player, body, cfg, plan_):
     soft = np.ones(17)
     soft[g.SIDES[side]] = cfg.press_gain
     touch = Touch(body, cfg, side, cfg.force)
-    player.move(plan_["there"], label="sweep approach")
-    outcome = player.move(plan_["down"], label="sweep down", speed=cfg.press_speed, gain=soft, guard=touch, settle=0.3)
+    waiting = player.target.copy()
+    outcome = player.move(plan_["enter"], label="sweep down", speed=cfg.press_speed, gain=soft, guard=touch, settle=0.3)
     result = {"side": side, "covered_cm": 0.0, "stopped": None}
     if outcome == "guard":
         result["stopped"] = "met resistance on the way down"
@@ -319,11 +332,9 @@ def run_sweep(player, body, cfg, plan_):
         result["covered_cm"] = round(100 * float(np.linalg.norm((body.contact(side, player.robot.state()[0])[0] - start)[:2])), 1)
         result["peak_push_n"] = round(peak[0], 1)
     if result["stopped"]:
-        player.back_to(plan_["there"][-1], label="sweep retreat", gain=soft)     # back the way it came
-        player.move(list(reversed(plan_["there"][:-1])) + [player.trail[0] if False else plan_["back"][-1]], label="sweep back")
+        player.back_to(waiting, label="sweep retreat", gain=soft)   # back the way it came
     else:
-        player.move(plan_["up"], label="sweep lift", gain=soft)
-        player.move(plan_["back"], label="sweep back")
+        player.move(plan_["leave"], label="sweep back", gain=soft)
     return result
 
 
@@ -579,6 +590,9 @@ def parse(argv):
     move.add_argument("--length", type=float, default=0.10, help="How far, metres")
     move.add_argument("--push-force", type=float, default=25.0, help="Force along the move at which it stops, newtons")
     move.add_argument("--sweep-approach", type=float, default=0.18, help="Height above the rim before and after, metres")
+    move.add_argument("--sweep-twist-deg", type=float, default=30.0, help="Waist twist allowed to reach a sweep")
+    move.add_argument("--sweep-contact", type=float, default=0.07, help="Part of the hand that leads a sweep: metres from "
+                      "the hand base towards the fingers (0.07 is the middle of the hand; presses use the wrist)")
     sim = parser.add_argument_group("simulation only")
     sim.add_argument("--tray-gap", type=float, default=0.05, help="Gap between the two trays, metres")
     sim.add_argument("--sim-proud", type=float, default=0.06, help="How high the slab's near edge starts, metres")
@@ -674,11 +688,12 @@ def main(argv=None):
             player.hold(2.0)
         elif cfg.command == "sweep":
             sweep = (cfg.x, cfg.y, cfg.height, np.radians(cfg.heading_deg), cfg.length)
-            planned = plan_sweep(body, Checker(scene, cfg), cfg, layout, sweep, np.random.default_rng(0))
-            print(f"{planned['side']} wrist; the arm can cover {100 * planned['covered']:.0f} of {100 * cfg.length:.0f} cm")
+            hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)      # sweeps lead with the hand, not the wrist
+            planned = plan_sweep(hand, Checker(scene, cfg), cfg, layout, sweep, np.random.default_rng(0))
+            print(f"{planned['side']} hand; the arm can cover {100 * planned['covered']:.0f} of {100 * cfg.length:.0f} cm")
             player.move(transit, label="transit")
             pause("Arms are over the tray. Next: the sweep.")
-            swept = run_sweep(player, body, cfg, planned)
+            swept = run_sweep(player, hand, cfg, planned)
             print(f"swept {swept['covered_cm']:.0f} cm" + (f", stopped: {swept['stopped']}" if swept["stopped"] else "")
                   + (f", push up to {swept['peak_push_n']:.0f} N" if "peak_push_n" in swept else ""))
         elif cfg.command == "calibrate":
