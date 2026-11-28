@@ -71,6 +71,11 @@ Recordings are not in git (`logs/**/*.rrd` is ignored). They are on the laptop:
     are higher than the cavity floor and avoid visible rim, floor and table. A plane through those cells
     gives the top height and tilt. The search stays within ±25 / ±15 cm of the cavity centre, with a soft
     pull toward the previous fit.
+  - **Tray walls:** the batt is as thick as the cavity is deep (11.6 cm). If a batt corner's bottom
+    (top − 11.6 cm) is more than 2 cm below the rim top (`WALL_TOL`), that part is inside the cavity, so
+    the footprint must be the cavity's. The search is then redone within ±1.5 cm (`WALL_CLEAR`) and
+    about ±1.4° yaw. The label then says "IN TRAY"; see also `stats/slab/in_tray`. Only a batt resting on
+    the rim can shift or turn freely.
 
 ### `scene_slab.py`
 - **Camera pose:** the camera does not move, so every tag sighting in the RGB image over all given clips
@@ -105,16 +110,20 @@ Recordings are not in git (`logs/**/*.rrd` is ignored). They are on the laptop:
 - **`g1/boxdepth.fit_box_depth` (cavity-floor rectangle) does not work with the batt in:** the cavity
   floor is covered. Its "high-quality" fits were the worst (87–119 cm off). Not used here.
 - **Slab on walk03:**
-  - top +3.8 cm vs rim (p10–p90 −0.2 to +5.8);
-  - across the box −0.4 cm (±1 cm), yaw +1° (±1.5°);
-  - along the box poorly determined (p10–p90 −15 to +9 cm): the short ends are rarely in view.
-- **Booth clips:** each clip starts with the batt 9–14 cm proud and ends within about 1–3 cm of flush;
-  yaw within ±4°. Clip 23 ends proud again and clip 31 starts low (batt taken out / put back?).
+  - top +3.3 cm vs rim (p10–p90 −0.2 to +5.7);
+  - offset along / across the box within ±1 / ±1.4 cm, yaw −1.3 to +0.9°.
+  - Without the wall constraint, the position along the box was −15 to +9 cm, because the short ends are
+    rarely in view.
+- **Booth clips 20–31:** most clips end within about −1 to +2.6 cm of flush; with the wall constraint the
+  offset is −1 / +0.6 cm and yaw within ±0.9°. Clip 23 ends proud again (+11 cm) and clip 31 ends at
+  +5.9 cm (batt taken out / put back?).
+- Use clips 20–31 only: the pose is pooled over all clips given, and the earlier clips (01–19, from
+  16:53) may have had the camera elsewhere.
 
 ## Open issues / next steps
 
-1. **Along-box slab position:** fit the tray's end faces and the slab's short edges from depth when they
-   are in view, and trust them more when they are.
+1. **Along-box slab position while the batt rests on the rim:** the wall constraint only applies once
+   it is (partly) in. Before that, fit the slab's short edges from depth when they are in view.
 2. **Tray tracking from depth:** use the rim edges (not just the rim height) to correct x / y / yaw of
    the robot. Today depth only corrects height and tilt per frame.
 3. **Move into the live loop:** lidar levelling + the odometry noise belong in `g1/robot.py` /

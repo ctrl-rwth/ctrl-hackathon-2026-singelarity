@@ -143,6 +143,8 @@ SLAB_L, SLAB_W, SLAB_T = slabmod.CAV_L, slabmod.CAV_W, slabmod.CAV_D     # the b
 RIM = slabmod.RIM
 GX0, GX1, GY0, GY1, CELL = -0.35, BOX_L + 0.35, -0.35, BOX_W + 0.35, 0.01
 TABLE_Z = -BOX_H                                                         # tray lies on a table top
+WALL_TOL = 0.02       # a corner more than this below the rim top counts as inside the cavity
+WALL_CLEAR = 0.015    # batt vs cavity play when inside (compressible, cut ~to size), per side
 
 
 class HeightMap:
@@ -238,37 +240,56 @@ def fit_slab(hm, t, prior=None):
     pull = 0.0
     if prior and "cx" in prior:          # soft pull to the last fit: breaks the tie when only part of it is seen
         pull = 15.0 * ((hm.X - prior["cx"]) ** 2 + (hm.Y - prior["cy"]) ** 2) / 0.10 ** 2
-    best = None
     L, W = SLAB_L / CELL, SLAB_W / CELL
-    for dyaw in np.radians(np.arange(-12, 12.1, 1.0)):
-        y_ = yaw0 + dyaw
-        n = int(math.ceil(math.hypot(L, W))) | 1
-        g = np.arange(n) - n // 2
-        KX, KY = np.meshgrid(g, g)                     # kernel col = +x, row = +y (same as the grid)
-        ku = KX * math.cos(y_) + KY * math.sin(y_); kv = -KX * math.sin(y_) + KY * math.cos(y_)
-        k = ((np.abs(ku) < L / 2) & (np.abs(kv) < W / 2)).astype(np.float32)
-        R = cv2.filter2D(S, -1, k, borderType=cv2.BORDER_CONSTANT)
-        R = np.where(win, R - pull, -1e9)
-        iy, ix = np.unravel_index(int(np.argmax(R)), R.shape)
-        if best is None or R[iy, ix] > best[0]:
-            best = (float(R[iy, ix]), ix, iy, y_, k)
-    score, ix, iy, yaw, k = best
-    cx, cy = GX0 + (ix + 0.5) * CELL, GY0 + (iy + 0.5) * CELL
-    c, s_ = math.cos(yaw), math.sin(yaw)
-    u = (hm.X - cx) * c + (hm.Y - cy) * s_; v = -(hm.X - cx) * s_ + (hm.Y - cy) * c
-    inside = (np.abs(u) < SLAB_L / 2) & (np.abs(v) < SLAB_W / 2)
-    sel = slab & inside
-    if sel.sum() < 100:
+
+    def search(win_, yaws, pull_):
+        best = None
+        for y_ in yaws:
+            n = int(math.ceil(math.hypot(L, W))) | 1
+            g = np.arange(n) - n // 2
+            KX, KY = np.meshgrid(g, g)                     # kernel col = +x, row = +y (same as the grid)
+            ku = KX * math.cos(y_) + KY * math.sin(y_); kv = -KX * math.sin(y_) + KY * math.cos(y_)
+            k = ((np.abs(ku) < L / 2) & (np.abs(kv) < W / 2)).astype(np.float32)
+            R = cv2.filter2D(S, -1, k, borderType=cv2.BORDER_CONSTANT)
+            R = np.where(win_, R - pull_, -1e9)
+            iy, ix = np.unravel_index(int(np.argmax(R)), R.shape)
+            if best is None or R[iy, ix] > best[0]:
+                best = (float(R[iy, ix]), GX0 + (ix + 0.5) * CELL, GY0 + (iy + 0.5) * CELL, y_)
+        return best
+
+    def plane(cx, cy, yaw):
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        u = (hm.X - cx) * c + (hm.Y - cy) * s_; v = -(hm.X - cx) * s_ + (hm.Y - cy) * c
+        inside = (np.abs(u) < SLAB_L / 2) & (np.abs(v) < SLAB_W / 2)
+        sel = slab & inside
+        if sel.sum() < 100:
+            return None
+        A = np.stack([np.ones(sel.sum()), u[sel], v[sel]], 1)
+        coef, *_ = np.linalg.lstsq(A, z[sel], rcond=None)
+        keep = np.abs(z[sel] - A @ coef) < 0.03
+        coef, *_ = np.linalg.lstsq(A[keep], z[sel][keep], rcond=None)
+        top, gu, gv = (float(x) for x in coef)
+        corners_bottom = [top + gu * su * SLAB_L / 2 + gv * sv * SLAB_W / 2 - SLAB_T for su in (-1, 1) for sv in (-1, 1)]
+        return top, gu, gv, float(sel.sum() / inside.sum()), min(corners_bottom)
+
+    score, cx, cy, yaw = search(win, yaw0 + np.radians(np.arange(-12, 12.1, 1.0)), pull)
+    pl = plane(cx, cy, yaw)
+    if pl is None:
         return None
-    A = np.stack([np.ones(sel.sum()), u[sel], v[sel]], 1)
-    coef, *_ = np.linalg.lstsq(A, z[sel], rcond=None)
-    resid = z[sel] - A @ coef
-    keep = np.abs(resid) < 0.03
-    coef, *_ = np.linalg.lstsq(A[keep], z[sel][keep], rcond=None)
-    top, gu, gv = (float(x) for x in coef)
+    # Tray walls: a batt corner below the rim top can only be inside the cavity. The batt is cut to the
+    # cavity size, so then its footprint IS the cavity up to compression: re-search within that clearance.
+    constrained = False
+    if pl[4] < -WALL_TOL:
+        win_c = (np.abs(hm.X - BOX_L / 2) <= WALL_CLEAR + 1e-6) & (np.abs(hm.Y - BOX_W / 2) <= WALL_CLEAR + 1e-6)
+        ymax = math.degrees(math.atan2(2 * WALL_CLEAR, SLAB_L))
+        r_ = search(win_c, np.radians(np.arange(-ymax, ymax + 1e-6, max(ymax / 3, 0.25))), 0.0)
+        pl_c = plane(r_[1], r_[2], r_[3])
+        if pl_c is not None:
+            score, cx, cy, yaw = r_; pl = pl_c; constrained = True
+    top, gu, gv, covered, bottom_min = pl
     return {"cx": cx, "cy": cy, "yaw": yaw, "top": top, "tilt_u": math.degrees(math.atan(gu)), "tilt_v": math.degrees(math.atan(gv)),
-            "dx": cx - BOX_L / 2, "dy": cy - BOX_W / 2, "covered": float(sel.sum() / inside.sum()), "seen": float(live[hm.cavity].mean()),
-            "slab_cells": int(slab.sum()), "score": score}
+            "dx": cx - BOX_L / 2, "dy": cy - BOX_W / 2, "covered": covered, "seen": float(live[hm.cavity].mean()),
+            "slab_cells": int(slab.sum()), "score": score, "in_tray": constrained, "bottom_min": bottom_min}
 
 
 def log_slab(hm, t, fit):
@@ -298,11 +319,12 @@ def log_slab(hm, t, fit):
     R3 = rpy_to_R(math.radians(fit["tilt_v"]), -math.radians(fit["tilt_u"]), fit["yaw"])
     rr.log("world/tray/slab", rr.Transform3D(translation=[fit["cx"], fit["cy"], fit["top"]], rotation=rr.Quaternion(xyzw=quat_xyzw(R3))))
     rr.log("world/tray/slab/block", rr.Boxes3D(centers=[[0, 0, -SLAB_T / 2]], half_sizes=[[SLAB_L / 2, SLAB_W / 2, SLAB_T / 2]], colors=[[255, 230, 80]],
-                                               labels=[f"slab top {fit['top']*100:+.1f} cm vs rim, offset {fit['dx']*100:+.1f}/{fit['dy']*100:+.1f} cm, yaw {math.degrees(fit['yaw']):+.1f}"]))
+                                               labels=[f"slab {'IN TRAY ' if fit.get('in_tray') else ''}top {fit['top']*100:+.1f} cm vs rim, offset {fit['dx']*100:+.1f}/{fit['dy']*100:+.1f} cm, yaw {math.degrees(fit['yaw']):+.1f}"]))
     rr.log("stats/slab/top_cm", rr.Scalars([fit["top"] * 100]))
     rr.log("stats/slab/offset_cm", rr.Scalars([fit["dx"] * 100, fit["dy"] * 100]))
     rr.log("stats/slab/yaw_tilt_deg", rr.Scalars([math.degrees(fit["yaw"]), fit["tilt_u"], fit["tilt_v"]]))
     rr.log("stats/slab/seen", rr.Scalars([fit["seen"], fit["covered"]]))
+    rr.log("stats/slab/in_tray", rr.Scalars([1.0 if fit.get("in_tray") else 0.0]))
 
 
 def main():
