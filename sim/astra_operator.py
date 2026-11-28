@@ -199,15 +199,29 @@ def tuck(operator, *, follow=True):
     operator.go(.35, .27, roll=.48, pitch=-.2, slots=4)
 
 
+def pulse_tuck(operator):
+    """Dislodge the near edge, then lift clear between three two-handed presses."""
+    execute(operator, ((.35, .26, 6), (.365, .17, 4), (.365, .12, 4), (.365, .072, 4),
+                       (.3975, .072, 3), (.415, .16, 3), (.43, .07, 3), (.43, .16, 3)), pitch=-.2)
+    execute(operator, ((.46, .042, 4), (.46, .15, 3)), pitch=.17)
+    execute(operator, ((.445, .025, 4), (.445, .24, 5)), pitch=.25)
+    execute(operator, ((.35, .27, 4),), pitch=-.2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offset-mm", type=int, choices=range(10, 41), default=27, metavar="10..40")
     parser.add_argument("--material", choices=("cut-face", "fitted", "firm"), default="cut-face")
-    parser.add_argument("--sweep-only", action="store_true", help="Use the earlier fitted-batt controller")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pulsed", action="store_true", help="Lift and replant both hands during insertion")
+    mode.add_argument("--sweep-only", action="store_true", help="Use the earlier fitted-batt controller")
     parser.add_argument("--output", type=Path, required=True, help="New directory for the trace and score")
     args = parser.parse_args()
     operator = Operator(args.offset_mm, directory=args.output, material=args.material)
-    tuck(operator, follow=not args.sweep_only)
+    if args.pulsed:
+        pulse_tuck(operator)
+    else:
+        tuck(operator, follow=not args.sweep_only)
     print(json.dumps(operator.finish(), indent=2))
 
 

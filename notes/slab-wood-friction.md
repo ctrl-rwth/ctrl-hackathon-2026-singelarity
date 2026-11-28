@@ -39,3 +39,15 @@ The `cut-face` profile keeps the existing wood coefficient of 1.4. Vertically ro
 - **Interrupted tuck.** Starting withdrawal at 70, 45, 25 and 12 mm leaves the highest point 37.9, 17.3, 3.8 and 0 mm above the rim, respectively, after withdrawal and a five-second hold. The previous filmed fitted run seats at all four cutoffs. The last centimetre can still settle unaided. These distances are simulator outputs, not measurements on the rig.
 
 Reproduce the contact checks with `python -m sim.check_rim_friction` and the interrupted replay with `python -m sim.tuck_release policies/astra-palm-tuck/cut-face-27`.
+
+## Centered rim catch and repeated taps
+
+The team observed that a carefully aligned batt can rest on the timber rim and that several downward taps can get it into the opening. Tap force, location, timing and travel per tap have not been measured. Both experiments below use the existing cut-face material.
+
+In the aligned bench, the underside starts 1 mm above the horizontal rim. Gravity catches the batt. After 5 s the highest point is 110.4 mm above the rim. With no taps it stays 109.8 mm proud at the end of the matched trial. The comparison applies 100 ms half-sine test loads to the highest centreline surface patch, with 500 ms between taps. The tested 30 N peak is an assumed force, and the bench has direct access to patch positions.
+
+- After seven taps the edge is 64.3 mm high. Stopping there leaves it 59.2 mm high five seconds later. Continuing from the same state brings it within 1.1 mm of the rim after eleven taps and flush after twelve. The maximum backing gap is below 1 mm after the final hold.
+- With 15 N peak loads the highest edge remains 95.1 mm proud after twelve taps and the hold. The force sensitivity is a simulation result.
+- The fixed-base G1 has a separate near-edge trial. With a 27 mm offset it lifts and replants both hands for three downward presses after the initial sweep. The batt seats under both palms for 0.66 s and stays seated through withdrawal. The same sequence seated the 20 and 40 mm offsets too. When withdrawal starts at 45 mm in the 27 mm case, the edge ends at 25.5 mm, versus 17.3 mm with the earlier continuous sweep. The offset batt still travels appreciably after unloading.
+
+Run `python -m sim.rim_taps` for the aligned comparison, or add `--video rim-taps.mp4` to render it. Run `python -m sim.astra_operator --pulsed --output .build/pulsed` for a fresh G1 trial.

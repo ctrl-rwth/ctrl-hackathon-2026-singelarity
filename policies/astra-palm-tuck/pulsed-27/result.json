@@ -1,0 +1,72 @@
+{
+  "controller": "Codex-operated bimanual pose skill",
+  "interface": "astra_pose_remote",
+  "material": "cut-face",
+  "offset_mm": 27,
+  "steps": 50,
+  "initial_overhang_height_mm": [
+    25.17622697387678,
+    116.1021961357108
+  ],
+  "peak_robot_tray_normal_N": 0.0,
+  "peak_nonhand_slab_normal_N": 0.0,
+  "peak_normal_2ms_N": {
+    "left": {
+      "palm": 49.235846283062045,
+      "thumb": 1.0534820554358912,
+      "other_fingers": 26.478782079754527
+    },
+    "right": {
+      "palm": 52.50146141792999,
+      "thumb": 4.45160860680385,
+      "other_fingers": 26.470357722312954
+    }
+  },
+  "final_seat_both_palms_s": 0.66,
+  "last_loaded_overhang_height_mm": [
+    0,
+    0
+  ],
+  "both_palms_at_least_1N_s": 7.67,
+  "final_overhang_height_mm": [
+    0,
+    0
+  ],
+  "bimanual_loaded_s": 8.42,
+  "seated_hands_off_1s": true,
+  "hand_slab_contact": {
+    "left": {
+      "palm": {
+        "peak_normal_N": 48.12510780392056,
+        "normal_impulse_Ns": 106.60532781451809
+      },
+      "thumb": {
+        "peak_normal_N": 1.0534820554358912,
+        "normal_impulse_Ns": 0.1403579752203567
+      },
+      "other_fingers": {
+        "peak_normal_N": 25.61517019704496,
+        "normal_impulse_Ns": 47.74770831146189
+      }
+    },
+    "right": {
+      "palm": {
+        "peak_normal_N": 50.36846085322246,
+        "normal_impulse_Ns": 106.31609580723895
+      },
+      "thumb": {
+        "peak_normal_N": 4.310747161093174,
+        "normal_impulse_Ns": 5.2600526543640616
+      },
+      "other_fingers": {
+        "peak_normal_N": 25.5851248758496,
+        "normal_impulse_Ns": 47.87981073530669
+      }
+    }
+  },
+  "palm_impulse_fraction": {
+    "left": 0.6900316252013121,
+    "right": 0.6667426939870641
+  },
+  "broad_palm_seat": true
+}
