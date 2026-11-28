@@ -6,6 +6,7 @@
     uv run run_policy.py --policy hold --iface enp2s0 --send               # robot: actually command arms/hands
 """
 import argparse
+import signal
 import time
 import warnings
 
@@ -17,7 +18,12 @@ from g1 import G1Robot  # noqa: E402
 from policies import REGISTRY  # noqa: E402
 
 
+def _sigterm(signum, frame):
+    raise KeyboardInterrupt  # SIGTERM (pkill) behaves like Ctrl-C: release arms, close camera, flush the .rrd footer
+
+
 def main():
+    signal.signal(signal.SIGTERM, _sigterm)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--policy", choices=sorted(REGISTRY), default="noop")
     ap.add_argument("--sim", action="store_true", help="fake backend, no robot")
