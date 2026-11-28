@@ -38,6 +38,11 @@ def rpy_to_quat_xyzw(r, p, y):
 BOX_TOP_Z = 0.80                    # rim top above the floor (world z = 0 on the floor)
 
 
+# walk_to states as numbers for plotting (stats/walk/state); prefix match on Action.info["state"]
+WALK_STATE_CODES = (("arrived", 0), ("walking", 1), ("turning", 1), ("final", 2), ("waiting for fix", 3), ("no fix", 4),
+                    ("too close?", 5), ("ABORT", 9))
+
+
 def _deferred(fn):
     """Run this logging method on the logger thread: the control loop only enqueues (fn, args, wall time).
     The wall time of the call is kept, so timelines stay right even if the logger lags behind."""
@@ -182,6 +187,51 @@ class RerunLogger:
             rr.log(f"world/tags/{i}", rr.Transform3D(translation=T[:3, 3], rotation=rr.Quaternion(xyzw=quat_xyzw(T[:3, :3]))), static=True)
             rr.log(f"world/tags/{i}/marker", rr.Boxes3D(half_sizes=[[size_i / 2, size_i / 2, 0.002]], labels=[f"tag {i}"]), static=True)
 
+    def plan(self, start=None, via=(), goal=None, look_at=None, keepout=None, fence=None):
+        """Static drawing of the walking plan in the world (box) frame: route, waypoints, look-at point,
+        keep-out band around the box footprint, fence."""
+        from .boxfit import BOX_L, BOX_W
+        pts = ([start[:2]] if start else []) + [tuple(v[:2]) for v in via] + ([goal[:2]] if goal else [])
+        if len(pts) >= 2:
+            rr.log("world/plan/route", rr.LineStrips3D([[[x, y, 0.0] for x, y in pts]], colors=[[15, 118, 110]], radii=0.006), static=True)
+        if via:
+            rr.log("world/plan/via", rr.Points3D([[v[0], v[1], 0.0] for v in via], radii=0.03, colors=[[15, 118, 110]],
+                                                 labels=[f"via {i + 1}" for i in range(len(via))]), static=True)
+        if start:
+            rr.log("world/plan/start", rr.Points3D([[start[0], start[1], 0.0]], radii=0.04, colors=[[120, 120, 120]], labels=["start"]), static=True)
+        if look_at:
+            rr.log("world/plan/look_at", rr.Points3D([[look_at[0], look_at[1], 0.0]], radii=0.03, colors=[[45, 212, 191]], labels=["look-at"]), static=True)
+        if keepout:
+            # footprint grown by keepout (rounded corners)
+            ring = []
+            for cx, cy, a0 in ((BOX_L, 0.0, -90), (BOX_L, BOX_W, 0), (0.0, BOX_W, 90), (0.0, 0.0, 180)):
+                for a in range(a0, a0 + 91, 15):
+                    ring.append([cx + keepout * math.cos(math.radians(a)), cy + keepout * math.sin(math.radians(a)), 0.0])
+            ring.append(ring[0])
+            rr.log("world/plan/keepout", rr.LineStrips3D([ring], colors=[[194, 65, 12]], radii=0.004, labels=[f"keep-out {keepout:.2f} m"]), static=True)
+        if fence:
+            x0, x1, y0, y1 = fence
+            rr.log("world/plan/fence", rr.LineStrips3D([[[x0, y0, 0], [x1, y0, 0], [x1, y1, 0], [x0, y1, 0], [x0, y0, 0]]],
+                                                       colors=[[200, 0, 0]], radii=0.004, labels=["fence"]), static=True)
+
+    @_deferred
+    def lidar_fix(self, o: Obs, z, accepted, reason=""):
+        """Lidar box fit used (or not) as a position fix: green accepted, grey rejected by the EKF gate, orange ignored."""
+        rr.set_time("t", duration=o.t)
+        col = [60, 200, 60] if accepted is True else ([150, 150, 150] if accepted is False else [255, 140, 0])
+        rr.log("world/fix_lidar", rr.Points3D([[z[0], z[1], 0.0]], radii=0.03, colors=[col]))
+        rr.log("stats/loc/fix_source", rr.Scalars([2.0 if accepted is True else (1.5 if accepted is False else 1.0)]))
+        if reason:
+            rr.log("log", rr.TextLog(f"lidar fix {reason}", level="DEBUG"))
+
+    @_deferred
+    def loop_stats(self, o: Obs, hz, dt_max_ms, late, qlen):
+        rr.set_time("t", duration=o.t)
+        rr.log("stats/loop/hz", rr.Scalars([hz]))
+        rr.log("stats/loop/dt_max_ms", rr.Scalars([dt_max_ms]))
+        rr.log("stats/loop/late_ticks", rr.Scalars([late]))
+        rr.log("stats/loop/logger_queue", rr.Scalars([qlen, self.n_dropped]))
+
     def goal(self, x, y, yaw):
         rr.log("world/goal", rr.Transform3D(translation=[x, y, 0], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, yaw)[:3, :3]))), static=True)
         rr.log("world/goal/marker", rr.Points3D([[0, 0, 0]], radii=0.08, colors=[[0, 255, 0]], labels=["goal"]), static=True)
@@ -250,6 +300,8 @@ class RerunLogger:
 
     @_deferred
     def aruco(self, o: Obs, sightings, fix, accepted=None, localizer=None):
+        if fix is not None:
+            rr.log("stats/loc/fix_source", rr.Scalars([3.0 if accepted else 2.5]))   # 3 tag accepted, 2.5 tag rejected
         rr.set_time("t", duration=o.t)
         if sightings:
             rr.log("obs/cam/rgb/aruco", rr.Boxes2D(mins=[s.corners.min(0) for s in sightings],
@@ -292,7 +344,20 @@ class RerunLogger:
         rr.log("act/weight", rr.Scalars([weight_applied]))
         rr.log("act/sent", rr.Scalars([1.0 if sent else 0.0]))
         if a.info:
-            rr.log("act/info", rr.TextLog(json.dumps(a.info, default=str)))
+            st = str(a.info.get("state", ""))
+            # plottable walk status; the full JSON text only when the state changes (it used to be 50 lines/s)
+            code = next((c for k, c in WALK_STATE_CODES if st.startswith(k)), -1)
+            rr.log("stats/walk/state", rr.Scalars([code]))
+            if "box_dist" in a.info:
+                rr.log("stats/walk/box_dist", rr.Scalars([float(a.info["box_dist"])]))
+            if "wp" in a.info:
+                rr.log("stats/walk/waypoint", rr.Scalars([float(a.info["wp"])]))
+            if o.fix_age is not None:
+                rr.log("stats/walk/fix_age", rr.Scalars([min(float(o.fix_age), 10.0)]))
+            key = (st.split(" (")[0], a.info.get("target"))
+            if key != getattr(self, "_last_info_key", None):
+                self._last_info_key = key
+                rr.log("act/info", rr.TextLog(json.dumps(a.info, default=str)))
 
     @_deferred
     def text(self, msg: str, level: str = "INFO"):

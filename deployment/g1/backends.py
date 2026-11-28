@@ -79,6 +79,8 @@ class SimBackend(Backend):
 
 
 # --------------------------------------------------------------------------- real robot (DDS)
+# loco/status codes logged by the velocity sender: what actually happened each 10 Hz cycle
+VEL_IDLE, VEL_SENT, VEL_DEADMAN, VEL_HELD, VEL_REJECTED = 0, 1, 2, 3, 4   # no cmd / sent / zero (stale cmd) / not in 801-802 / robot said no
 WALK_FSM_IDS = (801, 802)     # G1 loco modes that balance and accept Move (802 = what R2+A gives from the locked stand)
 
 
@@ -224,23 +226,43 @@ class DdsBackend(Backend):
             if self._vel_stop.is_set():
                 break
             c = self._vel_cmd                                   # read after the RPC
-            cmd = None
-            if c is not None and fsm_ok:
-                cmd = c[:3] if time.time() - c[3] <= max_cmd_age else (0.0, 0.0, 0.0)
+            cmd, status = None, VEL_IDLE
+            if c is not None:
+                if not fsm_ok:
+                    status = VEL_HELD
+                elif time.time() - c[3] <= max_cmd_age:
+                    cmd, status = c[:3], VEL_SENT
+                else:
+                    cmd, status = (0.0, 0.0, 0.0), VEL_DEADMAN
             if cmd is not None:
                 try:
                     code = self.loco.SetVelocity(*cmd, 1.0)    # 1 s duration on the robot side
                     if code != 0:
-                        fails += 1
+                        fails += 1; status = VEL_REJECTED
                         if fails in (1, 10, 100):
                             print(f"[loco] SetVelocity returned code {code} ({fails} failures)")
                     else:
                         fails = 0
                 except Exception as e:
-                    fails += 1
+                    fails += 1; status = VEL_REJECTED
                     if fails in (1, 10, 100):
                         print(f"[loco] SetVelocity failed: {e}")
+            self._log_vel(cmd, status)
             self._vel_stop.wait(max(0.0, period - (time.time() - t0)))
+
+    def _log_vel(self, cmd, status):
+        """What the sender thread really did this cycle -> rerun (loco/sent, loco/status, loco/fsm); never raises."""
+        try:
+            import rerun as rr
+            rr.set_time("wall", timestamp=time.time())
+            if cmd is not None:
+                rr.log("loco/sent", rr.Scalars(list(cmd)))
+            rr.log("loco/status", rr.Scalars([status]))
+            f = getattr(self, "fsm", None)
+            if isinstance(f, (int, float)):
+                rr.log("loco/fsm", rr.Scalars([f]))
+        except Exception:
+            pass
 
     def stop_walk(self):
         """Stop sending, wait for the sender thread to finish its iteration, THEN StopMove (so no Move follows it)."""

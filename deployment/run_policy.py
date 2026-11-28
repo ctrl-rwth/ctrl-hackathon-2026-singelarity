@@ -86,6 +86,9 @@ def main():
     policy = (REGISTRY[args.policy](goal=goal, waypoints=args.via, look_at=args.look_at, max_fix_age=plan.get("max_fix_age_s", 1.0),
                                     keepout=plan.get("keepout_m", 0.30), fence=plan.get("fence"))
               if args.policy == "walk_to" else REGISTRY[args.policy]())
+    if args.policy == "walk_to":
+        robot.log.plan(start=plan.get("start"), via=args.via, goal=args.goal, look_at=args.look_at,
+                       keepout=plan.get("keepout_m", 0.30), fence=plan.get("fence"))
     obs = robot.wait_ready(args.ready_timeout)
     policy.reset(obs)
     robot.log.meta(backend=backend, iface=args.iface, send=robot.send, hz=args.hz, policy=policy.name,

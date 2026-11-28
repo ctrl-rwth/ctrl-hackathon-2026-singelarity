@@ -68,6 +68,7 @@ class WalkToPolicy:
             return stop
         d_box = self.box_distance(x, y)
         info["box_dist"] = round(d_box, 3)
+        info["wp"] = self.wp
         if d_box < self.keepout:
             self._close_since = obs.t if self._close_since is None else self._close_since
             if d_box < self.keepout / 2 or obs.t - self._close_since >= self.keepout_hold_s:

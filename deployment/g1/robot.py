@@ -69,6 +69,7 @@ class G1Robot:
         self._t_last_cam = -1e9
         self.log.meta(backend=backend, iface=iface, send=self.send, hz=hz, camera=camera, lidar=lidar, started=time.strftime("%Y-%m-%d %H:%M:%S"))
         self._t_first_act = None
+        self._t_tick, self._t_stats, self._dt_max, self._late, self._n_ticks = None, time.time(), 0.0, 0, 0
         self._last_obs: Obs | None = None
         self.step = 0
 
@@ -145,7 +146,11 @@ class G1Robot:
                     z = pose2d(T_2d(*self.box_world) @ inv(T_torso_box))
                     s_ = (0.05 + 0.04 * math.hypot(fit.x, fit.y)) / max(fit.quality, 0.4)   # walk03: levelled fits 5-12 cm vs tags
                     R = np.diag([s_ * s_, s_ * s_, math.radians(5.0) ** 2])
-                    self.localizer.update_fix(z, R=R)
+                    acc = self.localizer.update_fix(z, R=R)
+                    self.log.lidar_fix(o, z, acc)
+                elif self.box_world is not None:
+                    z = pose2d(T_2d(*self.box_world) @ inv(T_2d(*fit.origin)))
+                    self.log.lidar_fix(o, z, None, "ignored: no tag fix yet (box is 180-degree symmetric)")
                 elif self.localizer.have_fix:
                     # box not known yet: place it in the world from the current pose estimate
                     self.box_world = pose2d(T_2d(*self.localizer.pose()) @ T_2d(*fit.origin))
@@ -179,6 +184,16 @@ class G1Robot:
             self.backend.send_vel(vx, vy, vyaw)
         self.log.act(a, o, sent=self.send, weight_applied=w)
         self.step += 1
+        # loop health, once a second: rate, worst tick, ticks over budget, logger queue / drops
+        now = time.time()
+        if self._t_tick is not None:
+            dt = now - self._t_tick
+            self._dt_max = max(self._dt_max, dt); self._late += dt > 1.5 * self.dt; self._n_ticks += 1
+        self._t_tick = now
+        if now - self._t_stats >= 1.0 and self._n_ticks:
+            q = getattr(self.log, "_q", None)
+            self.log.loop_stats(o, self._n_ticks / (now - self._t_stats), self._dt_max * 1000, self._late, q.qsize() if q else 0)
+            self._t_stats, self._dt_max, self._late, self._n_ticks = now, 0.0, 0, 0
         return w
 
     def sleep_to_rate(self, t_loop_start: float):

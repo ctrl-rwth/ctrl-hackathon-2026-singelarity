@@ -31,6 +31,15 @@ def default_blueprint() -> rrb.Blueprint:
                     name="world model",
                 ),
                 rrb.Horizontal(
+                    rrb.TimeSeriesView(name="walk state (0 arrived 1 walk 2 final 3 wait fix 4 no fix 5 near box 9 ABORT)", contents=["stats/walk/state"]),
+                    rrb.TimeSeriesView(name="fix age (s) / box distance (m) / waypoint", contents=["stats/walk/fix_age", "stats/walk/box_dist", "stats/walk/waypoint"]),
+                    rrb.TimeSeriesView(name="velocity: wanted (act/vel) vs sent (loco/sent)", contents=["act/vel", "loco/sent"]),
+                    rrb.TimeSeriesView(name="loco status (0 idle 1 sent 2 deadman 3 held 4 rejected) / FSM", contents=["loco/status", "loco/fsm"]),
+                    rrb.TimeSeriesView(name="fix source (3 tag 2.5 tag rej 2 lidar 1.5 lidar rej 1 lidar ignored)", contents=["stats/loc/fix_source"]),
+                    rrb.TimeSeriesView(name="loop hz / worst tick ms / late / logger queue+drops", contents=["stats/loop/**"]),
+                    name="walk + loop",
+                ),
+                rrb.Horizontal(
                     rrb.TimeSeriesView(name="arm q (obs)", contents=["obs/joints/q/left_arm", "obs/joints/q/right_arm"]),
                     rrb.TimeSeriesView(name="arm target / err", contents=["act/arm_q", "act/arm_err"]),
                     rrb.TimeSeriesView(name="hands", contents=["obs/hand/**", "act/hand/**"]),
