@@ -9,7 +9,8 @@ Per clip (camera static within a clip):
   box frame    p_box = inv(T_rgb_box) @ T_left_to_rgb @ R_left^T @ p_rect   (gm461 calib.json)
   slab         same as scripts/replay_fused.py: rim levelling, 1 cm height map, known-size block fit
                (1.21 x 0.5175 x 0.116), per frame -> top vs rim, offset, yaw, tilt over time.
-Needs the gmcam code (~/Documents/hackathon/gm461/gmcam) for reading the rrd rows and the rectification maps.
+Needs the gmcam code for reading the rrd rows and the rectification maps: ~/Documents/hackathon/gm461/gmcam,
+or set GMCAM_DIR. See scripts/README.md.
 """
 import argparse
 import csv
@@ -22,7 +23,11 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent)); sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(Path.home() / "Documents/hackathon/gm461/gmcam"))
+import os  # noqa: E402
+GMCAM_DIR = Path(os.environ.get("GMCAM_DIR", Path.home() / "Documents/hackathon/gm461/gmcam")).expanduser()
+if not (GMCAM_DIR / "export.py").exists():
+    sys.exit(f"gmcam code not found at {GMCAM_DIR}; set GMCAM_DIR=/path/to/gm461/gmcam")
+sys.path.insert(0, str(GMCAM_DIR))
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402

@@ -1,0 +1,128 @@
+# Tray + slab tracking: handoff
+
+State as of 28 Nov 2026, evening. Two offline scripts that find the tray (the 1.31 × 0.6175 m timber box)
+and the insulation slab in recordings, and write a rerun file to look at. Neither runs on the robot yet.
+
+| Script | Input | What it does |
+|---|---|---|
+| `replay_fused.py` | G1 recording (`run_policy.py --record`, e.g. `logs/tags_walk_03.rrd`) | Robot pose in the box frame from odometry + ArUco tags + lidar; slab from the head depth camera |
+| `scene_slab.py` | External GM461 stereo camera clips (`gmcam`, `~/recordings/gm461/<clip>/`) | Fixed camera pose from the tags; slab from stereo depth, per frame |
+
+Both use the same frame and slab model:
+- **Box frame** (`config/tags_box.json`): origin at the near-left outer top corner, x along the near long
+  side (0 to 1.31), y away from the robot (0 to 0.6175), z = 0 at the rim top.
+- **Slab** = cavity size, **1.21 × 0.5175 × 0.116 m** (`g1/slab.py`: `CAV_L`, `CAV_W`, `CAV_D`).
+
+## Run
+
+From `deployment/`, with the project venv (rerun 0.39; the viewer must be the same version):
+
+```bash
+# robot recording -> logs/tags_walk_03_fused.rrd (~2.5 min for an 11 min recording)
+uv run python scripts/replay_fused.py logs/tags_walk_03.rrd
+uv run python scripts/replay_fused.py logs/tags_walk_03.rrd --t0 360 --t1 420 --out /tmp/test.rrd   # a time window
+
+# external camera clips -> logs/scene_slab.rrd (~1.5 min for 12 clips)
+uv run python scripts/scene_slab.py ~/recordings/gm461/2026-11-28_17-*_booth_*
+GMCAM_DIR=/path/to/gm461/gmcam uv run python scripts/scene_slab.py ...   # if gmcam is somewhere else
+
+uv run rerun logs/tags_walk_03_fused.rrd     # open one file per viewer; 2+ GB in one viewer can turn it black
+```
+
+`scene_slab.py` imports `export.iter_rows`, `rectify_check.device_maps` and `calib` from the gmcam code.
+By default it looks in `~/Documents/hackathon/gm461/gmcam`; set `GMCAM_DIR` otherwise.
+
+Recordings are not in git (`logs/**/*.rrd` is ignored). They are on the laptop:
+- `logs/tags_walk_03.rrd`: 1.8 GB, 17:33–17:44, teleop walk around the box. Tags are visible from 3:00 to 8:45.
+- `~/recordings/gm461/2026-11-28_17-05-01_booth_20` … `17-15-03_booth_31`: 12 clips of 36–82 frames,
+  a person pressing the batt into the tray by hand.
+
+## What's in the rerun files
+
+- **`replay_fused`:**
+  - **3D, in the box frame:** tray model and tags, robot (torso axes + trail + 2σ ellipse), live lidar
+    points, depth cloud, fixes (green = tags, orange = lidar, grey = rejected), accumulated height map,
+    yellow slab block.
+  - **Right column:** camera image, slab height map (white = rim outline), pose σ, fixes per source.
+  - **`stats/slab/`:** `top_cm` (slab top vs rim, 0 = flush), `offset_cm` (along, across the box vs
+    centred), `yaw_tilt_deg`, `rim_cm` (measured rim height; should stay near 0, otherwise the height or
+    tilt is off).
+- **`scene_slab`:** same slab entities. The camera frustum carries the RGB image; `world/stereo` is the
+  stereo cloud coloured by height; the timeline is `wall`.
+
+## How it works
+
+### `replay_fused.py`
+- **Pose:** EKF (`g1/localizer.py`), x / y / yaw of the torso in the box frame.
+  - **Predict:** odometry (`rt/odommodestate`), noise 30 % of distance walked (`--odom-sigma`), 2–3 % of
+    angle turned, plus a small random walk over time.
+  - **Tag update:** one PnP over all corners of all tags in view. σ = 1.5 cm + 2 cm/m (2+ tags), or
+    2 cm + 5 cm/m (1 tag).
+  - **Lidar update:** `g1/boxfit.fit_box` on the MID-360 scan after levelling it with the torso
+    roll/pitch. The yaw branch (a rectangle looks the same turned 180°) comes from the EKF; before the
+    first fix the robot is assumed to face the near side (+y). σ about 5 cm + 4 cm/m over quality, 5° yaw.
+- **Torso tilt** = IMU roll/pitch + waist roll/pitch + `TILT_OFFSET` (−0.7°, +4.0°). The offset was
+  measured on walk03 against the tags, probably a small camera-mount error in the URDF.
+- **Slab:**
+  - Each depth frame is placed with the fused pose, then shifted and tilted so the visible rim lies at
+    z = 0 (`rim_level`). Frames with no rim in view are skipped.
+  - The frames add up in a 1 cm height map (`HeightMap`), memory 20 s.
+  - Once a second, `fit_slab` slides a 1.21 × 0.5175 rectangle (over ±12° yaw) to cover the cells that
+    are higher than the cavity floor and avoid visible rim, floor and table. A plane through those cells
+    gives the top height and tilt. The search stays within ±25 / ±15 cm of the cavity centre, with a soft
+    pull toward the previous fit.
+
+### `scene_slab.py`
+- **Camera pose:** the camera does not move, so every tag sighting in the RGB image over all given clips
+  is pooled (median corner positions per tag; sightings more than 3 px off are dropped as partly
+  covered) and solved in one PnP with the 12-coefficient RGB distortion from `calib.json`.
+  - **Tags 6, 7, 3, 2, 4:** 1.3–2.4 px reprojection error.
+  - **Camera position:** (1.92, −0.07, 0.78) m in the box frame, beyond the right end.
+  - **IR is unusable for tags:** the projector dots hide them.
+- **Depth:** SGBM on the IR pair, rectified with the device calibration (Rotation + Intrinsic2,
+  B = 66 mm). Points go rectified-left → raw-left → RGB (`T_left_to_rgb`) → box frame.
+- **Slab:** the same rim levelling + `fit_slab` as above, on each frame separately. Points more than
+  25 cm above the rim (arms, torso) are ignored.
+
+## Findings (walk03 and the booth clips)
+
+- **Tags are accurate:**
+  - In the 218 frames with 2+ tags, the pose from each tag on its own agrees with the others within
+    0.5–2 cm and under 1°, flat rim tags and upright side tags alike. The map
+    (`config/tags_box.json`) and the camera mount are consistent.
+  - The camera only sees tags from about 0.4–0.8 m, because it looks 47.6° down. Motion blur during
+    turns kills detection.
+- **G1 odometry distance is poor:**
+  - After 10–30 s without tags, the predicted position is off by about 30 % of the path walked
+    (median), up to 117 %. For example, odometry said 15 cm while the robot moved 63 cm.
+  - Yaw is fine, about 2 % of the angle turned.
+  - Don't trust odometry for more than a second or two of walking.
+- **The torso leans 6–9° forward** while standing or walking (pelvis about 1° + waist pitch about 5° +
+  the 4° offset). `fit_box` assumes a level torso, so without levelling only 45 of 3085 scans gave a
+  good fit, and those were 70° off. After levelling: about 300 good fits, 5–12 cm / 2–5° against the
+  tags. Lidar works from 1–1.5 m, where the tags don't, so the two cover each other: the longest gap
+  with no fix during the walk dropped from 36 s to 12 s.
+- **`g1/boxdepth.fit_box_depth` (cavity-floor rectangle) does not work with the batt in:** the cavity
+  floor is covered. Its "high-quality" fits were the worst (87–119 cm off). Not used here.
+- **Slab on walk03:**
+  - top +3.8 cm vs rim (p10–p90 −0.2 to +5.8);
+  - across the box −0.4 cm (±1 cm), yaw +1° (±1.5°);
+  - along the box poorly determined (p10–p90 −15 to +9 cm): the short ends are rarely in view.
+- **Booth clips:** each clip starts with the batt 9–14 cm proud and ends within about 1–3 cm of flush;
+  yaw within ±4°. Clip 23 ends proud again and clip 31 starts low (batt taken out / put back?).
+
+## Open issues / next steps
+
+1. **Along-box slab position:** fit the tray's end faces and the slab's short edges from depth when they
+   are in view, and trust them more when they are.
+2. **Tray tracking from depth:** use the rim edges (not just the rim height) to correct x / y / yaw of
+   the robot. Today depth only corrects height and tilt per frame.
+3. **Move into the live loop:** lidar levelling + the odometry noise belong in `g1/robot.py` /
+   `g1/localizer.py`, not just in the replay. `TILT_OFFSET` and `FACING_BOX_YAW` are hard-coded from
+   walk03.
+4. **Coverage beyond about 1.5 m:** nothing sees the box from there. Add floor tags (15–20 cm) on the
+   approach path, or start within about 1.2 m of the box.
+5. **Absolute check:** nothing has been compared against tape-measured robot positions yet. All
+   accuracy numbers are tag-vs-other-sensor.
+6. **External camera live:** the pooled pose assumes the camera never moved during or between clips.
+   Re-solve it if the tripod is moved.
