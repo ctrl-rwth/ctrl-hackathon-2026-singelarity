@@ -58,6 +58,7 @@ ARM_FRONT = {"palm": np.array([-0.3, 0.25, 0.0, 0.3, 1.45, 0.0, 0.0]),    # hand
              "back": np.array([-0.3, 0.25, 0.0, 0.3, -1.45, 0.0, 0.0])}   # hand in front, palm up
 FLIP = np.array([1, -1, -1, 1, -1, 1, -1], float)             # left arm angles to right arm angles
 REACHED = 0.003                                               # metres: a pose counts as solved below this
+BACK_OFF = 0.05                                               # metres a hand backs along its track after a push, before lifting
 
 
 def both_arms(left):
@@ -243,12 +244,18 @@ def plan(body, checker, cfg):
 BLOCK_HALF_WIDTH = 0.33375 + TRAY["outer_width"] / 2     # slab_env's frame: half the two-tray block, across
 
 
-def plan_sweep(body, checker, cfg, layout, sweep, rng):
+def plan_sweep(body, checker, cfg, layout, sweep, rng, twist=None, on_top=None):
     """Arm poses for one sweep from slab_env.py: wrist down at a point, then along a line.
 
     `sweep` is (x, y, height above the rim, heading, length) in slab_env's tray-block frame, for
     the robot standing centred at the outer long side of the target tray. Returns the poses and
     the length the arm can actually cover, or raises Abort saying what is out of reach.
+    `twist`: how far the waist may turn towards the working arm, radians (default: cfg's).
+    `on_top`: whether the hand is on top of the slab (a drag) or beside it (a push); by default
+    read off the height. After a push the hand is against the slab it has just moved, which the
+    collision checker knows nothing about. So it leaves the way it came: back along its own
+    track for BACK_OFF, straight up from there, then to the waiting pose. If it cannot go
+    straight up there, it goes back along the whole sweep and out the way it came in.
     """
     x, y, height, heading, length = sweep
     along, inward = -x, y + BLOCK_HALF_WIDTH - TRAY["rim_width"]          # facing +y, the robot's left is -x
@@ -269,7 +276,7 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng):
             poses.append(with_arm(ready, pose, side))
         return poses
 
-    twist = np.radians(cfg.sweep_twist_deg)                          # the waist may turn towards the working arm
+    twist = np.radians(cfg.sweep_twist_deg) if twist is None else twist  # the waist may turn towards the working arm
     def way_in(pose, travelled):
         """Knots from the waiting pose down to `pose`: straight down from above if the arm can do
         that, otherwise any clear path (the slab is not in the way of a path that ends on it)."""
@@ -293,9 +300,19 @@ def plan_sweep(body, checker, cfg, layout, sweep, rng):
                 break
             pose, covered = pose_next, float(travelled)
             path.append(with_arm(ready, pose, side))
-        leave = way_in(pose, covered)
+        if (height > 0.06 if on_top is None else on_top) or not path:
+            leave = way_in(pose, covered)                         # on top of the slab: straight up, as it came down
+            leave = None if leave is None else leave[-2::-1] + [ready]
+        else:
+            kept = max(len(path) - 1 - int(round(BACK_OFF / 0.01)), 0)          # the track pose to back off to
+            column = climb(path[kept], 0.01 * (kept + 1))
+            above = checker.route(ready, column[-1]) if column else None
+            if above is not None:
+                leave = path[-2:kept:-1] + [path[kept]] + column + above[-2::-1] + [ready]
+            else:
+                leave = path[-2::-1] + enter[-2::-1] + [ready]
         if leave is not None and (best is None or covered > best["covered"]):
-            best = {"side": side, "enter": enter, "along": path, "leave": leave[-2::-1] + [ready], "covered": covered,
+            best = {"side": side, "enter": enter, "along": path, "leave": leave, "covered": covered,
                     "direction": direction}
         if best and best["covered"] >= length - 0.011:
             break
