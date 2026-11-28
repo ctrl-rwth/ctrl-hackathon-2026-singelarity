@@ -1,4 +1,5 @@
 """G1Robot: the one object a policy runner talks to. Every observe()/act() is logged."""
+import math
 import time
 
 import numpy as np
@@ -6,7 +7,9 @@ import numpy as np
 from .backends import Backend, DdsBackend, SimBackend
 from .aruco import ArucoLocalizer
 from .camera import make_camera
-from .localizer import Localizer
+from .boxfit import BOX_H, BOX_L, BOX_W, fit_box
+from .geometry import T_2d, inv, pose2d
+from .localizer import Localizer, tag_R
 from .logger import RerunLogger
 from .types import Action, Obs
 
@@ -17,6 +20,7 @@ class G1Robot:
                  lidar: bool = False, lidar_hz: float = 5.0,
                  walk: bool = False, tags: str | None = None, goal: tuple | None = None,
                  max_vel: tuple = (0.3, 0.2, 0.5), cam_latency: float = 0.12, assume_world_is_odom: bool = False,
+                 box_fit: bool = False, box_world: tuple | None = None,
                  save: str | None = None, spawn: bool = False, connect: str | None = None, app_id: str = "g1"):
         self.hz = hz
         self.dt = 1.0 / hz
@@ -33,6 +37,10 @@ class G1Robot:
         self.aruco = ArucoLocalizer(tags) if tags else None
         self.assume_world_is_odom = assume_world_is_odom or (tags is not None and camera == "none" and backend == "sim")
         self.localizer = Localizer()
+        self.box_fit = box_fit                      # fit the mock-up rectangle in every lidar scan
+        self.box_world = box_world                  # (x, y, yaw) of the box in the world frame, if known (tags on it -> from layout)
+        self.last_box = None                        # last BoxFit in torso frame
+        self.n_box = 0
         self._last_intr = None
         if self.aruco:
             self.log.tags_static(self.aruco.tags, self.aruco.size, self.aruco.sizes)
@@ -75,14 +83,38 @@ class G1Robot:
                     accepted = None
                     if fix is not None and o.odom_xyyaw is not None:
                         odom_then = self.backend.odom_at(t_capture) if hasattr(self.backend, "odom_at") else o.odom_xyyaw
-                        accepted = self.localizer.update_fix(fix, odom_then)
+                        known = [s_ for s_ in sightings if s_.id in self.aruco.tags]
+                        R = tag_R(float(np.mean([s_.dist for s_ in known])), len(known)) if known else None
+                        accepted = self.localizer.update_fix(fix, R=R, odom_then=odom_then)
                     self.log.aruco(o, sightings, fix, accepted, self.localizer)
+        if o.odom_xyyaw is not None:
+            self.localizer.update_odom(o.odom_xyyaw)                  # EKF predict
         if self.assume_world_is_odom and o.odom_xyyaw is not None:
-            self.localizer.update_fix(o.odom_xyyaw, o.odom_xyyaw)     # debug: pretend world == odom
-        if o.odom_xyyaw is not None and self.localizer.have_fix:
-            o.world_xyyaw = self.localizer.world_pose(o.odom_xyyaw)
+            self.localizer.update_fix(o.odom_xyyaw)                   # debug: pretend world == odom
+        if o.lidar is not None and self.box_fit:
+            prior = None
+            if self.box_world is not None and self.localizer.have_fix:
+                prior = pose2d(inv(T_2d(*self.localizer.pose())) @ T_2d(*self.box_world))[2]
+            fit = fit_box(o.lidar[:, :3], prior_yaw=prior)
+            if fit is not None and fit.quality > 0.3:
+                self.last_box = fit
+                self.n_box += 1
+                if self.box_world is not None:
+                    # box seen from the torso + box known in the world -> where the torso is in the world
+                    T_torso_box = T_2d(fit.x, fit.y, fit.yaw)
+                    z = pose2d(T_2d(*self.box_world) @ inv(T_torso_box))
+                    s_ = 0.02 + 0.02 * math.hypot(fit.x, fit.y)
+                    R = np.diag([s_ * s_, s_ * s_, math.radians(1.5) ** 2]) / max(fit.quality, 0.3)
+                    self.localizer.update_fix(z, R=R)
+                elif self.localizer.have_fix:
+                    # box not known yet: place it in the world from the current pose estimate
+                    self.box_world = pose2d(T_2d(*self.localizer.pose()) @ T_2d(fit.x, fit.y, fit.yaw))
+                    self.log.text(f"box placed in world at {tuple(round(v, 3) for v in self.box_world)}")
+            self.log.box(o, fit, self.box_world)
+        if self.localizer.have_fix:
+            o.world_xyyaw = self.localizer.pose()
             o.fix_fresh = not self.localizer.stale()
-        self.log.pose(o)
+        self.log.pose(o, self.localizer)
         if self.lidar and o.t - self._t_last_lidar >= self.lidar_period:
             scan = self.backend.take_lidar()
             if scan is not None:

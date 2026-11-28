@@ -61,6 +61,8 @@ class RerunLogger:
         rr.log("world/robot/xy", rr.SeriesLines(names=["x", "y", "yaw"]), static=True)
         rr.log("act/vel", rr.SeriesLines(names=["vx", "vy", "vyaw"]), static=True)
         rr.log("world/fix_innovation", rr.SeriesLines(names=["dist_m", "dyaw_rad"]), static=True)
+        rr.log("world/sigma", rr.SeriesLines(names=["sx", "sy", "syaw"]), static=True)
+        rr.log("obs/box/fit", rr.SeriesLines(names=["x", "y", "yaw", "quality"]), static=True)
         self._trail = []
         for group, idxs in GROUPS.items():
             names = [JOINT_NAMES[i] for i in idxs]
@@ -122,8 +124,12 @@ class RerunLogger:
         rr.log("world/goal", rr.Transform3D(translation=[x, y, 0], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, yaw)[:3, :3]))), static=True)
         rr.log("world/goal/marker", rr.Points3D([[0, 0, 0]], radii=0.08, colors=[[0, 255, 0]], labels=["goal"]), static=True)
 
-    def pose(self, o: Obs):
+    def pose(self, o: Obs, localizer=None):
         rr.set_time("t", duration=o.t)
+        if localizer is not None and localizer.have_fix:
+            sx, sy, syaw = localizer.sigma()
+            rr.log("world/robot/sigma", rr.Ellipsoids3D(half_sizes=[[2 * sx, 2 * sy, 0.01]], colors=[[80, 160, 255, 60]]))
+            rr.log("world/sigma", rr.Scalars([sx, sy, syaw]))
         if o.odom_xyyaw is not None:
             x, y, yaw = o.odom_xyyaw
             rr.log("world/odom", rr.Transform3D(translation=[x, y, 0], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, yaw)[:3, :3]))))
@@ -136,6 +142,18 @@ class RerunLogger:
                 self._trail.append((x, y, 0.0))
                 self._trail = self._trail[-2000:]
                 rr.log("world/trail", rr.LineStrips3D([self._trail], colors=[[80, 160, 255]]))
+
+    def box(self, o: Obs, fit, box_world):
+        rr.set_time("t", duration=o.t)
+        from .boxfit import BOX_H, BOX_L, BOX_W
+        if fit is not None:
+            rr.log("obs/box", rr.Transform3D(translation=[fit.x, fit.y, fit.z_rim - BOX_H / 2], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, fit.yaw)[:3, :3]))))
+            rr.log("obs/box/outline", rr.Boxes3D(half_sizes=[[BOX_L / 2, BOX_W / 2, BOX_H / 2]], colors=[[255, 180, 60]], labels=[f"box q{fit.quality:.2f} {fit.size[0]:.2f}x{fit.size[1]:.2f}"]))
+            rr.log("obs/box/fit", rr.Scalars([fit.x, fit.y, fit.yaw, fit.quality]))
+        if box_world is not None:
+            x, y, yaw = box_world
+            rr.log("world/box", rr.Transform3D(translation=[x, y, 0.75], rotation=rr.Quaternion(xyzw=quat_xyzw(T_2d(0, 0, yaw)[:3, :3]))))
+            rr.log("world/box/outline", rr.Boxes3D(half_sizes=[[BOX_L / 2, BOX_W / 2, BOX_H / 2]], colors=[[255, 180, 60]], labels=["mock-up"]))
 
     def aruco(self, o: Obs, sightings, fix, accepted=None, localizer=None):
         rr.set_time("t", duration=o.t)

@@ -37,6 +37,8 @@ def main():
     ap.add_argument("--goal", nargs=3, type=float, metavar=("X", "Y", "YAW_DEG"), help="goal pose in the tag frame (walk_to)")
     ap.add_argument("--walk", action="store_true", help="REAL ROBOT: allow velocity commands via LocoClient (needs --send)")
     ap.add_argument("--max-vel", nargs=3, type=float, default=(0.3, 0.2, 0.5), metavar=("VX", "VY", "VYAW"))
+    ap.add_argument("--box", action="store_true", help="fit the mock-up rectangle in lidar scans (needs --lidar); becomes a localization source")
+    ap.add_argument("--box-world", nargs=3, type=float, metavar=("X", "Y", "YAW_DEG"), help="box pose in the tag frame if known (else placed on first sighting)")
     ap.add_argument("--assume-world-is-odom", action="store_true", help="DEBUG: feed odometry as the ArUco fix (walk_to without tags/camera)")
     ap.add_argument("--cam-hz", type=float, default=15.0, help="image log rate (jpeg into the .rrd)")
     ap.add_argument("--duration", type=float, default=0.0, help="seconds, 0 = until Ctrl-C (sim default 10)")
@@ -63,7 +65,8 @@ def main():
     robot = G1Robot(backend=backend, iface=args.iface, send=args.send, hz=args.hz,
                     camera=args.camera, cam_hz=args.cam_hz, lidar=args.lidar, lidar_hz=args.lidar_hz,
                     walk=args.walk, tags=args.tags, goal=goal, max_vel=tuple(args.max_vel),
-                    assume_world_is_odom=args.assume_world_is_odom,
+                    assume_world_is_odom=args.assume_world_is_odom, box_fit=args.box,
+                    box_world=(args.box_world[0], args.box_world[1], math.radians(args.box_world[2])) if args.box_world else None,
                     save=save, spawn=args.spawn, connect=args.connect)
     policy = REGISTRY[args.policy](goal=goal) if args.policy == "walk_to" else REGISTRY[args.policy]()
     obs = robot.wait_ready(args.ready_timeout)

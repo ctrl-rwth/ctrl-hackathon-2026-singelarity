@@ -25,6 +25,8 @@ import rerun as rr
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from g1.aruco import ArucoLocalizer  # noqa: E402
+from g1.boxfit import BOX_H, BOX_L, BOX_W, fit_box  # noqa: E402
+from g1.geometry import MID360_RPY, MID360_XYZ, T_rpy  # noqa: E402
 from g1.geometry import quat_xyzw  # noqa: E402
 from g1.localizer import Localizer  # noqa: E402
 
@@ -36,10 +38,12 @@ def free_port():
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("rrd")
-    ap.add_argument("--tags", required=True)
+    ap.add_argument("--tags", help="tag layout json (required unless --no-tags)")
     ap.add_argument("--out")
     ap.add_argument("--max", type=int, default=0, help="stop after this many frames (0 = all)")
     ap.add_argument("--spawn", action="store_true")
+    ap.add_argument("--box", action="store_true", help="also fit the mock-up rectangle in every logged lidar scan")
+    ap.add_argument("--no-tags", action="store_true", help="skip the camera/ArUco pass (lidar only)")
     a = ap.parse_args()
     src = Path(a.rrd).resolve()
     out = Path(a.out) if a.out else src.with_name(src.stem + "_loc.rrd")
@@ -67,6 +71,38 @@ def main():
         rec_id = str(seg[0]) if seg else None
         print(f"recording {src.name}  segment {rec_id}")
 
+        rr.init("g1_insulate", recording_id=rec_id, spawn=a.spawn)
+        rr.save(str(out))
+        rr.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+        if a.box:
+            T_l = T_rpy(MID360_XYZ, MID360_RPY)
+            ld = ds.filter_contents("obs/lidar").reader(index="t").to_arrow_table()
+            lts = ld.column("t").to_pylist(); lpos = ld.column("/obs/lidar:Points3D:positions").to_pylist()
+            n_scan = n_hit = 0; fits = []
+            for t_, P in zip(lts, lpos):
+                if P is None:
+                    continue
+                if a.max and n_scan >= a.max:
+                    break
+                n_scan += 1
+                pts = np.asarray(P, dtype=np.float32)
+                pts = (T_l[:3, :3] @ pts.T).T + T_l[:3, 3]
+                f = fit_box(pts)
+                tsec = t_.total_seconds() if hasattr(t_, "total_seconds") else float(t_)
+                rr.set_time("t", duration=tsec)
+                if f is not None and f.quality > 0.3:
+                    n_hit += 1; fits.append((f.x, f.y, f.yaw))
+                    rr.log("replay/obs/box", rr.Transform3D(translation=[f.x, f.y, f.z_rim - BOX_H / 2], rotation=rr.RotationAxisAngle(axis=[0, 0, 1], radians=f.yaw)))
+                    rr.log("replay/obs/box/outline", rr.Boxes3D(half_sizes=[[BOX_L / 2, BOX_W / 2, BOX_H / 2]], colors=[[255, 180, 60]], labels=[f"q{f.quality:.2f} {f.size[0]:.2f}x{f.size[1]:.2f} z{f.z_rim:+.2f}"]))
+                    rr.log("replay/obs/box/fit", rr.Scalars([f.x, f.y, f.yaw, f.quality]))
+                else:
+                    rr.log("replay/obs/box/outline", rr.Clear(recursive=True))
+            print(f"lidar: {n_hit} box fits (q>0.3) in {n_scan} scans" + (f", centre spread x {np.std([f[0] for f in fits]):.2f} y {np.std([f[1] for f in fits]):.2f} m" if fits else ""))
+        if a.no_tags:
+            print(f"wrote {out}  ->  uv run rerun {src} {out}")
+            return
+        if not a.tags:
+            sys.exit("--tags LAYOUT.json needed unless --no-tags")
         pin = ds.filter_contents("obs/cam").reader(index=None).to_arrow_table().to_pydict()   # static rows need index=None
         fl = pin.get("/obs/cam:Pinhole:image_from_camera") or []
         res = pin.get("/obs/cam:Pinhole:resolution") or []
@@ -98,9 +134,6 @@ def main():
         print(f"odom samples: {len(odom_v)}")
 
         loc = ArucoLocalizer(a.tags); fuse = Localizer()
-        rr.init("g1_insulate", recording_id=rec_id, spawn=a.spawn)
-        rr.save(str(out))
-        rr.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
         for i, T in loc.tags.items():
             rr.log(f"replay/world/tags/{i}", rr.Transform3D(translation=T[:3, 3], rotation=rr.Quaternion(xyzw=quat_xyzw(T[:3, :3]))), static=True)
             rr.log(f"replay/world/tags/{i}/marker", rr.Boxes3D(half_sizes=[[loc.sizes.get(i, loc.size) / 2] * 2 + [0.002]], labels=[f"tag {i}"]), static=True)
@@ -134,10 +167,12 @@ def main():
                 rr.log("replay/world/fix_xy", rr.Scalars([fix[0], fix[1], math.degrees(fix[2])]))
                 if len(odom_v):
                     o = odom_v[int(np.argmin(np.abs(odom_t - tsec)))]
-                    fuse.update_fix(fix, o)
+                    fuse.update_odom(o)
+                    fuse.update_fix(fix)
             if len(odom_v) and fuse.have_fix:
                 o = odom_v[int(np.argmin(np.abs(odom_t - tsec)))]
-                x, y, yaw = fuse.world_pose(o)
+                fuse.update_odom(o)
+                x, y, yaw = fuse.pose()
                 rr.log("replay/world/robot", rr.Transform3D(translation=[x, y, 0], rotation=rr.RotationAxisAngle(axis=[0, 0, 1], radians=yaw)))
             if k % 200 == 0:
                 print(f"frame {k}/{len(ts)}  detections so far {n_det}  fixes {n_fix}")

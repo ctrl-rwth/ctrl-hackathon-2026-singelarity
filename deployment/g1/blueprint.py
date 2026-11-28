@@ -8,7 +8,7 @@ def default_blueprint() -> rrb.Blueprint:
             rrb.Horizontal(
                 rrb.Spatial2DView(name="rgb", origin="obs/cam", contents=["obs/cam/rgb"]),
                 rrb.Spatial2DView(name="depth", origin="obs/cam", contents=["obs/cam/depth"]),
-                rrb.Spatial3DView(name="3D (torso frame)", origin="obs", contents=["obs/lidar", "obs/cam/**", "obs/torso"]),
+                rrb.Spatial3DView(name="3D (torso frame)", origin="obs", contents=["obs/lidar", "obs/cam/**", "obs/torso", "obs/box/**"]),
                 rrb.Spatial3DView(name="world (tag frame)", origin="world"),
                 rrb.TextLogView(name="log", contents=["log", "act/info"]),
             ),
