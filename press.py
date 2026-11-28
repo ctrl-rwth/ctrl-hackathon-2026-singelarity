@@ -96,6 +96,8 @@ class Checker:
         self.closed = cfg.sim_fingers
         self.margin = 0.008
         self.model.geom_margin[:] = self.margin
+        if cfg.slab_on_top is not None:                           # the box where a slab on the rims may lie
+            self.model.geom_conaffinity[self.model.geom("slab_zone").id] = 1
         self.neighbours = set()
         self.neighbours = self.touching(g.PARK)
 
@@ -111,7 +113,7 @@ class Checker:
             contact = self.data.contact[i]
             a, b = sorted(self.model.body(self.model.geom_bodyid[geom]).name for geom in (contact.geom1, contact.geom2))
             same_hand = a[:2] in ("L_", "R_") and a[:2] == b[:2]
-            if contact.dist < self.margin and not same_hand and (slab or "slab" not in (a, b)):
+            if contact.dist < self.margin and not same_hand and (slab or not {"slab", "slab_zone"} & {a, b}):
                 pairs.add((a, b))
         return pairs - self.neighbours
 
@@ -651,6 +653,15 @@ def add_scene(cfg):
                       mass=str(mass), rgba="0.62 0.50 0.36 1", contype="0", conaffinity="1")
         ET.SubElement(root.find("actuator"), "position", name="slab_hold", joint="slab_hinge", kp="3000", kv="60",
                       forcerange=f"{-hold:.3f} {hold:.3f}")
+        if cfg.slab_on_top is not None:
+            # Where a slab that still lies on the rims may be: over the first tray, up to
+            # cfg.slab_on_top towards the robot beyond the tray's edge, 20 cm either way along it.
+            # Only the collision checker sees this box; the simulated robot passes through it.
+            reach, top = cfg.slab_on_top, depth + 0.03
+            zone = ET.SubElement(frame, "body", name="slab_zone")
+            ET.SubElement(zone, "geom", name="slab_zone", type="box", rgba="0.62 0.50 0.36 0.15", contype="0", conaffinity="0",
+                          pos=f"{(width - reach) / 2:.4f} 0 {cfg.rim_height + top / 2:.4f}",
+                          size=f"{(width + reach) / 2:.4f} {TRAY['inner_length'] / 2 + 0.20:.4f} {top / 2:.4f}")
     return scene
 
 
@@ -749,6 +760,8 @@ def parse(argv):
     what.add_argument("--inward", type=float, default=0.06, help="Press point inside the near inner face, metres")
     what.add_argument("--approach", type=float, default=0.15, help="Height above the rim before each press, metres")
     what.add_argument("--overpress", type=float, default=0.02, help="How far below the rim the wrist aims, metres")
+    what.add_argument("--slab-on-top", type=float, default=None, metavar="METRES", help="The slab still lies on the rims and may "
+                      "hang this far over the tray's edge towards the robot: arms keep clear of where it may be, except to sweep it")
     what.add_argument("--force", type=float, default=20.0, help="Force at which a press stops, newtons")
     what.add_argument("--probe-force", type=float, default=6.0, help="probe: force at which a touch stops, newtons")
     what.add_argument("--contact-force", type=float, default=3.0, help="Force that counts as having met the slab, newtons")
