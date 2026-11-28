@@ -166,7 +166,10 @@ def run_episode(policy, cfg, directory, wrist, hand, plan_checker, layout,
                 player.target = player.robot.state()[0].copy()
                 player.move([layout["transit"][-1]], label="recover")
                 continue
-            if dec.skill in ("couple_turn_cw", "couple_turn_ccw", "scoop_lift_slide", "top_taps"):
+            if str(REPO / "deployment") not in sys.path:
+                sys.path.insert(0, str(REPO / "deployment"))
+            from policies.router import PRIMITIVE_SKILLS
+            if dec.skill in PRIMITIVE_SKILLS:
                 from sim.motion_primitives import execute_primitive
                 print(f"sweep {k}: [primitive:{dec.skill}] executing physical G1 primitive...", flush=True)
                 sweeps_done += 1
@@ -284,7 +287,7 @@ def main():
     parser.add_argument("--router", choices=("none", "heuristic", "decisions"), default="none",
                         help="Optional multi-skill router (uses deployment/slab.json skills)")
     parser.add_argument("--with-primitives", action="store_true",
-                        help="Expose G1 motion primitives (couple_turn, scoop_lift_slide, top_taps) to the router")
+                        help="Expose G1 motion primitives (couple_turn, square_push, scoop_lift_slide, top_taps) to the router")
     parser.add_argument("--suite", action="store_true", help="Run a 6-start Level B benchmark (toward, diagonal, along)")
     parser.add_argument("--out", type=Path, default=REPO / "runs/rerun/level-b-g1.rrd")
     parser.add_argument("--spawn", action="store_true")

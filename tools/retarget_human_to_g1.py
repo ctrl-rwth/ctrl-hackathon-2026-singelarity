@@ -150,32 +150,23 @@ def retarget_dataset(in_path: Path, out_path: Path) -> list[dict]:
     return retargeted
 
 
-def replay_retargeted_demo(episodes: list[dict], episode_id: str, rrd_out: Path, model_dir: str) -> None:
-    """Execute one retargeted human demo's G1 primitive sequence on full-G1 physics and record Rerun."""
+SHOWCASE_TAKES = (
+    ("booth_22", "Take 1: booth_22 (kneeling, away/pull-back)"),
+    ("booth_24", "Take 2: booth_24 (kneeling, diagonal/couple-turn)"),
+    ("booth_27", "Take 3: booth_27 (kneeling, toward/square-push)"),
+)
+
+
+def _run_single_replay(ep: dict, cfg, directory, wrist, hand, checker, layout) -> None:
+    """Execute one retargeted human demo's G1 primitive sequence on full-G1 physics."""
     import mujoco
     import g1_arms as g
-    import press
     from sim.level_b_eval import add_level_b_scene
     from sim.motion_primitives import execute_primitive, flatten_press
     from sim.panel_scene import ASSETS
-    from viz import mjrr
 
-    ep = next((e for e in episodes if e["episode_id"] == episode_id), episodes[0])
     print(f"\n=== Replaying G1-retargeted human demo: {ep['episode_id']} ({ep['posture']}) ===", flush=True)
     print(f"  Human primitive sequence: {ep['primitive_sequence']}", flush=True)
-
-    cfg = press.parse(["sweep", "--model-dir", model_dir, "--overpress", "0.02", "--inward", "0.06"])
-    directory = g.model_directory(cfg.model_dir)
-    wrist = g.Body(directory, cfg.face)
-    hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)
-    checker = press.Checker(press.TrayScene(directory, cfg), cfg)
-    layout = press.plan(wrist, checker, cfg)
-    if layout is None:
-        raise RuntimeError("no clear transit layout")
-
-    rrd_out.parent.mkdir(parents=True, exist_ok=True)
-    mjrr.start(application="singelarity_g1_retargeted_human", out=rrd_out, spawn=False)
-    recorder = mjrr.Recorder(fps=30).install()
 
     robot = g.SimRobot(directory, add_level_b_scene(cfg), viewer=False, fingers=cfg.sim_fingers, face=cfg.face)
     dims = json.loads((ASSETS / "dimensions.json").read_text())
@@ -233,8 +224,64 @@ def replay_retargeted_demo(episodes: list[dict], episode_id: str, rrd_out: Path,
             player.move([layout["transit"][-1]], label="recover")
 
     player.release()
-    recorder.finish()
+
+
+def _init_g1_planner(model_dir: str):
+    import g1_arms as g
+    import press
+
+    cfg = press.parse(["sweep", "--model-dir", model_dir, "--overpress", "0.02", "--inward", "0.06"])
+    directory = g.model_directory(cfg.model_dir)
+    wrist = g.Body(directory, cfg.face)
+    hand = g.Body(directory, cfg.face, along=cfg.sweep_contact)
+    checker = press.Checker(press.TrayScene(directory, cfg), cfg)
+    layout = press.plan(wrist, checker, cfg)
+    if layout is None:
+        raise RuntimeError("no clear transit layout")
+    return cfg, directory, wrist, hand, checker, layout
+
+
+def replay_retargeted_demo(episodes: list[dict], episode_id: str, rrd_out: Path, model_dir: str) -> None:
+    """Execute one retargeted human demo's G1 primitive sequence on full-G1 physics and record Rerun."""
+    from viz import mjrr
+
+    ep = next((e for e in episodes if e["episode_id"] == episode_id), episodes[0])
+    cfg, directory, wrist, hand, checker, layout = _init_g1_planner(model_dir)
+
+    rrd_out.parent.mkdir(parents=True, exist_ok=True)
+    mjrr.start(application="singelarity_g1_retargeted_human", out=rrd_out, spawn=False)
+    recorder = mjrr.Recorder(fps=30).install()
+    try:
+        _run_single_replay(ep, cfg, directory, wrist, hand, checker, layout)
+    finally:
+        recorder.finish()
     print(f"Recorded G1-retargeted human demo -> {rrd_out}", flush=True)
+
+
+def replay_showcase(episodes: list[dict], rrd_out: Path, model_dir: str) -> None:
+    """Replay 3 diverse kneeling human demos sequentially on full-G1 physics into one Rerun file."""
+    import rerun as rr
+    from viz import mjrr
+
+    ep_by_id = {e["episode_id"]: e for e in episodes}
+    cfg, directory, wrist, hand, checker, layout = _init_g1_planner(model_dir)
+
+    rrd_out.parent.mkdir(parents=True, exist_ok=True)
+    mjrr.start(application="singelarity_g1_retargeted_showcase", out=rrd_out, spawn=False)
+    recorder = mjrr.Recorder(fps=30).install()
+    try:
+        for idx, (ep_id, label) in enumerate(SHOWCASE_TAKES):
+            if ep_id not in ep_by_id:
+                raise KeyError(f"Showcase episode {ep_id!r} not found in retargeted dataset")
+            rr.log(
+                f"labels/{ep_id}",
+                rr.Points3D([[0.0, 2.0 * idx, 1.75]], labels=[label], radii=[0.015]),
+                static=True,
+            )
+            _run_single_replay(ep_by_id[ep_id], cfg, directory, wrist, hand, checker, layout)
+    finally:
+        recorder.finish()
+    print(f"Recorded 3-take G1-retargeted human showcase -> {rrd_out}", flush=True)
 
 
 def main() -> int:
@@ -242,13 +289,18 @@ def main() -> int:
     parser.add_argument("--in", dest="in_path", type=Path, default=REPO / "assets/reference_motions/human_demos.jsonl")
     parser.add_argument("--out", type=Path, default=REPO / "assets/reference_motions/g1_retargeted_demos.jsonl")
     parser.add_argument("--replay-demo", type=str, default=None, help="Optional episode_id to replay on full G1 (e.g. booth_24)")
-    parser.add_argument("--rrd", type=Path, default=REPO / "runs/rerun/g1-retargeted-human-demo.rrd")
+    parser.add_argument("--replay-showcase", action="store_true", help="Replay 3 diverse kneeling human demos (booth_22, booth_24, booth_27) sequentially into one Rerun file")
+    parser.add_argument("--rrd", type=Path, default=None, help="Output Rerun .rrd path")
     parser.add_argument("--model-dir", default=".build/palm-upload/inspire-hand-dfq")
     args = parser.parse_args()
 
     eps = retarget_dataset(args.in_path, args.out)
-    if args.replay_demo:
-        replay_retargeted_demo(eps, args.replay_demo, args.rrd, args.model_dir)
+    if args.replay_showcase:
+        rrd_out = args.rrd or (REPO / "runs/rerun/g1-retargeted-human-showcase.rrd")
+        replay_showcase(eps, rrd_out, args.model_dir)
+    elif args.replay_demo:
+        rrd_out = args.rrd or (REPO / "runs/rerun/g1-retargeted-human-demo.rrd")
+        replay_retargeted_demo(eps, args.replay_demo, rrd_out, args.model_dir)
     return 0
 
 

@@ -32,21 +32,28 @@ def load_demos(path):
     if not text:
         return []
     if Path(path).suffix.lower() == ".jsonl":
-        raw = [json.loads(line) for line in text.splitlines() if line.strip()]
-        return [item["steps"] if isinstance(item, dict) else item for item in raw]
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
     data = json.loads(text)
     if isinstance(data, dict) and "episodes" in data:
         data = data["episodes"]
-    return [ep["steps"] if isinstance(ep, dict) else ep for ep in data]
+    return list(data)
 
 
-def build_dataset(episodes, with_history=False, bimanual=False, horizon=10):
+def build_dataset(episodes, with_history=False, bimanual=False, horizon=10, hands=1):
     """Convert demo episodes into float32 (obs, actions, next_obs) arrays using slab_policy.observation."""
-    act_dim = 5 if bimanual else 4
+    hands = int(hands)
+    act_dim = 5 if bimanual else 4 * hands
     obs_list, act_list, next_list = [], [], []
-    for ep in episodes:
+    for raw_ep in episodes:
+        if isinstance(raw_ep, dict):
+            ep = raw_ep.get("steps", [])
+            weight = float(raw_ep.get("retarget_weight", 1.0))
+        else:
+            ep = raw_ep
+            weight = 1.0
         if not ep:
             continue
+        repeats = max(1, int(round(weight)))
         ep_h = max(horizon, len(ep))
         prev_action = np.zeros(4, dtype=np.float32)
         prev_offset, prev_yaw, has_prev = np.zeros(2, dtype=np.float32), 0.0, False
@@ -60,17 +67,28 @@ def build_dataset(episodes, with_history=False, bimanual=False, horizon=10):
                     np.zeros(4, dtype=np.float32), np.zeros(2, dtype=np.float32), 0.0)
             else:
                 hist = None
-            raw_act = np.asarray(step["action"], dtype=np.float32).reshape(-1)
-            if bimanual and len(raw_act) == 4:
-                raw_act = np.concatenate([raw_act, np.array([-1.0], dtype=np.float32)])
+            if not bimanual and hands == 2:
+                if "action_8d" in step and step["action_8d"] is not None:
+                    raw_act = np.asarray(step["action_8d"], dtype=np.float32).reshape(-1)
+                else:
+                    raw_act = np.asarray(step["action"], dtype=np.float32).reshape(-1)
+                if len(raw_act) < act_dim:
+                    raw_act = np.pad(raw_act, (0, act_dim - len(raw_act)), mode="constant", constant_values=0.0)
+            else:
+                raw_act = np.asarray(step["action"], dtype=np.float32).reshape(-1)
+                if bimanual and len(raw_act) == 4:
+                    raw_act = np.concatenate([raw_act, np.array([-1.0], dtype=np.float32)])
+                elif len(raw_act) < act_dim:
+                    raw_act = np.pad(raw_act, (0, act_dim - len(raw_act)), mode="constant", constant_values=0.0)
             action = np.clip(raw_act[:act_dim], -1.0, 1.0)
             ep_obs.append(sp.observation(offset, yaw, left, history=hist))
             ep_act.append(action)
             prev_action, prev_offset, prev_yaw, has_prev = action[:4].copy(), offset, yaw, True
-        for i in range(len(ep_obs)):
-            obs_list.append(ep_obs[i])
-            act_list.append(ep_act[i])
-            next_list.append(ep_obs[i + 1] if i + 1 < len(ep_obs) else ep_obs[i])
+        for _ in range(repeats):
+            for i in range(len(ep_obs)):
+                obs_list.append(ep_obs[i])
+                act_list.append(ep_act[i])
+                next_list.append(ep_obs[i + 1] if i + 1 < len(ep_obs) else ep_obs[i])
     if not obs_list:
         raise ValueError("No valid transitions found in demo file.")
     return np.stack(obs_list), np.stack(act_list), np.stack(next_list)
@@ -114,7 +132,8 @@ def bc_train(args):
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     episodes = load_demos(args.demos)
-    obs, act, _ = build_dataset(episodes, with_history=args.with_history, bimanual=args.bimanual, horizon=args.horizon)
+    obs, act, _ = build_dataset(episodes, with_history=args.with_history, bimanual=args.bimanual,
+                                horizon=args.horizon, hands=args.hands)
     obs_t, act_t = torch.from_numpy(obs), torch.from_numpy(act)
     obs_dim, act_dim = obs.shape[1], act.shape[1]
     mlp = make_mlp(obs_dim, act_dim)
@@ -133,7 +152,7 @@ def bc_train(args):
     npz_path, pt_path = export_bc_policy(
         mlp, obs_dim, act_dim, args.out, init_std=args.init_std, lr=args.lr,
         meta={"source": "bc-train", "demos": str(args.demos), "samples": n, "mse": loss_val,
-              "with_history": args.with_history, "bimanual": args.bimanual})
+              "with_history": args.with_history, "bimanual": args.bimanual, "hands": args.hands})
     print(f"bc-train: {len(episodes)} eps, {n} steps ({obs_dim}->{act_dim}), mse={loss_val:.5f} -> {npz_path}, {pt_path}")
 
 
@@ -178,16 +197,19 @@ class AMPWrapper:
     """Wrap an RSL-RL VecEnv (e.g. SlabBatch) with Peng et al. (2021) AMP style reward & discriminator updates."""
 
     def __init__(self, env, demos_path, style_weight=0.3, update_every=5, batch_size=256, buffer_size=8192,
-                 disc_lr=1e-4, gp_weight=5.0, obs_key="actor", with_history=None, bimanual=None, horizon=None):
+                 disc_lr=1e-4, gp_weight=5.0, obs_key="actor", with_history=None, bimanual=None, horizon=None,
+                 hands=None):
         self.env = env
         self.device = torch.device(getattr(env, "device", "cpu"))
         self.style_weight, self.update_every = float(style_weight), max(1, int(update_every))
         self.batch_size, self.buffer_size, self.gp_weight, self.obs_key = int(batch_size), int(buffer_size), float(gp_weight), obs_key
         use_hist = getattr(env, "with_history", False) if with_history is None else bool(with_history)
         use_bi = getattr(env, "bimanual", getattr(env, "num_actions", 4) == 5) if bimanual is None else bool(bimanual)
+        use_hands = getattr(env, "hands", 2 if getattr(env, "num_actions", 4) == 8 else 1) if hands is None else int(hands)
         ep_h = getattr(env, "horizon", getattr(env, "max_episode_length", 10)) if horizon is None else int(horizon)
 
-        obs_np, act_np, nxt_np = build_dataset(load_demos(demos_path), with_history=use_hist, bimanual=use_bi, horizon=ep_h)
+        obs_np, act_np, nxt_np = build_dataset(load_demos(demos_path), with_history=use_hist, bimanual=use_bi,
+                                               horizon=ep_h, hands=use_hands)
         self.demo_obs = torch.as_tensor(obs_np, dtype=torch.float32, device=self.device)
         self.demo_act = torch.as_tensor(act_np, dtype=torch.float32, device=self.device)
         self.demo_nxt = torch.as_tensor(nxt_np, dtype=torch.float32, device=self.device)
@@ -338,6 +360,7 @@ def main():
     bc.add_argument("--out", required=True, help="Output path stem (writes <out>.npz and <out>.pt)")
     bc.add_argument("--with-history", action="store_true", help="Use 12-dim history-augmented observations")
     bc.add_argument("--bimanual", action="store_true", help="Use 5-dim bimanual actions")
+    bc.add_argument("--hands", type=int, choices=(1, 2), default=1, help="Number of hands (2: 8-dim independent actions)")
     bc.add_argument("--horizon", type=int, default=10)
     bc.add_argument("--epochs", type=int, default=200)
     bc.add_argument("--batch-size", type=int, default=64)

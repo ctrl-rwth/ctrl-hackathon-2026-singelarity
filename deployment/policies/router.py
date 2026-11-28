@@ -26,7 +26,7 @@ DEFAULT_MODEL = "gpt-6-luna"
 DEFAULT_BASE_URL = "https://api.openai.com/v1/decisions"
 DEFAULT_TIMEOUT_S = 1.0
 DEFAULT_SKILLS = ("align_front", "pull_back", "seam_bridge")
-PRIMITIVE_SKILLS = ("couple_turn_cw", "couple_turn_ccw", "scoop_lift_slide", "top_taps")
+PRIMITIVE_SKILLS = ("couple_turn_cw", "couple_turn_ccw", "square_push", "scoop_lift_slide", "top_taps")
 ALIGNMENT_SCALE = ("very_poor", "poor", "fair", "good", "ready")
 TERMINAL_AND_RECOVERY_SKILLS = ("finish_press", "recover_hover", "abort")
 
@@ -219,6 +219,25 @@ class HeuristicRouter:
                 reason="stalled on timber friction -> under-edge scoop lift-and-slide",
             )
 
+        if (
+            abs(along_cm) <= 3.0
+            and abs(yaw_deg) <= 4.0
+            and -4.5 <= across_cm <= -1.0
+            and "square_push" in self.available_skills
+        ):
+            return RouteDecision(
+                skill="square_push",
+                use_stochastic_sample=False,
+                visual_hazard_prob=0.0,
+                alignment_quality=quality,
+                confidence=1.0,
+                source="heuristic",
+                reason=(
+                    f"lined up (along={along_cm:+.1f}cm, yaw={yaw_deg:+.1f}deg) but near "
+                    f"(across={across_cm:+.1f}cm) -> two-hand square_push against far wall"
+                ),
+            )
+
         if across_cm > 0.5 and "pull_back" in self.available_skills:
             return RouteDecision(
                 skill="pull_back",
@@ -338,8 +357,9 @@ class OpenAIDecisionsRouter:
             "seam_bridge": "Bimanual across-seam RL policy (use when adjacent_tray_filled is true or across_cm > 12.0).",
             "couple_turn_cw": "Counter-moving two-hand yaw couple (left +y, right -y) to rotate a +yaw slab clockwise in place (use when yaw_deg > +10 deg).",
             "couple_turn_ccw": "Counter-moving two-hand yaw couple (left -y, right +y) to rotate a -yaw slab counter-clockwise in place (use when yaw_deg < -10 deg).",
+            "square_push": "Two-hand symmetric push of the near face against the far wall to seat a lined-up batt that is 1-4 cm too close (-4.5 <= across_cm <= -1.0, |along_cm| <= 3, |yaw_deg| <= 4) without wedging diagonally.",
             "scoop_lift_slide": "Open-finger under-edge cup, lift 2.5 cm off high-friction timber, and slide (use when recent_sweeps stalled or edge is snagged on timber).",
-            "top_taps": "Quick vertical palm taps on top of the batt to settle corners after a couple turn or slide (use when nearly aligned with small residual error).",
+            "top_taps": "Quick vertical palm taps on top of the batt to settle corners after a couple turn or slide (use when nearly aligned with small residual error; do NOT pat/press before squaring the near edge).",
             "finish_press": "Press the aligned batt into the cavity (use ONLY when ready_to_press is true).",
             "recover_hover": "Lift arms back to hover pose to recover from a guard or jam.",
             "abort": "Stop and retreat home immediately on visual hazard, snag, or repeated unrecoverable aborts.",
@@ -356,7 +376,14 @@ class OpenAIDecisionsRouter:
             {
                 "type": "choice",
                 "name": "next_skill",
-                "instructions": "Select the best next skill for placing the insulation slab into the target cavity.",
+                "instructions": (
+                    "Select the best next skill for placing the insulation slab into the target cavity. "
+                    "Avoid two recorded human failure modes: "
+                    "(1) booth_29 (un_squared_near_rail_bulge): pressing or patting on top before squaring the near edge "
+                    "leaves the batt bulged/proud on the near rail — use square_push first when lined up but 1-4 cm too close; "
+                    "(2) booth_31 (crooked_drop_near_rail_jam): dropping or pushing a crooked batt (|yaw_deg| > 10 deg) "
+                    "causes a diagonal near-rail jam — use couple_turn_cw/couple_turn_ccw first to straighten yaw."
+                ),
                 "choices": [{"value": c, "description": choice_descriptions.get(c, c)} for c in choices],
             },
             {

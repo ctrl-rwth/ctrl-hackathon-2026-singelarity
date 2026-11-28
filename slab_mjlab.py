@@ -28,6 +28,7 @@ Where this differs from slab_env.py:
 """
 
 import argparse
+import inspect
 import math
 import os
 import sys
@@ -162,9 +163,10 @@ class SlabBatch:
                    "ccd_iterations": int(opt.ccd_iterations), "gravity": tuple(float(g) for g in opt.gravity)}
         options.update(solver or {})
         self.cfg["mujoco"] = options | {"noslip_iterations": int(opt.noslip_iterations)}
-        self.sim = Simulation(num_envs, SimulationCfg(nconmax=nconmax, njmax=njmax, graph_conditional=True,
-                                                      mujoco=MujocoCfg(**options)),
-                              model=model, device=device)
+        sim_cfg_kwargs = {"nconmax": nconmax, "njmax": njmax, "mujoco": MujocoCfg(**options)}
+        if "graph_conditional" in inspect.signature(SimulationCfg.__init__).parameters:
+            sim_cfg_kwargs["graph_conditional"] = True
+        self.sim = Simulation(num_envs, SimulationCfg(**sim_cfg_kwargs), model=model, device=device)
         fields = ("geom_friction", "body_mass", "body_inertia", "jnt_stiffness", "actuator_forcerange")
         self.sim.expand_model_fields(fields + (("pair_friction",) if model.npair else ()))
         ids = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.long, device=self.device)
@@ -761,7 +763,13 @@ def train(args):
                       rewards=args.rewards, horizon=args.horizon, continue_on=tuple(args.continue_on))
     # one folder for all processes (only rank 0 writes): RUN_STAMP from the launcher, else the time
     log_dir = Path(args.out) / (os.getenv("RUN_STAMP") or time.strftime("%Y%m%d-%H%M%S"))
-    runner = OnPolicyRunner(batch, runner_cfg(args), str(log_dir), device=args.device)
+    env = batch
+    if args.amp_demos:
+        from tools.reference_motion import AMPWrapper
+        env = AMPWrapper(batch, args.amp_demos, style_weight=args.amp_weight,
+                         hands=args.hands, bimanual=args.bimanual,
+                         with_history=args.with_history, horizon=args.horizon)
+    runner = OnPolicyRunner(env, runner_cfg(args), str(log_dir), device=args.device)
     if args.resume:
         runner.load(args.resume)
     runner.learn(num_learning_iterations=args.iterations, init_at_random_ep_len=False)
@@ -880,6 +888,8 @@ def main():
     parser.add_argument("--save-interval", type=int, default=25)
     parser.add_argument("--out", default="runs/slab_mjlab")
     parser.add_argument("--resume", help="train: checkpoint to continue from")
+    parser.add_argument("--amp-demos", help="train: reference-motion JSON/JSONL for AMP style reward")
+    parser.add_argument("--amp-weight", type=float, default=0.25, help="train: AMP style reward weight")
     parser.add_argument("--checkpoint", help="evaluate: the model_*.pt to test")
     parser.add_argument("--out-policy", help="export: where the .npz goes (default: next to the checkpoint)")
     parser.add_argument("--policy", help="cpu-evaluate: an exported .npz")
