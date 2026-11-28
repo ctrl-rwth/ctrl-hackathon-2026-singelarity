@@ -154,3 +154,9 @@ The current tuck commands small arm-joint changes around the loaded posture. It 
 For `end-edge-glide`, a raised end in the depth image now raises the approach above the rail. Wrist selection evaluates hand clearance at the planned waypoints and estimates where each rotated palm surface will meet the slab. The G1 still checks the executed motion at each physics step.
 
 In four caught-end trials the G1 finished with both hands clear. Three trials showed identical final raised-end height to their passive controls at 0.1 mm resolution, including a mirrored trial where the stroke was outside reach. On seed 54, starting 0.90 m from the tray center, the slab moved 1.5 mm farther inward and its end was 0.7 mm lower than passive. Both palms carried load, asymmetrically. All four ends stayed caught. [End-face trial records](caught-face.jsonl)
+
+### Standing palm slides
+
+Run `python -m sim.motion_trials --seed 108 --motions palm-slide --decisions 1 --front-distance .56 --matched-idle`. Repeat with seed 109 and two decisions, then seed 110 with one decision and `--wide-starts`.
+
+The controller uses depth to choose contact patches and joint feedback to measure each palm’s travel. Across the diagonal, toward, away and along starts, all 12 trials completed. The slab remained outside the cavity in all 12. On the first diagonal start both palms moved under load with zero thumb impulse during the stroke, yet the final horizontal slab position was within 0.1 mm of the hands-off comparison on each axis. [Standing palm-slide trials and matched comparisons](standing-palm-slide.jsonl)

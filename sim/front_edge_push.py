@@ -17,18 +17,19 @@ def front_edge_push(gym, renderer, budget, trace, *, incremental_approach=False,
 
 
 @contextmanager
-def preshaped_hands(gym):
-    """Keep fingers curled during the maneuver, reopening after safe return."""
+def preshaped_hands(gym, *, flat=False):
+    """Hold a task-specific hand posture, then return to the initial finger pose."""
     gym.peak_hand = np.zeros(2)
     gym.peak_tray = 0.
     open_posture = gym.park.copy()
     preshape = open_posture.copy()
+    thumb_yaw, thumb_pitch, finger_flex = (-.06, .36, 0.) if flat else (.65, .15, .55)
     for motor in gym.fingers:
         name = gym.model.actuator(motor).name
         if "thumb" in name:
-            preshape[motor] = .65 if "yaw" in name else .15
+            preshape[motor] = thumb_yaw if "yaw" in name else thumb_pitch
         else:
-            preshape[motor] = .55
+            preshape[motor] = finger_flex
     # Give the coupled finger joints time to follow the motor references.
     for _ in range(6):
         gym.move_joints(preshape, 400, increment=.15)

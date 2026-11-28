@@ -1,0 +1,156 @@
+"""Incremental standing-arm commands from joint encoders and palm kinematics."""
+
+import mujoco
+import numpy as np
+
+from .edge_approach import approach_face
+
+
+def slide_palms(gym, stroke, directions, waypoints, trace, *, max_steps=6, grid=None, audit_contact=False):
+    # Keep the servo preload from the descent. Re-solving an absolute
+    # wrist pose under load can rewind the shoulders before the palms advance.
+    stalls = 0
+    for _ in range(max_steps):
+        positions = gym.data.site_xpos[gym.palms].copy()
+        remaining = stroke - positions
+        if np.max(np.linalg.norm(remaining, axis=1)) < .004:
+            break
+        command = gym.data.ctrl.copy()
+        planned = []
+        for side, arm in enumerate(gym.arm):
+            if not directions[side].any():
+                planned.append(0.)
+                continue
+            mujoco.mj_jacSite(gym.model, gym.data, gym.jac_pos, gym.jac_rot, gym.palms[side])
+            dofs = gym.model.jnt_dofadr[gym.joints[arm]]
+            jac = np.vstack((gym.jac_pos[:, dofs], .15*gym.jac_rot[:, dofs]))
+            twist = np.r_[remaining[side], np.zeros(3)]
+            step = jac.T @ np.linalg.solve(jac @ jac.T + .0004*np.eye(6), twist)
+            step *= min(1., .035 / max(np.max(abs(step)), 1e-9))
+            low, high_limit = gym.joint_guard.command[arm].T
+            command[arm] = np.clip(command[arm]+step, low, high_limit)
+            planned.append(directions[side] @ jac[:3] @ (command[arm]-gym.data.ctrl[arm]))
+        if grid is not None:
+            gym.ik.qpos[:] = gym.data.qpos
+            arms = np.concatenate(gym.arm)
+            gym.ik.qpos[gym.qpos_addresses[arms]] += command[arms]-gym.data.ctrl[arms]
+            mujoco.mj_kinematics(gym.model, gym.ik)
+            fixture = grid.near_fixture(gym.model, gym.ik)
+            if fixture:
+                trace.append(dict(result="hand or arm near fixture", fixture=fixture))
+                break
+            if any(grid.gaps(gym.ik, side, protected_only=True)[1] < .008 for side in range(2) if directions[side].any()):
+                trace.append(dict(result="non-palm link near slab"))
+                break
+        waypoints.append(gym.data.ctrl.copy())
+        impulse = np.zeros((2,3)) if audit_contact else None
+        gym.move_joints(command, 400, increment=.035, slab_impulse=impulse)
+        travel = np.sum(directions*(gym.data.site_xpos[gym.palms] - positions), axis=1)
+        trace.append(dict(planned_mm=np.round(1000*np.array(planned),1).tolist(),
+                          actual_mm=np.round(1000*travel,1).tolist()))
+        if audit_contact:
+            trace[-1]["sampled_slab_impulse_Ns_xyz"] = impulse.round(3).tolist()
+        active = (np.linalg.norm(remaining, axis=1) > .004) & directions.any(axis=1)
+        if np.any(active & (travel < .001)):
+            stalls += 1
+            if stalls >= (2 if grid is not None else 1):
+                break
+        else:
+            stalls = 0
+    return np.max(np.linalg.norm(stroke-gym.data.site_xpos[gym.palms], axis=1)) < .004
+
+
+def lower_palms(gym, grid, row):
+    descent_path = []
+    row["descent_steps"] = []
+    down = np.array([[0.,0.,-1.]]*2)
+    stalls = 0
+    for _ in range(36):
+        gaps = np.array([grid.gaps(gym.data, hand)[:2] for hand in range(2)])
+        protected = np.array([grid.gaps(gym.data, hand, protected_only=True)[1] for hand in range(2)])
+        drop = np.minimum.reduce([gaps[:,0]+.008, gaps[:,1]+.004, protected-.008])
+        drop = np.where(np.isfinite(gaps[:,0]), np.clip(drop, 0., .008), 0.)
+        if drop.max() < .004:
+            break
+        before_z = gym.data.site_xpos[gym.palms,2].copy()
+        next_goal = gym.data.site_xpos[gym.palms].copy()
+        next_goal[:,2] -= drop
+        slide_palms(gym, next_goal, down*(drop >= .004)[:,None], descent_path, row["descent_steps"],
+                   max_steps=1, grid=grid)
+        if not row["descent_steps"] or "result" in row["descent_steps"][-1]:
+            break
+        if np.max(before_z-gym.data.site_xpos[gym.palms,2]) < .0003:
+            stalls += 1
+            if stalls == 2:
+                break
+        else:
+            stalls = 0
+    gaps = np.array([grid.gaps(gym.data, hand)[:2] for hand in range(2)])
+    row["palm_gap_mm"] = [round(1000*g, 1) if np.isfinite(g) else None for g in gaps[:,0]]
+    return descent_path, gaps
+
+
+def correct_with_palms(gym, grid, correction, gaps, descent_path, row):
+    row["slide_steps"] = []
+    protected = np.array([grid.gaps(gym.data, hand, protected_only=True)[1] for hand in range(2)])
+    moving = (gaps[:,0] < .005) & (gaps[:,1] > -.006) & (protected > .008)
+    row["moving_hands"] = moving.tolist()
+    if np.any(moving):
+        correction3 = np.column_stack((correction, np.zeros(2)))
+        correction3[~moving] = 0.
+        norms = np.linalg.norm(correction3, axis=1)
+        directions = correction3/np.maximum(norms[:,None], 1e-9)
+        goal = gym.data.site_xpos[gym.palms] + directions*np.minimum(norms,.045)[:,None]
+        before = gym.joint_guard.contact_impulse.copy()
+        try:
+            slide_palms(gym, goal, directions, descent_path, row["slide_steps"], grid=grid, audit_contact=True)
+        finally:
+            impulse = gym.joint_guard.contact_impulse-before
+            row["slide_palm_Ns"] = impulse[1].round(3).tolist()
+            row["slide_thumb_Ns"] = impulse[2].round(3).tolist()
+    else:
+        row.setdefault("result", "contact height missed")
+
+
+def approach_slide(gym, grid, hover, joints, waypoints, row):
+    """Execute the rehearsed approach, then compensate for loaded arm tracking."""
+    if approach_face(gym, grid, hover, joints, waypoints, row) or "result" in row:
+        return
+    delta = hover - gym.data.site_xpos[gym.palms]
+    distance = np.linalg.norm(delta, axis=1)
+    row["hover_steps"] = []
+    slide_palms(gym, hover, delta/np.maximum(distance[:,None], 1e-9), waypoints,
+               row["hover_steps"], max_steps=12, grid=grid)
+    actual = gym.data.site_xpos[gym.palms]
+    lateral_error = np.max(np.linalg.norm(actual[:,:2]-hover[:,:2], axis=1))
+    clearance = min(min(grid.gaps(gym.data, h)[:2]) for h in range(2))
+    row["actual_hover_xy_error_mm"] = round(1000*lateral_error,1)
+    row["actual_hover_clearance_mm"] = round(1000*clearance,1) if np.isfinite(clearance) else None
+    if lateral_error > .065 or clearance < .006:
+        row["result"] = "hover unreachable"
+
+
+def execute_slide(gym, grid, contact_grid, hover, joints, center, yaw, target, row):
+    approach = []
+    approach_slide(gym, grid, hover, joints, approach, row)
+    if "result" not in row:
+        row["phase"] = "descent"
+        gym.peak_hand[:] = 0.
+        before = gym.joint_guard.contact_impulse.copy()
+        descent, gaps = lower_palms(gym, contact_grid, row)
+        row["phase"] = "correct"
+        xy = gym.data.site_xpos[gym.palms,:2]
+        c, s = np.cos(yaw), np.sin(yaw)
+        local = (xy-center) @ np.array([[c,-s],[s,c]])
+        correction = target+local-xy
+        correct_with_palms(gym, contact_grid, correction, gaps, descent, row)
+        impulse = gym.joint_guard.contact_impulse-before
+        row["contact_peak_N"] = gym.peak_hand.round(2).tolist()
+        row["palm_impulse_Ns"] = impulse[1].round(3).tolist()
+        row["thumb_impulse_Ns"] = impulse[2].round(3).tolist()
+        row["phase"] = "release"
+        for command in reversed(descent):
+            gym.move_joints(command, 400, increment=.035)
+    row["phase"] = "park"
+    for command in reversed(approach):
+        gym.move_joints(command, 400, increment=.18)

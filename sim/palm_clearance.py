@@ -5,7 +5,7 @@ import mujoco
 import numpy as np
 
 
-def hand_meshes(gym):
+def hand_meshes(gym, *, include_shoulders=False):
     hands = []
     directions = np.array(list(itertools.product((-1, 0, 1), repeat=3)))
     directions = directions[directions.any(axis=1)]
@@ -14,8 +14,17 @@ def hand_meshes(gym):
         shapes = []
         for geom, body in enumerate(model.geom_bodyid):
             name = model.body(body).name
-            if not model.geom_contype[geom] or not (geom in gym.hand_geoms[hand] or
+            shoulder = include_shoulders and name.startswith(side+"_shoulder")
+            if not model.geom_contype[geom] or not (geom in gym.hand_geoms[hand] or shoulder or
                     name.startswith((side+"_wrist", side+"_elbow"))):
+                continue
+            if model.geom_type[geom] == mujoco.mjtGeom.mjGEOM_CYLINDER:
+                radius, half_length = model.geom_size[geom,:2]
+                angles = np.linspace(0., 2*np.pi, 16, endpoint=False)
+                ring = radius*np.column_stack((np.cos(angles), np.sin(angles)))
+                axial = np.full(len(ring), half_length)
+                hull = np.vstack((np.column_stack((ring, axial)), np.column_stack((ring, -axial))))
+                shapes.append((geom, name, hull))
                 continue
             mesh = model.geom_dataid[geom]
             if model.geom_type[geom] != mujoco.mjtGeom.mjGEOM_MESH:
@@ -32,7 +41,7 @@ class SlabClearance:
     """Overhead depth samples in a 15 mm grid, queried with robot mesh points."""
     cell = .015
 
-    def __init__(self, gym, xy, z, *, pad_cells=0):
+    def __init__(self, gym, xy, z, *, pad_cells=0, include_shoulders=False):
         self.origin = xy.min(axis=0) - (1+pad_cells)*self.cell
         index = np.floor((xy-self.origin)/self.cell).astype(int)
         self.height = np.full(index.max(axis=0)+2+pad_cells, -np.inf)
@@ -42,12 +51,32 @@ class SlabClearance:
             width = 2*pad_cells+1
             windows = np.lib.stride_tricks.sliding_window_view(padded, (width,width))
             self.height = windows.max(axis=(-1,-2))
-        self.hands = hand_meshes(gym)
+        self.slide_angles = {}
+        self.hands = hand_meshes(gym, include_shoulders=include_shoulders)
 
-    def gaps(self, data, hand):
+        if include_shoulders:
+            fixtures = sorted(gym.tray_geoms | {g for g in range(gym.model.ngeom)
+                                                if gym.model.geom(g).name.startswith("stand")})
+            pairs = [(geom, fixture) for hand in self.hands for geom, _, _ in hand for fixture in fixtures]
+            self.moving, self.fixture = np.array(pairs).T
+            radii = gym.model.geom_rbound
+            self.fixture_bound = (radii[self.moving] + radii[self.fixture] + .012)**2
+
+    def near_fixture(self, model, data):
+        delta = data.geom_xpos[self.moving] - data.geom_xpos[self.fixture]
+        candidates = np.flatnonzero(np.einsum("ij,ij->i", delta, delta) < self.fixture_bound)
+        for pair in candidates:
+            geom, fixture = self.moving[pair], self.fixture[pair]
+            if mujoco.mj_geomDistance(model, data, geom, fixture, .012, None) < .012:
+                return model.geom(fixture).name
+        return None
+
+    def gaps(self, data, hand, *, protected_only=False):
         palm = other = np.inf
         lowest = None
         for geom, name, hull in self.hands[hand]:
+            if protected_only and name.startswith(("L_", "R_")) and "thumb" not in name and not name.endswith("hand_base_link"):
+                continue
             points = hull @ data.geom_xmat[geom].reshape(3,3).T + data.geom_xpos[geom]
             idx = np.floor((points[:,:2]-self.origin)/self.cell).astype(int)
             valid = ((idx>=0) & (idx<self.height.shape)).all(axis=1)
@@ -61,16 +90,58 @@ class SlabClearance:
         return palm, other, lowest
 
 
-def plan_contact(gym, grid, hand, xy, surface):
+def _rotation(base, pitch, roll, yaw):
+    cy, sy = np.cos(yaw), np.sin(yaw)
+    cp, sp = np.cos(pitch), np.sin(pitch)
+    cr, sr = np.cos(roll), np.sin(roll)
+    return np.array([[cy,-sy,0],[sy,cy,0],[0,0,1]]) @ np.array([[1,0,0],[0,cp,-sp],[0,sp,cp]]) @ np.array([[cr,0,sr],[0,1,0],[-sr,0,cr]]) @ base
+
+
+def _palm_down_angles(gym, grid, hand):
+    site = gym.palms[hand]
+    local = []
+    for geom, name, hull in grid.hands[hand]:
+        if name.startswith(("L_", "R_")):
+            world = hull @ gym.data.geom_xmat[geom].reshape(3,3).T + gym.data.geom_xpos[geom]
+            vertices = (world-gym.data.site_xpos[site]) @ gym.data.site_xmat[site].reshape(3,3)
+            if name.endswith("hand_base_link"):
+                palm = vertices
+            else:
+                local.extend(vertices)
+    fingers = np.array(local)
+    candidates = []
+    for pitch, roll in itertools.product(np.linspace(-np.pi, np.pi, 12, endpoint=False), repeat=2):
+        vertical = _rotation(gym.orientation[hand], pitch, roll, 0.)[2]
+        lead = (fingers @ vertical).min() - (palm @ vertical).min()
+        if lead > .006:
+            candidates.append((lead, pitch, roll))
+    return [(pitch, roll, yaw) for _, pitch, roll in sorted(candidates, reverse=True)[:12]
+            for yaw in (0., -.9, .9, -2., 2.)]
+
+
+def plan_contact(gym, grid, hand, xy, surface, *, check_hover=False):
     base = gym.orientation[hand]
     best = None
-    for pitch, roll, yaw in itertools.product(
-            (0., -.8, .8, -1.45, 1.45), (0., -.8, .8, -1.45, 1.45), (0., -1.5, 1.5)):
-        cy, sy = np.cos(yaw), np.sin(yaw)
-        cp, sp = np.cos(pitch), np.sin(pitch)
-        cr, sr = np.cos(roll), np.sin(roll)
-        rotation = np.array([[cy,-sy,0],[sy,cy,0],[0,0,1]]) @ np.array([[1,0,0],[0,cp,-sp],[0,sp,cp]]) @ np.array([[cr,0,sr],[0,1,0],[-sr,0,cr]]) @ base
+    angles = itertools.product((0., -.8, .8, -1.45, 1.45),
+                               (0., -.8, .8, -1.45, 1.45), (0., -1.5, 1.5))
+    if check_hover:
+        if hand not in grid.slide_angles:
+            grid.slide_angles[hand] = _palm_down_angles(gym, grid, hand)
+        angles = itertools.chain(grid.slide_angles[hand], angles)
+    for pitch, roll, yaw in angles:
+        rotation = _rotation(base, pitch, roll, yaw)
         gym.ik.qpos[:] = gym.data.qpos
+        hover_error = 0.
+        hover_joints = None
+        if check_hover:
+            for lift in (.16, .105):
+                hover = np.r_[xy, surface+lift]
+                gym.solve_palm(hand, hover, rotation)
+                mujoco.mj_kinematics(gym.model, gym.ik)
+                hover_error = max(hover_error, np.linalg.norm(gym.ik.site_xpos[gym.palms[hand]]-hover))
+            hover_joints = gym.ik.qpos[gym.qpos_addresses[gym.arm[hand]]].copy()
+            if hover_error > .025 or min(grid.gaps(gym.ik, hand)[:2]) < .020:
+                continue
         goal = np.r_[xy, surface+.045]
         gym.solve_palm(hand, goal, rotation)
         mujoco.mj_kinematics(gym.model, gym.ik)
@@ -84,9 +155,35 @@ def plan_contact(gym, grid, hand, xy, surface):
         if not np.isfinite(palm):
             continue
         error = np.linalg.norm(gym.ik.site_xpos[gym.palms[hand]]-goal)
-        cost = 3*max(.010-(other-palm), 0.) + abs(palm+.001) + error
+        cost = 3*max(.010-(other-palm), 0.) + abs(palm+.001) + error + hover_error
         if best is None or cost < best[0]:
             best = cost, rotation, goal[2], dict(palm_gap_mm=round(1000*palm,1),
                 other_gap_mm=round(1000*other,1) if np.isfinite(other) else None,
                 angles_rad=[pitch,roll,yaw], closest_other=link, reach_error_mm=round(1000*error,1))
+            if check_hover:
+                best = (*best, hover_joints)
     return best
+
+
+def choose_slide_patches(gym, grid, points, z, xy, surface, plans):
+    # Vary each palm patch independently along the visible near edge.
+    # A patch can be reachable even when the adjacent wrist or elbow
+    # would hit the overhang first.
+    for hand, side in enumerate((-1, 1)):
+        for span in (.13, .27):
+            x = gym.target[0] + side*span
+            band = np.abs(points[:,0]-x) < .035
+            if band.sum() < 30:
+                continue
+            edge = np.percentile(points[band,1], 4)
+            for inset in (.035, .10):
+                patch = np.array([x, edge+inset])
+                values = z[np.linalg.norm(points-patch, axis=1)<.035]
+                if len(values) < 8:
+                    continue
+                height = np.median(values)
+                plan = plan_contact(gym, grid, hand, patch, height, check_hover=True)
+                if plan is not None and (plans[hand] is None or plan[0] < plans[hand][0]):
+                    plans[hand] = plan
+                    xy[hand] = patch
+                    surface[hand] = height

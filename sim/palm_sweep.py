@@ -4,10 +4,11 @@ import numpy as np
 
 
 from .front_edge_push import _approach_segment
-from .palm_clearance import SlabClearance, plan_contact
+from .palm_slide import execute_slide
+from .palm_clearance import SlabClearance, choose_slide_patches, plan_contact
 
 
-def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clearance=False):
+def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clearance=False, encoder_slide=False):
     if gym.stance != "front":
         raise ValueError("palm-sweep requires the long-side stance")
     gym.peak_hand = np.zeros(2)
@@ -55,8 +56,12 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
         trace.append(row)
         touch_z = surface+.005
         if plan_clearance:
-            grid = SlabClearance(gym, points, z)
-            plans = [plan_contact(gym, grid, h, xy[h], surface[h]) for h in range(2)]
+            grid = SlabClearance(gym, points, z, include_shoulders=encoder_slide,
+                                 pad_cells=1 if encoder_slide else 0)
+            plans = [plan_contact(gym, grid, h, xy[h], surface[h], check_hover=encoder_slide) for h in range(2)]
+            if encoder_slide:
+                choose_slide_patches(gym, grid, points, z, xy, surface, plans)
+                row["patch_xy_m"] = (xy-gym.target).round(3).tolist()
             if any(p is None for p in plans):
                 row["result"] = "palm outside observed slab"
                 break
@@ -92,6 +97,14 @@ def palm_sweep(gym, renderer, budget, trace, *, follow_surface=False, plan_clear
             gym.move(goals, ticks=400, orientation=rotations, increment=.18)
         hover = np.column_stack((xy,surface+.105))
         row["phase"] = "approach"
+        if encoder_slide:
+            joints = np.concatenate([plan[4] for plan in plans])
+            contact_grid = SlabClearance(gym, points, z, include_shoulders=True)
+            execute_slide(gym, grid, contact_grid, hover, joints, center, yaw, target, row)
+            gym.advance(250)
+            if "result" in row:
+                break
+            continue
         if across < -.05 or follow_surface:
             # Clear an overhanging edge before bringing the forearms over it.
             high = gym.data.site_xpos[gym.palms].copy()

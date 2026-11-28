@@ -179,7 +179,7 @@ class FrontGym(G1Scene):
                 command[arm] = self.ik.qpos[self.qpos_addresses[arm]]
         return self.move_joints(command, ticks, increment=increment, error_limit=error_limit)
 
-    def move_joints(self, command, ticks, *, increment=None, error_limit=None):
+    def move_joints(self, command, ticks, *, increment=None, error_limit=None, slab_impulse=None):
         start = self.data.ctrl.copy()
         if increment is not None:
             command = start + np.clip(command-start, -increment, increment)
@@ -213,6 +213,12 @@ class FrontGym(G1Scene):
                             if hand in self.hand_geoms[side]:
                                 mujoco.mj_contactForce(self.model, self.data, i, wrench)
                                 load[side] += wrench[0]
+                                if slab_impulse is not None:
+                                    # MuJoCo reports the force on geom two. Keep the
+                                    # signed world impulse received by the insulation.
+                                    force = contact.frame.reshape(3,3).T @ wrench[:3]
+                                    weight = min(5, ticks-t) * self.model.opt.timestep
+                                    slab_impulse[side] += weight * (force if b in self.slab_geoms else -force)
                     elif ((a in self.robot_geoms and b in self.tray_geoms) or
                           (b in self.robot_geoms and a in self.tray_geoms)):
                         mujoco.mj_contactForce(self.model,self.data,i,wrench)
