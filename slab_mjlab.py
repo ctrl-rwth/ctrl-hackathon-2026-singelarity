@@ -144,14 +144,14 @@ class SlabBatch:
     def __init__(self, num_envs=4096, device="cuda:0", stance="front", horizon=10, noise=True, rim_height=0.798,
                  seed=0, pool_size=None, nconmax=256, njmax=1800, solver=None, arm_reach=None, arm_reach_both=None,
                  push_only=False, no_away=False, filled_tray=False, with_history=False, bimanual=False,
-                 ready_reward=False):
+                 ready_reward=False, pull_back=False):
         import inspect
         from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
         self.cpu = cpu = se.SlabEnv(stance, rim_height, horizon, noise,
                                     filled_tray=filled_tray, with_history=with_history, bimanual=bimanual)
         model = cpu.model
-        self.bimanual, self.ready_reward = bimanual, ready_reward
+        self.bimanual, self.ready_reward, self.pull_back = bimanual, ready_reward, pull_back
         self.num_envs, self.num_actions, self.max_episode_length = num_envs, (5 if bimanual else 4), horizon
         self.device, self.stance, self.horizon, self.noise = torch.device(device), stance, horizon, noise
         self.push_only, self.no_away = push_only, no_away
@@ -305,6 +305,8 @@ class SlabBatch:
         wide = 1.6 if self.stance != "front" else 1.0
         if self.filled_tray:
             cases = ("seam",)
+        elif self.pull_back:
+            cases = ("diagonal", "toward", "along", "pull")
         else:
             cases = ("diagonal", "toward", "along") if self.no_away else CASES
         out = np.zeros((count, 7))
@@ -315,6 +317,9 @@ class SlabBatch:
             yaw = sign[0] * np.radians(self.rng.uniform(0, 6))
             if kind == "seam":
                 offset[1] = self.rng.uniform(0.18, 0.34)
+            elif kind == "pull":
+                offset[0] = sign[1] * self.rng.uniform(0.02, 0.18)
+                offset[1] = self.rng.uniform(0.005, 0.055)
             elif kind == "diagonal":
                 yaw = sign[0] * np.radians(self.rng.uniform(10, 30 * wide))
             elif kind == "toward":
@@ -481,7 +486,7 @@ class SlabBatch:
         broken = ~(torch.isfinite(self.sim.data.qpos).all(1) & torch.isfinite(self.sim.data.qvel).all(1))
         outcome = torch.where(broken, 0, self._outcome())
         offset, yaw = self._pose()
-        aligned = (offset[:, 0].abs() <= 0.025) & (yaw.abs() <= math.radians(3.5)) & (offset[:, 1] >= -0.04) & (offset[:, 1] <= 0.015)
+        aligned = (offset[:, 0].abs() <= 0.020) & (yaw.abs() <= math.radians(3.0)) & (offset[:, 1] >= -0.04) & (offset[:, 1] <= 0.005)
         ready_win = (self.ready_reward and (outcome == 0) & aligned & ~broken) if self.ready_reward else torch.zeros_like(broken)
         reward = before - self._error(offset, yaw) - 0.02 - 0.1 * (~valid).float() + self.reward_of[outcome] + 3.5 * ready_win.float()
         reward = torch.where(broken, 0.0, reward)
@@ -602,7 +607,7 @@ def train(args):
                       arm_reach=args.arm_reach, arm_reach_both=args.arm_reach_both,
                       push_only=args.push_only, no_away=args.no_away,
                       filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
-                      ready_reward=args.ready_reward)
+                      ready_reward=args.ready_reward, pull_back=args.pull_back)
     if args.amp_demos:
         from tools.reference_motion import AMPWrapper
         batch = AMPWrapper(batch, args.amp_demos, style_weight=args.amp_weight,
@@ -622,7 +627,7 @@ def evaluate(args):
                       arm_reach=args.arm_reach, arm_reach_both=args.arm_reach_both,
                       push_only=args.push_only, no_away=args.no_away,
                       filled_tray=args.filled_tray, with_history=args.with_history, bimanual=args.bimanual,
-                      ready_reward=args.ready_reward)
+                      ready_reward=args.ready_reward, pull_back=args.pull_back)
     if args.checkpoint:
         from rsl_rl.runners import OnPolicyRunner
         runner = OnPolicyRunner(batch, runner_cfg(args), None, device=args.device)
@@ -736,6 +741,7 @@ def main():
     parser.add_argument("--arm-reach-both", help="Two-hand no-waist-twist reach table for --bimanual sweeps")
     parser.add_argument("--horizon", type=int, default=10, help="Max sweeps per episode")
     parser.add_argument("--ready-reward", action="store_true", help="Award +3.5 terminal success when aligned in ready_to_press while on top")
+    parser.add_argument("--pull-back", action="store_true", help="Include 25%% slightly-far (across +0.5..+5.5cm) starts to train top-drag pull-back")
     parser.add_argument("--push-only", action="store_true", help="Disallow top drags (side pushes only)")
     parser.add_argument("--no-away", action="store_true", help="Exclude unreachable 'away' starts from front-stance training")
     parser.add_argument("--filled-tray", action="store_true", help="Scenario 2: fill far tray with installed batt and start across the seam")
