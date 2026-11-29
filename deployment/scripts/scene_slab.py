@@ -10,7 +10,7 @@ Per clip (camera static within a clip):
   slab         same as scripts/replay_fused.py: rim levelling, 1 cm height map, known-size block fit
                (1.21 x 0.5175 x 0.116), per frame -> top vs rim, offset, yaw, tilt over time.
 Needs the gmcam code for reading the rrd rows and the rectification maps: ~/Documents/hackathon/gm461/gmcam,
-or set GMCAM_DIR. See scripts/README.md.
+or set GMCAM_DIR. See docs/slab-tracking.md.
 """
 import argparse
 import csv
