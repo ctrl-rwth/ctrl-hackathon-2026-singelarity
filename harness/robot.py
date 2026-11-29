@@ -12,6 +12,7 @@ import io
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -99,8 +100,10 @@ class RobotPrimitives:
         cmd = [PYTHON, "press.py", command, *(["--robot", self.robot] if self.robot else []), *self.common, *args]
         print("$ " + " ".join(shlex.quote(c) for c in cmd), flush=True)
         # stdin stays the operator's terminal (prompts are answered there); stdout is relayed live and kept
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)   # Ctrl-C is press.py's (safe stop), not ours
         proc = subprocess.Popen(cmd, cwd=PRESS_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                                env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         text = bytearray()
         while True:
             chunk = os.read(proc.stdout.fileno(), 4096)
@@ -110,6 +113,7 @@ class RobotPrimitives:
             sys.stdout.buffer.write(chunk)
             sys.stdout.flush()
         code = proc.wait()
+        signal.signal(signal.SIGINT, previous)
         new = sorted(set((PRESS_DIR / "runs").glob(f"*-{command}-{kind}.json")) - before)
         run = json.loads(new[-1].read_text()) if new else {}
         run["_stdout"] = text.decode(errors="replace")
@@ -120,7 +124,12 @@ class RobotPrimitives:
         before = set((PRESS_DIR / "runs").glob(f"*-grip-{kind}.json"))
         cmd = [PYTHON, "grip.py", *args, *(["--robot", self.robot] if self.robot else []), *self.common]
         print("$ " + " ".join(shlex.quote(c) for c in cmd), flush=True)
-        code = subprocess.call(cmd, cwd=PRESS_DIR)            # grip.py asks the operator (nudge, grip, slab moved)
+        # Ctrl-C belongs to grip.py (it opens the hand and backs out); the harness must not die under it
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            code = subprocess.call(cmd, cwd=PRESS_DIR)        # grip.py asks the operator (nudge, grip, slab moved)
+        finally:
+            signal.signal(signal.SIGINT, previous)
         new = sorted(set((PRESS_DIR / "runs").glob(f"*-grip-{kind}.json")) - before)
         return code, (json.loads(new[-1].read_text()) if new else {})
 
