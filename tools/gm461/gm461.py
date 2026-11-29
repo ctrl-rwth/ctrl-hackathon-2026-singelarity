@@ -135,7 +135,16 @@ class Camera(threading.Thread):
             self.proc.kill()
 
 
-def camera_pose(rgb_bgr, calib):
+def rgb_K(calib, width):
+    """The colour camera matrix for an image `width` pixels wide (calibration is for IntrinsicWidth, 1280; on 29 Nov
+    the camera sent 640x480 colour, and the full-size matrix put the box twice as far away)."""
+    tex = calib["sources"]["Texture"]
+    K = np.array(tex["Intrinsic"], float).reshape(3, 3).copy()
+    K[:2] *= width / float(tex.get("IntrinsicWidth") or width)
+    return K
+
+
+def camera_pose(rgb_bgr, calib, depth=None):
     """T_box_rgb from all visible tags in one PnP; also the detections (id -> 4x2 pixel corners)."""
     dictionary, corners3d = tag_corners()
     det = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary)), cv2.aruco.DetectorParameters())
@@ -145,19 +154,90 @@ def camera_pose(rgb_bgr, calib):
     if len(seen) < 2:
         return None, seen
     tex = calib["sources"]["Texture"]
-    K = np.array(tex["Intrinsic"]).reshape(3, 3)
+    K = rgb_K(calib, rgb_bgr.shape[1])
     dist = np.array(tex["Distortion"] or [0] * 5, float)
-    obj = np.vstack([corners3d[i] for i in seen]).astype(np.float64)
-    img = np.vstack([seen[i] for i in seen]).astype(np.float64)
-    ok, rvec, tvec = cv2.solvePnP(obj, img, K, dist, flags=cv2.SOLVEPNP_SQPNP)
-    if not ok:
+    # Tags on one flat face leave the tilt ambiguous (two poses fit the image about equally well, 29 Nov: the box
+    # came out ~1 m too far and tilted). The depth image measures the tag corners in 3D, which settles it.
+    measured = {}
+    if depth is not None:
+        pts = depth_to_box(depth, calib, np.eye(4), step=1)              # points in the colour camera's frame
+        pts = pts[pts[:, 2] > 0.2]
+        uv, _ = cv2.projectPoints(pts, np.zeros(3), np.zeros(3), K, dist)
+        uv = uv.reshape(-1, 2)
+        for i, c in seen.items():
+            centre = c.mean(axis=0)
+            for k, corner in enumerate(c):
+                target = corner + 0.15 * (centre - corner)              # just inside the black square: on the face
+                near = np.linalg.norm(uv - target, axis=1) < 4.0
+                if near.sum() >= 3:
+                    measured[(i, k)] = np.median(pts[near], axis=0)
+
+    def depth_error(ids, rvec, tvec):
+        R, _ = cv2.Rodrigues(rvec)
+        errs = [np.linalg.norm(R @ corners3d[i][k] + tvec.ravel() - measured[(i, k)])
+                for i in ids for k in range(4) if (i, k) in measured]
+        return float(np.median(errs)) if errs else None
+
+    def kabsch(ids):
+        pairs = [(corners3d[i][k], measured[(i, k)]) for i in ids for k in range(4) if (i, k) in measured]
+        if len(pairs) < 4:
+            return None
+        A, B = np.array([p[0] for p in pairs], float), np.array([p[1] for p in pairs], float)
+        ca, cb = A.mean(0), B.mean(0)
+        U, _, Vt = np.linalg.svd((A - ca).T @ (B - cb))
+        D = np.diag([1, 1, np.sign(np.linalg.det(Vt.T @ U.T))])
+        R = Vt.T @ D @ U.T
+        return cv2.Rodrigues(R)[0], (cb - R @ ca).reshape(3, 1)
+
+    def fit(ids):
+        obj = np.vstack([corners3d[i] for i in ids]).astype(np.float64)
+        img = np.vstack([seen[i] for i in ids]).astype(np.float64)
+        starts = []
+        ok, rvec, tvec = cv2.solvePnP(obj, img, K, dist, flags=cv2.SOLVEPNP_SQPNP)
+        if ok:
+            starts.append((rvec, tvec))
+        guess = kabsch(ids)
+        if guess is not None:
+            starts.append(guess)
+        best = (np.inf, None)
+        for rvec, tvec in starts:
+            ok, rvec, tvec = cv2.solvePnP(obj, img, K, dist, rvec.copy(), tvec.copy(), useExtrinsicGuess=True,
+                                          flags=cv2.SOLVEPNP_ITERATIVE)
+            reproj, _ = cv2.projectPoints(obj, rvec, tvec, K, dist)
+            err = float(np.sqrt(np.mean(np.sum((reproj.reshape(-1, 2) - img) ** 2, axis=1))))
+            derr = depth_error(ids, rvec, tvec)
+            # with depth: a pose more than 5 cm off the measured corners loses to one that agrees, at similar pixels
+            score = err + (0.0 if derr is None else 100.0 * max(derr - 0.05, 0.0))
+            if score < best[0]:
+                best = (score, (rvec, tvec), err, derr)
+        if best[1] is None:
+            return np.inf, None
+        fit.depth_err[ids] = best[3]
+        return best[2], best[1]
+    fit.depth_err = {}
+
+    # Markers with the same IDs elsewhere (the floor markers for the robot's localisation) do not fit the box:
+    # use the largest set of tags that agrees (reprojection under 3 px), the best-fitting one among equals.
+    from itertools import combinations
+    best = None
+    for size in range(len(seen), 1, -1):
+        for ids in combinations(sorted(seen), size):
+            err, pose = fit(ids)
+            if pose is not None and (best is None or err < best[0]):
+                best = (err, pose, ids)
+        if best is not None and best[0] < 3.0:
+            break
+    if best is None:
         return None, seen
-    ok, rvec, tvec = cv2.solvePnP(obj, img, K, dist, rvec, tvec, useExtrinsicGuess=True, flags=cv2.SOLVEPNP_ITERATIVE)
+    err, (rvec, tvec), used = best
     R, _ = cv2.Rodrigues(rvec)
     T_rgb_box = np.eye(4); T_rgb_box[:3, :3], T_rgb_box[:3, 3] = R, tvec.ravel()
-    reproj, _ = cv2.projectPoints(obj, rvec, tvec, K, dist)
-    err = float(np.sqrt(np.mean(np.sum((reproj.reshape(-1, 2) - img) ** 2, axis=1))))
-    return {"T_box_rgb": np.linalg.inv(T_rgb_box), "tags": sorted(seen), "reproj_px": err}, seen
+    ignored = sorted(set(seen) - set(used))
+    seen = {i: seen[i] for i in used}
+    derr = fit.depth_err.get(used)
+    return {"T_box_rgb": np.linalg.inv(T_rgb_box), "tags": sorted(used), "ignored_tags": ignored, "reproj_px": err,
+            "depth_check_cm": None if derr is None else round(100 * derr, 1)}, seen
+
 
 
 def depth_to_box(depth, calib, T_box_rgb, step=1):
@@ -262,14 +342,15 @@ def box_lines():
 
 def measure(cam, along):
     calib, depth, rgb = cam.latest()
-    pose, seen = camera_pose(rgb, calib)
+    pose, seen = camera_pose(rgb, calib, depth)
     if pose is None:
         return {"error": f"need 2+ tags, saw {sorted(seen)}"}, calib, depth, rgb, seen, None
     pts = depth_to_box(depth, calib, pose["T_box_rgb"])
     xs, ys, grid = height_map(pts)
     edge = near_edge(xs, ys, grid, along)
     rim = grid[(np.abs(xs - OUTER[0] / 2) < 0.5)][:, (ys > 0.005) & (ys < 0.045)]
-    out = {"tags": pose["tags"], "reproj_px": round(pose["reproj_px"], 2),
+    out = {"tags": pose["tags"], "ignored_tags": pose.get("ignored_tags", []), "reproj_px": round(pose["reproj_px"], 2),
+           "depth_check_cm": pose.get("depth_check_cm"),
            "camera_box_m": np.round(pose["T_box_rgb"][:3, 3], 3).tolist(),
            "near_rim_reads_cm": round(100 * float(np.nanmedian(rim)), 1) if np.isfinite(rim).any() else None, **edge,
            "slab": slab_state(xs, ys, grid)}
@@ -325,7 +406,7 @@ def live(args):
                     rr.log("/box/edge", rr.Clear(recursive=False))
             if extra is not None:                                 # the measurement drawn into the colour frame, saved for checking
                 tex = calib["sources"]["Texture"]
-                K = np.array(tex["Intrinsic"]).reshape(3, 3); dist = np.array(tex["Distortion"] or [0] * 5, float)
+                K = rgb_K(calib, rgb.shape[1]); dist = np.array(tex["Distortion"] or [0] * 5, float)
                 T_rgb_box = np.linalg.inv(extra[4]["T_box_rgb"])
                 rvec, _ = cv2.Rodrigues(T_rgb_box[:3, :3])
                 def draw(points, colour, closed=False):
