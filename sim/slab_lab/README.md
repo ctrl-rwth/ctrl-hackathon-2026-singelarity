@@ -62,7 +62,31 @@ MuJoCo 4. Needs the organizers' model next to the repo (`../ctrl-hackathon-2026`
   whether the real robot allows that is unverified.
 - Reach with both hands at a 20 cm standoff: inward -6..+14 cm, 0..13 cm above the rim.
 
+## Pull in the real tray (29 Nov, pitch clips)
+The slab lies a bit too far from the robot: far edge up on the far rim, near side down in the cavity. The G1 grips
+the near edge the way the human demos do (booth_03 / booth_06: fingers hooked over the near top corner) and pulls it
+towards itself; the far edge comes off the rim and the slab drops in. Clips in `assets/previews/slab_lab/`.
+
+```bash
+.venv-mj4/bin/python -m sim.slab_lab.tray_pull --thickness 0.116 --across-cm 7 --width-clearance 0.015 \
+    --standoff 0.28 --tray-mu 0.3 --wool-mu 0.3 --hand-mu 2 --thumb-first --thumb-close 0.6 --curl 1.2 \
+    --back-off 0.05 --h-offset 0.062 --reach -0.015 --pull 0.08 --gain 8 --lift-in-pull 0.02 --view top \
+    --no-probe --video runs/videos/tray_far7.mp4          # slab moves 5.5 cm towards the robot and drops in
+```
+- TEST settings, not realistic: low tray / wool friction (0.3), hand friction 2, slab 1.5 cm narrower than the
+  cavity (the flex vertex radius makes it collide 8 mm wider than modelled, so it could never drop in otherwise).
+- Full batt (11.6 cm) only: with the half batt the near edge rests on the cavity floor 5.7 cm below the rim, out of
+  reach of the palm-down hands (forearm meets the near rail). `tray_scoop.py` tried fingers-down; never seated.
+- Most of the travel comes from the close (fingers hooking the corner drag it ~4 cm), the pull adds the rest.
+- More than ~7 cm onto the far rim needs a second grip-and-pull stroke (not built).
+- `--start-ready` starts the video with the hands already open in front of the edge.
+- With the slab too close (near edge over the near rim, `--across-cm -9`) the same pinch pulls it out 4 cm; a push
+  with the pinch grasp stalls (wrists twist around the gripped edge).
+
 ## Files
+- `tray_pull.py`  real tray geometry + soft slab: edge measurement, pinch / claw / press-after, test friction flags.
+- `tray_scoop.py` fingers-down scoop under the near edge (experiment, never seated).
+- `rerun_pull.py` records a pull to rerun (`--tray` for the tray scene); `view.py` MuJoCo viewer at a grasp stage.
 - `robot_pull.py`, `pull_sweep.py`  G1 pull primitives on the soft slab and a parallel parameter sweep.
 - `sandwich.py`  model builder + tests (`bottle`, `droop`, `press_drag`), CLI `calibrate | grip | both`, `--sweep`.
 - `fit.py`       random search over core/skin stiffness against the targets, parallel over CPU cores.

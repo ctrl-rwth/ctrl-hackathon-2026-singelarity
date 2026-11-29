@@ -59,6 +59,14 @@ def make_scene(cfg, p, edge_inward, table_up=0.0, table_front=None):
     return scene
 
 
+def set_hand_friction(sim, mu):
+    """Sliding friction of every hand geom (model: 1.0). Contact uses the max of the two surfaces."""
+    m = sim.robot.model
+    for i in range(m.ngeom):
+        if m.body(m.geom_bodyid[i]).name[:2] in ("L_", "R_"):
+            m.geom_friction[i, 0] = mu
+
+
 class SoftSlabSim(TnijdamPrimitives):
     """Same attributes as TnijdamPrimitives (so sim.grasp helpers, video and snapshots work), soft slab scene."""
 
@@ -117,7 +125,7 @@ def pull(sim, a):
     stiff[g.SIDES["right"]] = a.gain
     rng = np.random.default_rng(0)
     ready = sim.layout["transit"][-1].copy()
-    top = S.T                                             # slab top above the table (= rim height)
+    top = getattr(a, "top", None) or S.T                 # slab top above the rim reference at the grip line
     grip_in = a.edge + a.inset
     res = {"args": vars(a).copy()}
     res["args"].pop("video", None)
@@ -191,6 +199,10 @@ def pinch_pull(sim, a):
     res = {"args": {k: v for k, v in vars(a).items() if k != "video"}}
     aih = lambda inward, h: ((+a.x, inward, h), (-a.x, inward, h))   # noqa: E731
     c0 = sim.slab().mean(axis=0).copy()
+    res["stages_cm"] = {}
+
+    def mark(stage):                       # slab centroid shift along the pull axis since the start, cm (+ = away)
+        res["stages_cm"][stage] = round(100 * float(sim.slab().mean(axis=0)[0] - c0[0]), 1)
     try:
         sim.caption = "1. open hands, thumbs down, in front of the edge"
         _set_fingers(sim, "both", 0.0, thumb_pitch=a.thumb_open, thumb_yaw=a.thumb_yaw, hold_s=0.3, gain=soft)
@@ -200,19 +212,28 @@ def pinch_pull(sim, a):
             return {**res, "error": "no IK above the pre-grasp"}
         route = sim.checker.route(ready, q0, slab=False) or [q0]
         player.move(route, label="above", speed=cfg.speed, gain=soft, settle=0.2)
+        mark("above")
+        if getattr(a, "on_ready", None):          # e.g. start the video here: hands already open in front of the slab
+            a.on_ready()
         l1, r1 = aih(pre_in, mid)
         path, f1 = _line_pair(sim, route[-1], l0, l1, r0, r1, rng)
         if path:
             player.move(path, label="down", speed=cfg.press_speed, gain=stiff, settle=0.2)
+            mark("down")
         q = path[-1] if path else route[-1]
         sim.caption = "2. forward: fingers over the top, thumb under the edge"
         l2, r2 = aih(grip_in, mid)
         path, f2 = _line_pair(sim, q, l1, l2, r1, r2, rng, step=0.008)
         if path:
             player.move(path, label="forward", speed=cfg.press_speed, gain=stiff, settle=0.2)
+            mark("forward")
             q = path[-1]
         sim.caption = "3. close: squeeze the edge"
+        if getattr(a, "thumb_first", False):      # thumb does the work: it comes up under the edge first and lifts it
+            _set_fingers(sim, "both", 0.0, thumb_pitch=a.thumb_close, thumb_yaw=a.thumb_yaw, hold_s=0.4, gain=stiff)
+            mark("thumb_up")                      # into the still-open fingers, which then only close down onto it
         _set_fingers(sim, "both", a.curl, thumb_pitch=a.thumb_close, thumb_yaw=a.thumb_yaw, hold_s=0.6, gain=stiff)
+        mark("close")
         res["close"] = {"down": round(f1, 2), "forward": round(f2, 2), "contact_N": sim.hand_slab_force()}
         sim.caption = f"4. pull {100 * a.pull:.0f} cm towards the robot"
         l3, r3 = aih(grip_in - a.pull, mid + a.lift_in_pull)
@@ -220,27 +241,40 @@ def pinch_pull(sim, a):
         c1 = sim.slab().mean(axis=0).copy()
         h1 = np.mean([sim.hand.contact(sd, sim.robot.state()[0])[0] for sd in ("left", "right")], axis=0)
         if path:
-            player.move(path, label="pull", speed=cfg.press_speed * a.pull_speed, gain=stiff, settle=0.4)
+            limit = player.error_limit
+            if a.pull < 0:                     # push: the slab resists the wrists more than a pull; allow more lag
+                player.error_limit = max(limit, getattr(a, "push_error_limit", 0.6))
+            try:
+                player.move(path, label="pull" if a.pull > 0 else "push", speed=cfg.press_speed * a.pull_speed,
+                            gain=stiff, settle=0.4)
+            finally:
+                player.error_limit = limit
+            mark("pull" if a.pull > 0 else "push")
             q = path[-1]
         c2 = sim.slab().mean(axis=0).copy()
         h2 = np.mean([sim.hand.contact(sd, sim.robot.state()[0])[0] for sd in ("left", "right")], axis=0)
         hand_dx, slab_dx = float(h2[0] - h1[0]), float(c2[0] - c1[0])
         res["pull"] = {"covered": round(f3, 2), "hand_cm": round(100 * hand_dx, 1), "slab_cm": round(100 * slab_dx, 1),
+                       "hand_dz_cm": round(100 * float(h2[2] - h1[2]), 1),      # actual height change of the hands in the pull
                        "grip": round(slab_dx / hand_dx, 2) if abs(hand_dx) > 0.005 else None, "contact_N": sim.hand_slab_force()}
-        sim.caption = "5. open and back"
-        _set_fingers(sim, "both", 0.0, thumb_pitch=a.thumb_open, thumb_yaw=a.thumb_yaw, hold_s=0.4, gain=soft)
-        l4, r4 = aih(max(grip_in - a.pull - 0.03, -0.06), mid + a.lift_in_pull)
+        sim.caption = "5. release: thumb off, lift straight up, then open"
+        if a.release == "flick":                              # old: open everything in place (flicks the slab away)
+            _set_fingers(sim, "both", 0.0, thumb_pitch=a.thumb_open, thumb_yaw=a.thumb_yaw, hold_s=0.4, gain=soft)
+            mark("open")
+        else:
+            _set_fingers(sim, "both", a.curl, thumb_pitch=a.thumb_open, thumb_yaw=0.2, hold_s=0.4, gain=stiff)   # thumb away
+            mark("thumb_off")
+        l4, r4 = aih(grip_in - a.pull, mid + 0.05)           # straight up, clear of the slab top
         path, _ = _line_pair(sim, q, l3, l4, r3, r4, rng)
         if path:
-            player.move(path, label="retreat", speed=cfg.press_speed, gain=soft, settle=0.1)
+            player.move(path, label="lift", speed=cfg.press_speed, gain=stiff, settle=0.2)
+            mark("lift")
             q = path[-1]
-        l5, r5 = aih(l4[1], mid + 0.05)                      # lift clear of the slab before the route back
-        path, _ = _line_pair(sim, q, l4, l5, r4, r5, rng)
-        if path:
-            player.move(path, label="lift", speed=cfg.speed, gain=soft, settle=0.1)
-            q = path[-1]
+        _set_fingers(sim, "both", 0.1, thumb_pitch=0.0, thumb_yaw=0.2, hold_s=0.3, gain=soft)
+        mark("open_above")
         back = sim.checker.route(q, ready, slab=False) or [ready]
         player.move(back, label="back", speed=cfg.speed, gain=soft, settle=0.3)
+        mark("back")
     except g.Abort as exc:
         res["abort"] = str(exc)[:140]
     c3 = sim.slab().mean(axis=0)
@@ -267,23 +301,34 @@ def main():
     ap.add_argument("--gain", type=float, default=4.0)
     ap.add_argument("--press-gain", type=float, default=4.0, help="arm gain multiplier while pressing in (1 = teleop-soft)")
     ap.add_argument("--pinch", action="store_true", help="edge pinch-pull instead of press-and-drag on top")
-    ap.add_argument("--thickness", type=float, default=None, help="slab thickness (m); default full 0.116")
+    ap.add_argument("--thickness", type=float, default=0.058,
+                    help="slab thickness (m). Default 0.058: the batt cut in half through its thickness (29 Nov); full batt 0.116")
     ap.add_argument("--table-up", type=float, default=0.0, help="table top above the rim reference (m)")
     ap.add_argument("--table-front", type=float, default=None, help="table front edge, tray-frame inward (m)")
     ap.add_argument("--back-off", type=float, default=0.10, help="pinch: pre-grasp this far in front of the edge")
     ap.add_argument("--reach", type=float, default=0.0, help="pinch: commanded point ends this far past the edge")
     ap.add_argument("--h-offset", type=float, default=0.0, help="pinch: commanded height relative to the slab mid-thickness")
+    ap.add_argument("--hand-mu", type=float, default=None, help="hand geom friction (model 1.0)")
+    ap.add_argument("--release", default="lift", choices=["lift", "flick"], help="pinch: how to let go")
     ap.add_argument("--thumb-open", type=float, default=0.0)
     ap.add_argument("--thumb-close", type=float, default=0.5)
+    ap.add_argument("--thumb-first", action="store_true", help="pinch: close the thumb under the edge before the fingers")
     ap.add_argument("--video", default="runs/videos/robot_soft_pull.mp4")
     ap.add_argument("--no-video", action="store_true")
+    ap.add_argument("--closeup", action="store_true", help="video: side view at the right hand")
     a = ap.parse_args()
-    if a.thickness:
-        S.MASS, S.T = S.MASS * a.thickness / S.T, a.thickness          # e.g. a batt cut in half
+    if a.thickness and abs(a.thickness - S.T) > 1e-6:
+        S.MASS, S.T = S.MASS * a.thickness / S.T, a.thickness          # mass scales with thickness (same wool)
     sim = SoftSlabSim(edge_inward=a.edge, table_up=a.table_up, table_front=a.table_front)
+    if a.hand_mu:
+        set_hand_friction(sim, a.hand_mu)
     if not a.no_video:
-        sim.start_video(a.video, distance=1.9, azimuth=215, elevation=-28,
-                        lookat=(sim.cfg.standoff + 0.2, 0.0, sim.cfg.rim_height + 0.05))
+        if a.closeup:      # side view along the slab edge, at the right hand
+            sim.start_video(a.video, distance=0.75, azimuth=90, elevation=-4,
+                            lookat=(sim.cfg.standoff + 0.12, -a.x, sim.cfg.rim_height + a.table_up + 0.04))
+        else:
+            sim.start_video(a.video, distance=1.9, azimuth=215, elevation=-28,
+                            lookat=(sim.cfg.standoff + 0.2, 0.0, sim.cfg.rim_height + 0.05))
     res = pinch_pull(sim, a) if a.pinch else pull(sim, a)
     sim.close()
     print(json.dumps(res, indent=1, default=str))
