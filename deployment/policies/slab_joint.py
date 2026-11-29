@@ -116,7 +116,7 @@ class SlabJointPolicy:
         rim_height: float = 0.798,
         pose_file: str | Path | None = None,
     ):
-        self.checkpoint_path = Path(checkpoint) if checkpoint else (REPO / "runs/half_fleet/half_press_s2_best.npz")
+        self.checkpoint_path = Path(checkpoint) if checkpoint else (REPO / "runs/half_fleet/dr350_press_best.npz")
         self.max_dq_rad_s = float(max_dq_rad_s)
         self.standoff = float(standoff)
         self.rim_height = float(rim_height)
