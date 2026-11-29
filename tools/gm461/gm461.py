@@ -229,7 +229,12 @@ def live(args):
     import rerun as rr
     import rerun.blueprint as rrb
     cam = Camera(args.ip)
-    rr.init("gm461 live", spawn=True)
+    rr.init("gm461 live")
+    record = Path(args.out) / f"{time.strftime('%Y%m%dT%H%M%S')}-gm461-live.rrd"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    rr.spawn(connect=False)                                    # a viewer, plus a file with everything shown
+    rr.set_sinks(rr.GrpcSink(), rr.FileSink(str(record)))
+    print(f"recording to {record}", flush=True)
     rr.send_blueprint(rrb.Blueprint(rrb.Horizontal(
         rrb.Spatial3DView(origin="/box", name="box frame: depth points, tray, slab edge"),
         rrb.Vertical(rrb.Spatial2DView(origin="/camera/rgb", name="colour + tags"),

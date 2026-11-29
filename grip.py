@@ -165,6 +165,7 @@ def parse(argv):
     parser.add_argument("--edge-top", type=float, default=None, help="edge grasp: the slab's top at its near edge, metres above the rim")
     parser.add_argument("--approach", type=float, default=0.08, help="edge grasp: palm point this far in front of the edge on the way down")
     parser.add_argument("--insert", type=float, default=0.04, help="edge grasp: palm point this far past the edge after moving in")
+    parser.add_argument("--in-limit", type=float, default=12.0, help="edge grasp: stop moving in when the slab pushes back this hard, N")
     parser.add_argument("--palm-gap", type=float, default=0.01, help="edge grasp: palm this far above the slab's top while moving in")
     parser.add_argument("--press", type=float, default=8.0, help="downward force that ends the descent (on the slab), N")
     parser.add_argument("--distance", type=float, default=-0.08, help="metres to move along the tray's depth while gripping; "
@@ -330,7 +331,7 @@ def main(argv=None):
                 if len(zero_f) < 10:
                     zero_f.append(f)
                     return 0.0, False
-                return f - float(np.median(zero_f)), f - float(np.median(zero_f)) > 25.0
+                return f - float(np.median(zero_f)), f - float(np.median(zero_f)) > args.in_limit
             moved_in = player.move(forward, label=f"in {side}", speed=cfg.press_speed, gain=soft, guard=pushing_in, settle=0.3)
             result[f"{side}_moved_in_cm"] = round(100 * float((palm.contact(side, robot.state()[0])[0] - start) @ inward_dir), 1)
             result[f"{side}_stopped_moving_in"] = moved_in == "guard"
