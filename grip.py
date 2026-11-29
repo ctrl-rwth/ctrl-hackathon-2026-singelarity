@@ -372,8 +372,9 @@ def main(argv=None):
             moved_in = player.move(forward, label=f"in {side}", speed=cfg.press_speed, gain=soft, guard=pushing_in, settle=0.3)
             result[f"{side}_moved_in_cm"] = round(100 * float((palm.contact(side, robot.state()[0])[0] - start) @ inward_dir), 1)
             result[f"{side}_stopped_moving_in"] = moved_in == "guard"
-        while True:                                        # pulls: grip, pull; on 'a' reopen, nudge in, pull again
-            while True:                                        # nudge, grip; on 'r' reopen and nudge again
+        again = False                                      # 'a' after a pull: keep the hand closed and pull again
+        while True:                                        # pulls: grip, pull; on 'a' pull again without letting go
+            while not again:                                   # nudge, grip; on 'r' reopen and nudge again
                 while edge and on_robot:                               # nudge in/out until the operator is happy
                     typed = input("Edge grasp: is the slab's edge in the palm, on the thumb? Enter to close the fingers, a number "
                                   "(cm, e.g. +2 or -1) to move the hand(s) that much further in first, h-3 / h+1 to lower / raise, Ctrl-C to go back and stop. ")
@@ -436,7 +437,7 @@ def main(argv=None):
             moves, pose = [], player.target.copy()
             for side in sides:                                     # both arms move together: plan them on one pose list
                 start = palm.contact(side, pose)[0]
-                knots = line_knots(palm, checker, side, pose, start, direction * abs(args.distance) + np.array([0, 0, args.pull_lift]), cfg, args,
+                knots = line_knots(palm, checker, side, pose, start, direction * abs(args.distance) + np.array([0, 0, 0.0 if again else args.pull_lift]), cfg, args,
                                    fingers_up=args.pull_fingers_up, trays=not result.get("height_nudges_cm"))
                 moves.append(knots)
             count = min(len(k) for k in moves)
@@ -483,21 +484,11 @@ def main(argv=None):
                                                                          "peak_holding_back_n")})
             if not (edge and on_robot):
                 break
-            typed = input("Pull again? 'a' = open the fingers, nudge the hand back in to the edge, grip and pull again; "
+            typed = input("Pull again? 'a' = keep the hand closed and pull again (no further lift); "
                           "Enter = open the fingers and lift. ")
             if typed.strip().lower() != "a":
                 break
-            ramp(player, hands, log, sides, goal, OPEN, 1.0, "reopen for another pull", gain=soft)
-            # the pull lifted the hand; let go, the edge drops back: come down by the lift so the next grip meets it
-            # (29 Nov: repeated pulls without this closed above the edge and only moved the slab part of the way)
-            if args.pull_lift > 0:
-                pose = player.target.copy()
-                for side in sides:
-                    knots = line_knots(palm, checker, side, pose, palm.contact(side, pose)[0], np.array([0.0, 0.0, -args.pull_lift]),
-                                       cfg, args, step=0.005, trays=False)
-                    if knots:
-                        pose = knots[-1]
-                player.move([pose], label="down to the edge again", speed=cfg.press_speed, gain=soft)
+            again = True
             result.pop("slab_moved_cm", None)
         pause("Next: the fingers open and the hand(s) lift.")
         ramp(player, hands, log, sides, goal, OPEN, 1.0, "open", gain=soft)
