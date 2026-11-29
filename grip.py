@@ -160,6 +160,12 @@ def parse(argv):
     parser.add_argument("--inward", type=float, default=0.10, help="metres from the near inner face into the tray")
     parser.add_argument("--hover", type=float, default=0.22, help="palm height above the rim while waiting, metres")
     parser.add_argument("--floor", type=float, default=0.0, help="lowest the palm goes looking for the slab, metres above the rim")
+    parser.add_argument("--edge-inward", type=float, default=None, help="EDGE GRASP: the slab's near edge, metres from the near "
+                        "inner face (from tools/gm461/gm461.py); the hand comes down in front of it and moves into it")
+    parser.add_argument("--edge-top", type=float, default=None, help="edge grasp: the slab's top at its near edge, metres above the rim")
+    parser.add_argument("--approach", type=float, default=0.08, help="edge grasp: palm point this far in front of the edge on the way down")
+    parser.add_argument("--insert", type=float, default=0.04, help="edge grasp: palm point this far past the edge after moving in")
+    parser.add_argument("--palm-gap", type=float, default=0.01, help="edge grasp: palm this far above the slab's top while moving in")
     parser.add_argument("--press", type=float, default=8.0, help="downward force that ends the descent (on the slab), N")
     parser.add_argument("--distance", type=float, default=-0.08, help="metres to move along the tray's depth while gripping; "
                         "negative = towards the robot (pull)")
@@ -255,6 +261,12 @@ def main(argv=None):
     transit = layout["transit"]
     base = transit[-1]
     along = {side: (abs(args.along) if side == "left" else -abs(args.along)) for side in sides}
+    edge = args.edge_inward is not None
+    if edge and args.edge_top is None:
+        raise SystemExit("--edge-inward needs --edge-top")
+    if edge:                                                  # come down in front of the edge, then move into it
+        args.inward = max(0.02, args.edge_inward - args.approach)
+        args.floor = args.edge_top + args.palm_gap
     hover = base.copy()
     for side in sides:
         q, error, _ = palm.solve(side, P.tray_point(cfg, along[side], args.inward, args.hover), hover,
@@ -274,7 +286,7 @@ def main(argv=None):
         downs[side] = line_knots(palm, checker, side, hover, start, np.array([0.0, 0.0, drop]), cfg, args, step=0.02)
         if not downs[side]:
             raise SystemExit(f"The {side} hand cannot go down from the hover pose.")
-        print(f"{side} hand: hover {100 * args.hover:.0f} cm above the rim, can go down to "
+        print(f"{side} hand: hover {100 * args.hover:.0f} cm above the rim, {100 * args.inward:.0f} cm in, can go down to "
               f"{100 * (palm.contact(side, downs[side][-1])[0][2] - cfg.rim_height - cfg.height_offset):+.0f} cm")
 
     robot = g.RealRobot(cfg.robot, cfg.domain) if on_robot else scene
@@ -298,8 +310,32 @@ def main(argv=None):
         player.move(transit, label="transit")
         player.move(to_hover, label="hover")
         log.add(player.clock, "hover", hands)
-        pause("Hand(s) over the tray, palm down, fingers open. Place the slab under the hand(s) now, then step back.")
-        for side in sides:
+        pause("Hand(s) over the tray, palm down, fingers open. " + ("Slab in place for the edge grasp? Step back." if edge else
+              "Place the slab under the hand(s) now, then step back."))
+        for side in (sides if edge else ()):
+            touch = P.Touch(palm, cfg, side, 10.0)               # only a guard: nothing should be met on the way down
+            knots = [P.with_arm(player.target, k, side) for k in downs[side]]
+            if player.move(knots, label=f"down {side}", speed=cfg.press_speed, gain=soft, guard=touch, settle=0.3) == "guard":
+                raise g.Abort(f"the {side} hand met something on the way down in front of the edge ({touch.peak:.0f} N)")
+            yaw0 = np.radians(cfg.yaw_deg)
+            inward_dir = np.array([np.cos(yaw0), np.sin(yaw0), 0.0])
+            start = palm.contact(side, player.target)[0]
+            forward = line_knots(palm, checker, side, player.target, start, inward_dir * (args.approach + args.insert), cfg, args)
+            if not forward:
+                raise g.Abort(f"the {side} hand cannot move forward into the edge from here")
+            zero_f = []
+
+            def pushing_in(q, q_des, kp, side=side):
+                f = -palm.push_force(side, q, (kp * (q_des - q))[g.SIDES[side]], inward_dir)
+                if len(zero_f) < 10:
+                    zero_f.append(f)
+                    return 0.0, False
+                return f - float(np.median(zero_f)), f - float(np.median(zero_f)) > 25.0
+            moved_in = player.move(forward, label=f"in {side}", speed=cfg.press_speed, gain=soft, guard=pushing_in, settle=0.3)
+            result[f"{side}_moved_in_cm"] = round(100 * float((palm.contact(side, robot.state()[0])[0] - start) @ inward_dir), 1)
+            result[f"{side}_stopped_moving_in"] = moved_in == "guard"
+        pause("Edge grasp: is the slab's edge in the palm, on the thumb? If yes: Enter to close the fingers.") if edge else None
+        for side in (() if edge else sides):
             touch = P.Touch(palm, cfg, side, args.press)
             # the knots were planned from the hover pose: take only this arm from them, so that a hand that is
             # already down on the slab stays there while the other one comes down
