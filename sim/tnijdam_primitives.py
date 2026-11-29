@@ -46,15 +46,21 @@ from sim.panel_scene import ASSETS  # noqa: E402
 ORGANIZER_MODEL = REPO.parent / "ctrl-hackathon-2026/insulate-the-wall/inspire-hand-dfq"
 
 
+# The calibrated slab (slab_model.py, js/slab-calib) rests on the rails like the real one instead of sinking in by
+# itself; arms that wait and travel at the default heights run into it (other session, sim/level_b_eval.py:
+# elbow 14 N, aborted transits), so plan with the slab on top and approach from higher up.
+SLAB_ON_TOP = ()
+
+
 class TnijdamPrimitives:
     def __init__(self, along_cm=0.0, across_cm=-8.0, yaw_deg=0.0, *, slab_model="mix", friction=DEFAULT_FRICTION,
                  face="back", sim_fingers=0.35, model_dir=None, viewer=False, seed=0,
-                 extra_args=()):
+                 extra_args=None):
         model_dir = model_dir or (str(ORGANIZER_MODEL) if ORGANIZER_MODEL.is_dir() else None)
         argv = ["sweep", "--face", face, "--fingers-up-deg", "-15", "5", "--sim-fingers", str(sim_fingers)]
         if model_dir:
             argv += ["--model-dir", model_dir]
-        argv += list(extra_args)  # e.g. ["--lean-deg", "20", "--standoff", "0.15"]
+        argv += list(SLAB_ON_TOP if extra_args is None else extra_args)  # e.g. ["--lean-deg", "20", "--standoff", "0.15"]
         self.cfg = cfg = press.parse(argv)
         directory = g.model_directory(cfg.model_dir)
         self.wrist = g.Body(directory, cfg.face)
@@ -74,17 +80,27 @@ class TnijdamPrimitives:
         self.base_geoms = [i for i in range(m.ngeom)
                            if (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, i) or "").startswith("base_")]
         self.rng = np.random.default_rng(seed)
-        self.reset_slab(along_cm, across_cm, yaw_deg)
-
+        # as on the robot: arms out to the waiting pose first, then the slab is put down (a slab placed first,
+        # too close and turned, sits beside the hanging hands, and the arm swinging out lifts its corner)
+        joints = [j for j in range(m.njnt) if m.body_rootid[m.jnt_bodyid[j]] == self.slab_id]
+        self.slab_qpos = np.concatenate([np.arange(m.jnt_qposadr[j], m.jnt_qposadr[j] + {0: 7, 1: 4}.get(m.jnt_type[j], 1))
+                                         for j in joints])
+        self.slab_dofs = np.concatenate([np.arange(m.jnt_dofadr[j], m.jnt_dofadr[j] + {0: 6, 1: 3}.get(m.jnt_type[j], 1))
+                                         for j in joints])
+        self.slab_rest = d.qpos[self.slab_qpos].copy()               # flat, undeformed
+        d.qpos[self.slab_q:self.slab_q + 3] = (0.0, 5.0, 0.2)        # out of the way while the arms go out
         self.player = g.Player(self.robot, self.wrist, speed=cfg.speed)
         self.player.engage()
         self.player.move(self.layout["transit"], label="transit")   # arms to the waiting pose above the tray
+        self.reset_slab(along_cm, across_cm, yaw_deg)
         self.log = []
 
     # ---- state -------------------------------------------------------------------------------
     def reset_slab(self, along_cm, across_cm, yaw_deg, settle_steps=250):
         """Put the slab on top of the tray at this offset and let it settle."""
         d = self.robot.data
+        d.qpos[self.slab_qpos] = self.slab_rest
+        d.qvel[self.slab_dofs] = 0.0
         yaw = np.pi / 2 + np.radians(yaw_deg)
         xy = self.tray_centre + np.array([across_cm / 100.0, -along_cm / 100.0])
         d.qpos[self.slab_q:self.slab_q + 7] = (*xy, self.cfg.rim_height + self.dims["cavity_depth"] / 2 + 0.01,

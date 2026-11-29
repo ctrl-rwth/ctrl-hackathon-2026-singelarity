@@ -99,12 +99,12 @@ class HeuristicAgent:
             if s["across_cm"] < -self.tol_cm:          # too close to the robot: push it away from the near side
                 step = min(0.15, max(0.03, -s["across_cm"] / 100 + 0.02))
                 x = 0.2 if s["yaw_deg"] >= 0 else -0.2
-                args = {"x": x, "y": -0.72, "heading_deg": 90, "length": step, "height": 0.0}
+                args = {"x": x, "y": -0.72, "heading_deg": 90, "length": step, "height": 0.03}
                 why = f"across {s['across_cm']} cm: push slab away"
             elif abs(s["along_cm"]) > self.tol_cm:     # sideways offset: drag along the tray
                 right = s["along_cm"] > 0                # slab sits to the robot's right: move it left
                 args = {"x": 0.2 if right else -0.2, "y": -0.55, "heading_deg": 180 if right else 0,
-                        "length": min(0.15, abs(s["along_cm"]) / 100 + 0.02), "height": 0.0}
+                        "length": min(0.15, abs(s["along_cm"]) / 100 + 0.02), "height": 0.03}
                 why = f"along {s['along_cm']} cm: drag sideways"
             else:
                 args, why = {"force": 20}, "aligned: press the proud edge"

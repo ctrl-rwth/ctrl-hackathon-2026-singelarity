@@ -128,17 +128,24 @@ def add_flexible_slab(body, dims, deformable=None, *, tendons=None, slab_model=N
             parent = section(parent, center + direction * offset, direction)
 
 
-MIX_WIDTH_FACTOR = 0.7       # crosswise hinge stiffness of the mix, times Derck's biaxial value
-MIX_LENGTH_FACTOR = 0.8      # lengthwise hinge stiffness of the mix, times Derck's biaxial value
+# Calibrated 2026-11-28 against the rig and the human recordings (runs/tests/slab_calib.py, plastic.py,
+# replay_booth18.py): a square slab put on the rails stays up and does not sink into the cavity; a slab too
+# close, pushed square from the near face, sits wedged at about the recorded angle (booth_18: 0.5 cm mean gap
+# in cross-section) and a press on top (35 N per hand at +-25 cm) seats it; across it stays a straight plate,
+# as recorded. All at timber friction 1.3, which also gives the rig's 54 deg tilt test. The wall grip that
+# keeps it from sinking comes from the oversize pressing the edges on the walls, not from higher friction.
+# The earlier values (width factor 0.7, squeeze 60 N/m, slab 4 mm narrower) let the slab drop in by itself.
+# The probe's dent (0.6 cm at 6 N) is matched without change (runs/tests/dent.py).
+MIX_WIDTH_FACTOR = 2.0       # crosswise hinge stiffness, times Derck's biaxial value (with his 0.3 calibration)
+MIX_LENGTH_FACTOR = 0.8      # lengthwise hinge stiffness, times Derck's biaxial value (overhang tests: 7.0 cm at 40 cm)
+MIX_OVERSIZE = 0.010         # the slab is this much wider than the cavity, as a batt cut to fit is
 
-
-SQUEEZE_STIFFNESS = 60.0     # N/m per outer lane of each section: ~8 N to squeeze a whole edge 1 cm
+SQUEEZE_STIFFNESS = 250.0    # N/m per outer lane of each section: ~32 N to squeeze a whole edge 1 cm
 SQUEEZE_RANGE = 0.015        # metres each long edge may give inwards
-                             # (both guesses until the rig's push-in measurement)
 
 
 def add_mixed_slab(body, dims, deformable=None, *, tendons=None, slab_model=None, width_factor=None, length_factor=None,
-                   squeeze=None):
+                   squeeze=None, oversize=None):
     """Derck's "biaxial" slab (sim/flexible_slab.py) with softer crosswise hinges.
 
     His model ties neighbouring sections' crosswise folds together with tendons and damps every
@@ -158,6 +165,8 @@ def add_mixed_slab(body, dims, deformable=None, *, tendons=None, slab_model=None
         raise ValueError("the mixed slab needs a <tendon> element (sim.panel_scene passes one)")
     across = MIX_WIDTH_FACTOR if width_factor is None else width_factor
     along = MIX_LENGTH_FACTOR if length_factor is None else length_factor
+    dims = dict(dims)               # Derck's builder makes the slab 4 mm narrower than inner_width
+    dims["inner_width"] += 0.004 + (MIX_OVERSIZE if oversize is None else oversize)
     derck(body, dims, deformable, tendons=tendons, slab_model="biaxial")
     for joint in body.iter("joint"):
         name = joint.get("name") or ""
