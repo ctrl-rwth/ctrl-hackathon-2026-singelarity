@@ -76,7 +76,8 @@ class Camera(threading.Thread):
         if not GMGRAB.exists():
             sys.exit(f"{GMGRAB} not built: see {HERE / 'README.md'}")
         cmd = [str(GMGRAB), "--sources", sources] + (["--ip", ip] if ip else [])
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=sys.stderr, bufsize=0)
+        # own session: a Ctrl-C meant for a robot program in the same terminal must not stop the camera
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=sys.stderr, bufsize=0, start_new_session=True)
         self.calib, self.depth, self.rgb_jpeg, self.stamp, self.error = None, None, None, 0.0, None
         self.lock = threading.Lock()
         self.started = time.time()
