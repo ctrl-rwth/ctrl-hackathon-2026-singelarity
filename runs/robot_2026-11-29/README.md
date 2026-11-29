@@ -38,8 +38,7 @@ In `~/robot_data/2026-11-29/` on beryl and copied to Snellius `~/robot_data/2026
 - Videos `20261128_184917.mp4` (robot probe on the slab), `20261128_185135.mp4` (the battery cut-out).
 
 ## Camera snapshot
-`camera/`: the first camera measurement (colour with tags, depth .npy, edge JSON), the last live frame with the
-measurement drawn in, and the last height profile along the gripping strip.
+The GM461 side-camera snapshot from this session is partner data and is not in the repo.
 
 ## Index of runs
 | run | command | settings (non-default) | stopped | result |
