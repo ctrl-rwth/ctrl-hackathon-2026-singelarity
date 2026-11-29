@@ -16,9 +16,7 @@ also work with newer SDKs (tested with 0.44.0).
 ## Record any script, unchanged
 
 ```bash
-python -m viz.record -m sim.g1_pickup --headless          # Derck's scenes, from the repo root
-python -m viz.record -m sim.g1_transfer --headless
-python -m viz.record -m sim.press evaluate                 # one scene per test model, side by side
+python -m viz.record -m sim.panel_scene                   # the measured trays + slab, from the repo root
 python -m viz.record press.py preview                      # the near-edge press pass
 python -m viz.record --spawn press.py preview              # watch live in a new viewer window
 ```

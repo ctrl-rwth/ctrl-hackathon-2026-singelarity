@@ -41,7 +41,7 @@ mock-up and presses an insulation batt into its cavity.
 | [`runs/robot_2026-11-29/`](runs/robot_2026-11-29/) | Every robot and dry run from the 28/29 Nov session, with a timeline README |
 | `runs/5090_live/`, `runs/slab_ppo/` | Policy checkpoints used by `deployment/policies/slab.py` |
 | `assets/` | Measured tray dimensions, meshes and textures, reference motions, demo videos |
-| [`notes/`](notes/) | [Technical proposal](notes/proposal.md), [RL policy proposal](notes/rl_policy_proposal.md), [harness + primitives handoff](notes/tnijdam_handoff.md), agent tasks, reach maps |
+| [`notes/`](notes/) | [Technical proposal](notes/proposal.md), [RL policy proposal](notes/rl_policy_proposal.md), [harness + primitives handoff](notes/tnijdam_handoff.md), reach maps |
 
 ## Setup
 
