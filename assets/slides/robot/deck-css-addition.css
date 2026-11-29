@@ -1,0 +1,11 @@
+/* robot results slide (slides/robot.html) */
+#robot .rcard { position: absolute; top: 250px; width: 400px; height: 340px; box-sizing: border-box; background: #0F1A15; border: 3px solid #3C5246; border-radius: 16px; padding: 12px; }
+#robot .rimg { display: block; width: 370px; height: 229px; object-fit: cover; border-radius: 10px; }
+#robot .rt { margin-top: 12px; font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 22px; color: #E0B25A; }
+#robot .rc { margin-top: 4px; font-size: 24px; line-height: 1.3; color: #F4EFE4; }
+#robot .rstat { position: absolute; top: 660px; width: 400px; box-sizing: border-box; background: #0F1A15; border: 2px solid #3C5246; border-radius: 12px; padding: 16px 18px; }
+#robot .rsl { font-size: 20px; font-weight: 600; letter-spacing: 2px; color: #8FA697; white-space: nowrap; }
+#robot .rsv { margin-top: 8px; font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 40px; color: #F4EFE4; white-space: nowrap; }
+#robot .rfrom { color: #8FA697; } #robot .rarrow { color: #3C5246; margin: 0 12px; } #robot .rto { color: #E0B25A; }
+#robot .ru { font-size: 26px; color: #B9CDBF; margin-left: 8px; }
+#robot .rfoot { position: absolute; left: 128px; top: 840px; width: 1664px; font-size: 24px; line-height: 1.4; color: #8FA697; }
