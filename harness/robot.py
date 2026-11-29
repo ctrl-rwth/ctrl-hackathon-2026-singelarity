@@ -109,6 +109,15 @@ class RobotPrimitives:
         run["_stdout"] = text.decode(errors="replace")
         return code, run
 
+    def _run_grip(self, args):
+        kind = "robot" if self.robot else "sim"
+        before = set((PRESS_DIR / "runs").glob(f"*-grip-{kind}.json"))
+        cmd = [PYTHON, "grip.py", *args, *(["--robot", self.robot] if self.robot else []), *self.common]
+        print("$ " + " ".join(shlex.quote(c) for c in cmd), flush=True)
+        code = subprocess.call(cmd, cwd=PRESS_DIR)            # grip.py asks the operator (nudge, grip, slab moved)
+        new = sorted(set((PRESS_DIR / "runs").glob(f"*-grip-{kind}.json")) - before)
+        return code, (json.loads(new[-1].read_text()) if new else {})
+
     def run(self, name: str, args: dict) -> dict:
         if name == "push":
             side = "right" if args["x"] > 0 else "left"
@@ -132,6 +141,23 @@ class RobotPrimitives:
             elif code != 0 or run.get("stopped"):
                 out["aborted"] = run.get("stopped") or log.strip().splitlines()[-1:]
             return out
+        if name == "pull":
+            side = "right" if args["x"] > 0 else "left"
+            if side not in self.sides:
+                return {"aborted": f"the {side} hand is not in use on this robot (working: {', '.join(self.sides)})"}
+            if args.get("edge_inward_cm") is None:
+                return {"aborted": "on the robot a pull needs edge_inward_cm and edge_top_cm (perceive_slab.near_edge)"}
+            # grip.py's edge grasp with the settings that held the slab on 29 Nov (lean 24, fingers tipped up)
+            grip = ["run", "--side", side, "--along", f"{-args['x']:.3f}",
+                    "--edge-inward", f"{args['edge_inward_cm'] / 100:.3f}", "--edge-top", f"{args.get('edge_top_cm', 3.0) / 100:.3f}",
+                    "--lean-deg", "24", "--speed", "0.35", "--palm-gap", "0.0", "--insert", "0.07", "--fingers-up", "10", "20",
+                    "--in-limit", "12", "--fingers", "0.0", "--thumb-bend", "0.4", "--distance", f"{-args['distance']:.3f}",
+                    "--pull-lift", f"{args.get('lift', 0.03):.3f}", "--pull-limit", "20"]
+            code, run = self._run_grip(grip)
+            res = run.get("result", {})
+            return {"side": side, "exit_code": code, "stopped": run.get("stopped"),
+                    **{k: res[k] for k in ("planned_cm", "hand_moved_cm", f"{side}_moved_in_cm", "fingers_after_grip",
+                                           "peak_holding_back_n", "slab_moved_cm") if k in res}}
         if name == "press":
             points = {"left": [0.12, 0.30], "right": [-0.12, -0.30]}
             segments = ",".join(f"{p:.2f}" for s in self.sides for p in points[s])

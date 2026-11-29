@@ -32,6 +32,8 @@ import json
 import sys
 from pathlib import Path
 
+import xml.etree.ElementTree as ET
+
 import mujoco
 import numpy as np
 
@@ -70,7 +72,18 @@ class TnijdamPrimitives:
         if self.layout is None:
             raise RuntimeError("no collision-free transit to the waiting pose")
 
-        self.robot = g.SimRobot(directory, add_level_b_scene(cfg, slab_model=slab_model, friction=friction),
+        base_scene = add_level_b_scene(cfg, slab_model=slab_model, friction=friction)
+
+        def scene(root):                     # plus a weld per hand to the slab: the grasp (off until gripping)
+            base_scene(root)
+            eq = root.find("equality")
+            if eq is None:
+                eq = ET.SubElement(root, "equality")
+            for p in "LR":
+                ET.SubElement(eq, "weld", name=f"grip_{p}", body1=f"{p}_hand_base_link", body2="slab", active="false",
+                              solref="0.02 1")
+
+        self.robot = g.SimRobot(directory, scene,
                                 viewer=viewer, fingers=cfg.sim_fingers, face=cfg.face)
         m, d = self.robot.model, self.robot.data
         self.dims = json.loads((ASSETS / "dimensions.json").read_text())
@@ -142,6 +155,87 @@ class TnijdamPrimitives:
             self._recover()
         out = {"primitive": "push", "args": dict(x=x, y=y, heading_deg=heading_deg, length=length, height=height,
                                                  bimanual=bimanual), "before": before, "after": self.pose(), **res}
+        self.log.append(out)
+        return out
+
+    def _grip(self, side, on):
+        """Close (on) or open the simulated grasp: a weld that holds the slab where it is relative to the hand.
+        The real Inspire edge grasp can slip (robot, 29 Nov); this one cannot, so sim pulls are optimistic."""
+        m, d = self.robot.model, self.robot.data
+        eq = m.equality(f"grip_{side[0].upper()}").id
+        if on:
+            b1, b2 = m.eq_obj1id[eq], m.eq_obj2id[eq]
+            r1 = d.xmat[b1].reshape(3, 3)
+            m.eq_data[eq, 0:3] = 0.0                                   # anchor at body2's origin
+            m.eq_data[eq, 3:6] = r1.T @ (d.xpos[b2] - d.xpos[b1])     # body2 position in body1's frame
+            q1inv = np.zeros(4)
+            mujoco.mju_negQuat(q1inv, d.xquat[b1])
+            rel = np.zeros(4)
+            mujoco.mju_mulQuat(rel, q1inv, d.xquat[b2])
+            m.eq_data[eq, 6:10] = rel
+            m.eq_data[eq, 10] = 1.0                                     # torquescale
+        d.eq_active[eq] = 1 if on else 0
+
+    def pull(self, x, distance=0.08, height=0.0, lift=0.03, y=-0.58, reach=0.18):
+        """Edge grasp and pull: the hand comes down in front of the slab's near edge at `height` above the rim,
+        moves in (up to `reach`) until it meets the edge, grips, pulls `distance` towards the robot while lifting
+        `lift`, lets go and goes back. Returns a result dict."""
+        before = self.pose()
+        side = "right" if x > 0 else "left"
+        res = {"side": side, "gripped": False, "pulled_cm": 0.0}
+        sweep = (x, y, height, np.radians(90.0), reach)
+        try:
+            plan_ = press.plan_sweep(self.hand, self.checker, self.cfg, self.layout, sweep, self.rng)
+            waiting = self.player.target.copy()
+            if self.player.move(plan_["enter"], label="grasp down", speed=self.cfg.press_speed, settle=0.3) == "guard":
+                raise g.Abort("met resistance on the way down")
+            body, direction = self.hand, plan_["direction"]
+            m, d = self.robot.model, self.robot.data
+            hand_bodies = {i for i in range(m.nbody) if (m.body(i).name or "").startswith(side[0].upper() + "_")}
+            slab_bodies = {i for i in range(m.nbody) if m.body_rootid[i] == self.slab_id}
+
+            def meets_edge(q, q_des, kp):
+                # the hand touches the slab (on the robot the operator confirms this at the nudge prompt)
+                for i in range(d.ncon):
+                    b1, b2 = m.geom_bodyid[d.contact[i].geom1], m.geom_bodyid[d.contact[i].geom2]
+                    if (b1 in hand_bodies and b2 in slab_bodies) or (b2 in hand_bodies and b1 in slab_bodies):
+                        return 1.0, True
+                return 0.0, False
+            start = body.contact(side, self.robot.state()[0])[0]
+            met = self.player.move(plan_["along"], label="grasp in", speed=self.cfg.press_speed, guard=meets_edge,
+                                   settle=0.3) == "guard"
+            res["moved_in_cm"] = round(100 * float(np.linalg.norm((body.contact(side, self.robot.state()[0])[0] - start)[:2])), 1)
+            if not met:
+                res["stopped"] = "did not meet the slab's edge within reach"
+            else:
+                self._grip(side, True)
+                res["gripped"] = True
+                here = self.robot.state()[0]
+                point = body.contact(side, here)[0]
+                knots, pose = [], self.player.target.copy()
+                count = max(1, int(np.ceil(distance / 0.01)))
+                back = -np.array([np.cos(np.radians(self.cfg.yaw_deg)), np.sin(np.radians(self.cfg.yaw_deg)), 0.0])
+                for k in range(1, count + 1):
+                    target = point + back * distance * k / count + np.array([0, 0, lift * k / count])
+                    q, error, _ = body.solve(side, target, pose, fingers_up=np.radians(self.cfg.fingers_up_deg),
+                                             bank=np.radians(8), posture=pose, iterations=60)
+                    if error > 0.01:
+                        break
+                    pose = press.with_arm(pose, q, side)
+                    knots.append(pose)
+                if knots:
+                    self.player.move(knots, label="pull", speed=self.cfg.press_speed, settle=0.5)
+                res["pulled_cm"] = round(100 * float(np.linalg.norm((body.contact(side, self.robot.state()[0])[0] - point)[:2])), 1)
+                self._grip(side, False)
+            self.player.back_to(waiting, label="grasp back")
+        except g.Abort as exc:
+            self._grip(side, False)
+            res["aborted"] = str(exc)
+            self._recover()
+        for _ in range(300):                                            # let the slab settle after letting go
+            mujoco.mj_step(self.robot.model, self.robot.data)
+        out = {"primitive": "pull", "args": dict(x=x, distance=distance, height=height, lift=lift),
+               "before": before, "after": self.pose(), **res}
         self.log.append(out)
         return out
 

@@ -12,6 +12,7 @@ Results print as JSON; look() images are saved under the episode folder and thei
 from __future__ import annotations
 
 import argparse
+import shlex
 import json
 import sys
 from datetime import datetime
@@ -38,12 +39,13 @@ def main():
     ap.add_argument("--backend", choices=["sim", "robot", "press-sim"], default="sim",
                     help="robot: GM461 + press.py on the G1; press-sim: GM461 + press.py's own simulation (dry run)")
     ap.add_argument("--robot", default="enp195s0f0", help="robot: network interface")
-    ap.add_argument("--press-args", default="", help="robot: extra press.py options, e.g. stance and height")
+    ap.add_argument("--press-args", default="", help="extra press.py options (sim too), e.g. \"--lean-deg 24\" or stance and height")
     ap.add_argument("--sides", default="left", help="robot: hands in use, e.g. left or left,right")
     a = ap.parse_args()
     out = REPO / "runs/harness" / f"{datetime.now():%Y%m%d-%H%M%S}_{'live' if a.backend == 'sim' else a.backend}"
     if a.backend == "sim":
-        sim = TnijdamPrimitives(a.along_cm, a.across_cm, a.yaw_deg, viewer=not a.no_viewer, seed=a.seed)
+        sim = TnijdamPrimitives(a.along_cm, a.across_cm, a.yaw_deg, viewer=not a.no_viewer, seed=a.seed,
+                                extra_args=shlex.split(a.press_args))
         h = Harness(PrivilegedPerception(sim, NoiseModel.off() if a.noise == "off" else NoiseModel(), seed=a.seed),
                     SimPrimitives(sim), out, max_primitives=a.max_primitives)
         start = sim.pose()

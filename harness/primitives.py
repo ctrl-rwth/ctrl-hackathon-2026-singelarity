@@ -60,11 +60,32 @@ REGISTRY: dict[str, Primitive] = {
         params={
             "x": {"type": "number", "minimum": -0.35, "maximum": 0.35, "description": "start along the tray, m; |x| >= 0.10"},
             "y": {"type": "number", "minimum": -0.75, "maximum": -0.45, "description": "start across, m (near outer rail -0.64)"},
-            "heading_deg": {"type": "number", "minimum": 0, "maximum": 180, "description": "direction of travel"},
+            "heading_deg": {"type": "number", "minimum": 0, "maximum": 360, "description": "direction of travel; 270 = towards the robot (only as a drag: hand on top of the slab, low height)"},
             "length": {"type": "number", "minimum": 0.02, "maximum": 0.20, "description": "travel, m"},
             "height": {"type": "number", "minimum": -0.02, "maximum": 0.06, "description": "wrist underside above rim top, m"},
         },
         required=["x", "y", "heading_deg", "length"],
+        check=_push_check,
+    ),
+    "pull": Primitive(
+        name="pull",
+        description=(
+            "Edge grasp and pull, for a slab that sits TOO FAR from the robot (a push can only move it away, and "
+            "a drag from on top stalls once the near edge has dropped into the cavity). The hand comes down in "
+            "front of the slab's near edge at `height` above the rim, moves in until it meets the edge, grips it "
+            "(edge in the palm, thumb under, fingers on top), pulls `distance` towards the robot while lifting "
+            "`lift`, lets go and goes back. x as for push (|x| 0.10-0.35; x<0 = left hand). The near edge must "
+            "be within ~15 cm of the near inner face (reach). On the robot pass the camera's near edge at that "
+            "x (edge_inward_cm, edge_top_cm from perceive_slab.near_edge; its keys are +-along with + = LEFT)."),
+        params={
+            "x": {"type": "number", "minimum": -0.35, "maximum": 0.35, "description": "along the tray, m; x<0 left hand"},
+            "distance": {"type": "number", "minimum": 0.02, "maximum": 0.12, "description": "pull towards the robot, m"},
+            "height": {"type": "number", "minimum": -0.04, "maximum": 0.06, "description": "hand height above the rim at the edge, m"},
+            "lift": {"type": "number", "minimum": 0.0, "maximum": 0.06, "description": "lift while pulling, m"},
+            "edge_inward_cm": {"type": "number", "minimum": 0, "maximum": 20, "description": "robot: measured near edge, cm in from the near inner face"},
+            "edge_top_cm": {"type": "number", "minimum": -10, "maximum": 15, "description": "robot: measured top of the slab at that edge, cm above the rim"},
+        },
+        required=["x", "distance"],
         check=_push_check,
     ),
     "press": Primitive(
@@ -93,12 +114,14 @@ class SimPrimitives:
     def run(self, name: str, args: dict) -> dict:
         if name == "push":
             r = self.sim.push(args["x"], args["y"], args["heading_deg"], args["length"], args.get("height", 0.03))
+        elif name == "pull":
+            r = self.sim.pull(args["x"], args["distance"], args.get("height", 0.0), args.get("lift", 0.03))
         elif name == "press":
             r = self.sim.press(args.get("force", 20.0))
         else:
             raise KeyError(name)
         # report only what a robot would also know: its own motion and forces, not the slab's true pose
-        keep = ("side", "covered_cm", "stopped", "peak_push_n", "aborted")
+        keep = ("side", "covered_cm", "stopped", "peak_push_n", "aborted", "gripped", "moved_in_cm", "pulled_cm")
         out = {k: r[k] for k in keep if k in r}
         if name == "press" and "points" in r:
             out["points"] = r["points"]
