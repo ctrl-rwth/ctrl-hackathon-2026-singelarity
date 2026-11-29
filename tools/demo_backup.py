@@ -16,7 +16,9 @@ Steps:
   3. Measure (tools/gm461/gm461.py snapshot): how far the slab is from where it belongs.
   4. While it is more than --tolerance too close (at most --max-pushes times): one push on its near
      face with the wrist's underside, 25 cm to the arm's side of the centre, then measure again.
-     A slab that sits too FAR cannot be brought back by the robot: you are asked to pull it back.
+     A slab that sits too FAR is pulled back first, at most --max-pulls times: grip.py takes its
+     near edge with the left hand and pulls up to 8 cm (it asks you at each stage). If the edge is
+     more than 15 cm in, or with --no-pull, you are asked to move the slab by hand.
   5. The finishing press with the same arm at its two press points (press.py pass, --press-push).
      With a slab cut thinner than the cavity is deep (--slab-thickness, metres) the wrist cannot
      follow it to the bottom: it reaches about the rim top and no lower.
@@ -42,6 +44,8 @@ NEAR_FACE = -0.5925                      # across position (press.py sweep's --y
 CLEAR = 0.07                             # the wrist comes down this far in front of the slab's near face
 STOP_SHORT = 0.04                        # and stops this far in front of where the face belongs
 FURTHEST = 0.10                          # a slab further out than this hangs too far over the near rail
+GRIP_ALONG = 0.20                        # where along the near edge the hand grips for a pull, metres
+GRIP_REACH = 15.0                        # the edge can be gripped up to this far in from the near inner face, cm
 
 
 def ask(text, on_robot):
@@ -77,13 +81,16 @@ def measure(args, on_robot, label):
     """
     if not args.no_camera:
         started = time.time()
-        line = [sys.executable, str(REPO / "tools" / "gm461" / "gm461.py"), "snapshot"]
+        line = [sys.executable, str(REPO / "tools" / "gm461" / "gm461.py"), "snapshot", "--along", str(GRIP_ALONG)]
         if args.slab_thickness is not None:
             line += ["--slab-thickness", str(args.slab_thickness)]
         try:
             subprocess.run(line, cwd=REPO, timeout=60, stdout=subprocess.DEVNULL)
             saved = newest("gm461/*-gm461.json", started)
-            slab = json.loads(saved.read_text()).get("slab") if saved else None
+            whole = json.loads(saved.read_text()) if saved else {}
+            slab = whole.get("slab")
+            if slab:                                              # the near edge where the hand would grip
+                slab["edge"] = {"inward_cm": whole.get("inward_cm"), "top_cm": whole.get("top_cm")}
         except (subprocess.TimeoutExpired, OSError, ValueError) as problem:
             print(f"camera: {problem}")
             slab = None
@@ -91,9 +98,11 @@ def measure(args, on_robot, label):
             print(f"{label}: " + describe(slab))
             return slab
         print("The camera gave no slab measurement (tags hidden, camera not connected?).")
+    lying = 100 * ((0.116 if args.slab_thickness is None else args.slab_thickness) - 0.116)   # top of a slab on the bottom
     if not on_robot:
         return {"across_cm": args.across, "yaw_deg": 0.0, "too_far": args.across > 3, "fill_frac": None,
-                "max_proud_cm": None, "seated": None, "typed": True}
+                "max_proud_cm": None, "seated": None, "typed": True,
+                "edge": {"inward_cm": args.across + 1.0, "top_cm": lying}}
     while True:
         typed = input(f"\n>>> {label}: how far is the slab from where it belongs, in cm?\n"
                       "    (- = too close to the robot, + = too far; measure at the far edge) ")
@@ -107,8 +116,16 @@ def measure(args, on_robot, label):
         proud = float(typed.replace(",", "."))
     except ValueError:
         proud = None
+    edge = None
+    if across > 3:                                                # a pull needs the near edge
+        try:
+            inward = float(input("    Near edge of the slab, 20 cm left of the centre: cm in from the near inner face: ").replace(",", "."))
+            typed = input(f"    Its top, cm above the rim top (- = below; Enter for {lying:+.1f}): ").replace(",", ".")
+            edge = {"inward_cm": inward, "top_cm": float(typed) if typed.strip() else lying}
+        except ValueError:
+            pass
     return {"across_cm": across, "yaw_deg": None, "too_far": across > 3, "fill_frac": None, "max_proud_cm": proud,
-            "seated": None if proud is None else bool(proud < 1.5 and abs(across) < 2), "typed": True}
+            "seated": None if proud is None else bool(proud < 1.5 and abs(across) < 2), "typed": True, "edge": edge}
 
 
 def describe(slab):
@@ -140,6 +157,44 @@ def push_for(across_cm, sign, x):
             "--sweep-approach", "0.22"]
 
 
+LEAN_CHECK = """
+import sys
+import g1_arms as g, press as P
+directory = g.model_directory(None)
+for lean in (24, 21, 18, 15, 12):
+    cfg = P.parse(["ready"] + sys.argv[1:] + ["--lean-deg", str(lean)])
+    cfg.face, cfg.sim_fingers = "palm", 0.0
+    if P.plan(g.Body(directory, cfg.face), P.Checker(P.TrayScene(directory, cfg), cfg), cfg) is not None:
+        print("LEAN", lean)
+        break
+"""
+
+
+def grip_lean(extra):
+    """The most forward lean, up to 24 degrees, at which the arms can still be brought over the tray palm down
+    for this stance. More lean reaches further in; at a high rim the arms then no longer clear the tray."""
+    print("\nFinding the forward lean for the grasp (up to a minute)...")
+    found = subprocess.run([sys.executable, "-c", LEAN_CHECK] + [v for v in extra if v != "--yes"], cwd=REPO,
+                           capture_output=True, text=True).stdout
+    leans = [line.split()[1] for line in found.splitlines() if line.startswith("LEAN ")]
+    return leans[0] if leans else None
+
+
+def pull(across_cm, edge, arm, robot, extra, lean):
+    """One grip.py edge grasp and pull towards the robot. grip.py asks the operator itself (nudge, grip, pull).
+    Returns its exit status."""
+    distance = min(across_cm / 100, 0.08)
+    line = [sys.executable, str(REPO / "grip.py"), "run"] + extra + [
+        "--side", arm, "--along", str(GRIP_ALONG), "--lean-deg", str(lean), "--edge-inward", f"{edge['inward_cm'] / 100:.3f}",
+        "--edge-top", f"{edge['top_cm'] / 100:.3f}", "--palm-gap", "0.0", "--insert", "0.07", "--fingers-up", "10", "20",
+        "--in-limit", "12", "--fingers", "0.0", "--thumb-bend", "0.4", f"--distance=-{distance:.3f}", "--pull-lift", "0.03",
+        "--pull-limit", "20"]
+    if robot:
+        line += ["--robot", robot]
+    print("\n$ " + " ".join(line[1:]).replace(str(REPO) + "/", ""))
+    return subprocess.run(line, cwd=REPO).returncode
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], epilog="Other options go to press.py.")
     parser.add_argument("--robot", metavar="INTERFACE", help="Run on the robot through this network interface")
@@ -153,6 +208,9 @@ def main():
     parser.add_argument("--force", type=float, default=35.0, help="Finishing press: force at which a press stops, N")
     parser.add_argument("--press-push", type=float, default=15.0, help="Finishing press: force added once the slab is met, N")
     parser.add_argument("--no-press", action="store_true", help="Leave out the finishing press")
+    parser.add_argument("--no-pull", action="store_true", help="A slab that sits too far: ask for it to be moved by hand")
+    parser.add_argument("--max-pulls", type=int, default=2)
+    parser.add_argument("--grip-lean", default=None, help="Forward lean for the grasp, degrees (default: the most that works, up to 24)")
     parser.add_argument("--slab-thickness", type=float, default=None, help="Slab thickness for the camera's seated test, metres "
                         "(default: as deep as the cavity, 0.116; the slab cut to half is about 0.058)")
     args, extra = parser.parse_known_args()
@@ -192,9 +250,35 @@ def main():
         before = measure(args, on_robot, "Before")
         log["before"] = now = before
 
-        pushes = 0
+        pushes = pulls = 0
         while pushes < args.max_pushes:
             across = now["across_cm"]
+            edge = now.get("edge") or {}
+            can_grip = (not args.no_pull and pulls < args.max_pulls and args.arm == "left"
+                        and edge.get("inward_cm") is not None and edge.get("top_cm") is not None)
+            if (across > 3 or now.get("too_far")) and can_grip and edge["inward_cm"] <= GRIP_REACH:
+                pulls += 1
+                ask(f"Pull {pulls} of at most {args.max_pulls}: the slab sits {across:.1f} cm too far. The left hand takes its "
+                    f"near edge ({edge['inward_cm']:.1f} cm in, top {edge['top_cm']:+.1f} cm) and pulls "
+                    f"{100 * min(across / 100, 0.08):.0f} cm towards the robot. grip.py asks at each stage.", on_robot)
+                lean = args.grip_lean or grip_lean(extra)
+                if lean is None:
+                    ask("No way was found to bring the hand over the tray for a grasp from this stance. Pull the slab back by "
+                        "hand, then step back.", on_robot)
+                    args.no_pull = True
+                    if not on_robot:
+                        break
+                    now = measure(args, on_robot, "After pulling it back")
+                    continue
+                args.grip_lean = lean
+                status = pull(across, edge, args.arm, args.robot, extra, lean)
+                log["steps"].append({"pull": pulls, "slab_before": now, "status": status})
+                if on_robot or not args.no_camera:
+                    now = measure(args, on_robot, f"After pull {pulls}")
+                else:                                             # dry run: take the pull to have worked
+                    now = {**now, "across_cm": across - 100 * min(across / 100, 0.08), "too_far": False}
+                    print(f"(dry run: slab now taken to be {describe(now)})")
+                continue
             if across > 3 or now.get("too_far"):
                 ask(f"The slab sits {across:.1f} cm too FAR. The robot cannot bring it back: pull it towards the robot by "
                     "hand, then step back.", on_robot)
@@ -225,6 +309,9 @@ def main():
                 now = {**now, "across_cm": -100 * STOP_SHORT + 3.0, "too_far": False}
                 print(f"(dry run: slab now taken to be {describe(now)})")
 
+        if thickness < 0.10 and not args.no_press:
+            print("\nNo finishing press for this thin slab: the wrist cannot reach its seated height.")
+            args.no_press = True
         if not args.no_press:
             ask(f"Step 4, the finishing press: the {args.arm} wrist presses the near edge at its two points, up to "
                 f"{args.force:.0f} N, with {args.press_push:.0f} N added once it meets the slab. The hand must be a fist.",
@@ -243,7 +330,7 @@ def main():
         for name, key, show in rows:
             cells = ["-" if state.get(key) is None else show(state[key]) for state in (before, after)]
             print(f"  {name:28s} {cells[0]:>12s}  ->  {cells[1]:>12s}")
-        print(f"  pushes made: {pushes}" + ("" if args.no_press else "; finishing press: done"))
+        print(f"  pulls made: {pulls}; pushes made: {pushes}" + ("" if args.no_press else "; finishing press: done"))
     except KeyboardInterrupt:
         print("\nStopped at the keyboard.")
         log["stopped"] = "keyboard"
