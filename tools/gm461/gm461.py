@@ -147,9 +147,18 @@ def rgb_K(calib, width):
 def camera_pose(rgb_bgr, calib, depth=None):
     """T_box_rgb from all visible tags in one PnP; also the detections (id -> 4x2 pixel corners)."""
     dictionary, corners3d = tag_corners()
-    det = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary)), cv2.aruco.DetectorParameters())
+    params = cv2.aruco.DetectorParameters()
+    params.minMarkerPerimeterRate = 0.01                      # 640x480 colour: tags are only ~25 px
+    params.adaptiveThreshWinSizeMin, params.adaptiveThreshWinSizeMax, params.adaptiveThreshWinSizeStep = 3, 33, 4
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    det = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary)), params)
     gray = cv2.cvtColor(rgb_bgr, cv2.COLOR_BGR2GRAY)
     corners, ids, _ = det.detectMarkers(gray)
+    if ids is None or len(ids) < 2:                           # small tags: try again on a 2x upscaled image
+        big = cv2.resize(gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        c2, i2, _ = det.detectMarkers(big)
+        if i2 is not None and (ids is None or len(i2) > len(ids)):
+            corners, ids = [c / 2.0 for c in c2], i2
     seen = {} if ids is None else {int(i): c.reshape(4, 2) for c, i in zip(corners, ids.ravel()) if int(i) in corners3d}
     if len(seen) < 2:
         return None, seen
