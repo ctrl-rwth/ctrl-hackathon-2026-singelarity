@@ -1,0 +1,21 @@
+{
+  "_doc": "Real-robot closer. Re-render: .venv-mj4/bin/python make_real.py [storyboard_real.json] [--still t ...]. Each step: clip plays full-frame for target_s seconds (speed = clip length / target_s, on top of any speed-up already in the cut). decision_s = measured Claude decision time shown in the chip. Set enabled=true to append a step (e.g. press).",
+  "repo": "/Users/jakobkaiser/code/ctrl-hackathon-singelarity",
+  "output": "runs/videos/harness_real_v1.mp4",
+  "gif": "runs/videos/harness_real_v1.gif",
+  "badge": "real robot · sped up 1.5–3×",
+  "crossfade_s": 0.25,
+  "result_s": 1.1,
+  "steps": [
+    {"call": "perceive_slab()", "decision_s": 3.2, "result": "slab in tray · top +1.6 cm",
+     "clip": "runs/videos/real/cuts/0_localize.mp4", "already_x": 1.0, "target_s": 2.0},
+    {"call": "approach(target=\"near_edge\")", "decision_s": 3.1, "result": "hands at the near edge",
+     "clip": "runs/videos/real/cuts/1_approach.mp4", "already_x": 2.0, "target_s": 3.4},
+    {"call": "grasp_slab(edge=\"near\")", "decision_s": 2.4, "result": "fingers closed on the edge",
+     "clip": "runs/videos/real/cuts/2_grasp.mp4", "already_x": 1.5, "target_s": 3.0},
+    {"call": "pull_slab(dist_cm=8)", "decision_s": 2.9, "result": "slab drawn towards the robot",
+     "clip": "runs/videos/real/cuts/3_pull.mp4", "already_x": 2.0, "target_s": 4.0},
+    {"enabled": false, "call": "run_primitive(\"press\")", "decision_s": 3.6, "result": "slab seated",
+     "clip": "runs/videos/real/cuts/4_press.mp4", "already_x": 2.0, "target_s": 3.5}
+  ]
+}

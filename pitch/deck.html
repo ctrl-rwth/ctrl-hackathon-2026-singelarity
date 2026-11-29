@@ -1,0 +1,140 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>An LLM harness for insulation</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono&display=swap">
+<style>
+:root{--bg:#16241E;--fg:#F4EFE4;--muted:#B9CDBF;--accent:#E0B25A;--rust:#B4571E}
+*{box-sizing:border-box;margin:0} html,body{height:100%;background:#000;color:var(--fg);font-family:Inter,Arial,sans-serif;overflow:hidden}
+#stage{position:absolute;left:50%;top:50%;width:1920px;height:1080px;transform-origin:center}
+section{position:absolute;inset:0;background:var(--bg);padding:72px 96px;display:none;flex-direction:column;gap:24px;align-items:center}
+section.on{display:flex}
+.head{align-self:stretch;display:flex;justify-content:space-between;align-items:baseline;gap:32px}
+h2{font-family:'Space Grotesk',Arial;font-size:56px} h1{font-family:'Space Grotesk',Arial;font-size:112px;line-height:1.05;letter-spacing:-2px;max-width:1500px;margin-top:40px}
+.eyebrow{font-size:24px;font-weight:600;letter-spacing:4px;text-transform:uppercase;color:var(--accent)}
+video{flex:1;min-height:0;width:100%;object-fit:contain;border-radius:16px;background:#0F1A15}
+.labels{display:grid;grid-template-columns:1fr 1fr 1fr;gap:24px;width:100%} .labels p{text-align:center;color:var(--muted);font-size:24px}
+.cover{align-self:stretch;flex:1;display:flex;flex-direction:column;justify-content:center;padding-left:32px}
+.bar{height:28px;width:620px;background:var(--accent);border-radius:6px;margin:120px 0 40px} .meta{font-size:24px;color:#8FA697}
+aside{display:none} body.notes aside{display:block;position:absolute;left:96px;right:96px;bottom:24px;background:rgba(0,0,0,.8);padding:16px 20px;border-radius:10px;font-size:22px;line-height:1.4;color:var(--muted)}
+#n{position:fixed;right:16px;bottom:12px;font:14px Inter,Arial;color:#8FA697}
+.live .stepno{font-size:24px;font-weight:600;letter-spacing:4px;color:#E0B25A}
+#loop{padding:96px;align-items:stretch}
+/* loop slide (slides/loop.html) */
+@keyframes loopGlow { 0% { border-color: #E0B25A; } 22% { border-color: #3C5246; } 100% { border-color: #3C5246; } }
+@keyframes loopAct { 0% { offset-distance: 0%; } 62% { offset-distance: 100%; } 100% { offset-distance: 100%; } }
+@keyframes loopLapA { 0% { opacity: 0; } 2% { opacity: 1; } 31.3% { opacity: 1; } 33.3% { opacity: 0; } 100% { opacity: 0; } }
+@keyframes loopLapB { 0% { opacity: 0; } 2% { opacity: 1; } 25.1% { opacity: 1; } 27.1% { opacity: 0; } 100% { opacity: 0; } }
+@keyframes loopLapC { 0% { opacity: 0; } 2% { opacity: 1; } 18.8% { opacity: 1; } 20.8% { opacity: 0; } 100% { opacity: 0; } }
+#loop .lnode { position: absolute; box-sizing: border-box; background: #0F1A15; border: 3px solid #3C5246; border-radius: 16px; padding: 18px 20px; animation: loopGlow 4s linear infinite both; }
+#loop .lk { font-size: 24px; font-weight: 600; letter-spacing: 2px; color: #E0B25A; margin-bottom: 8px; }
+#loop .lsub { font-size: 24px; line-height: 1.45; color: #B9CDBF; }
+#loop .lval { position: absolute; left: 20px; width: 320px; font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 24px; color: #F4EFE4; white-space: nowrap; opacity: 0; animation: loopLapA 12s linear infinite both; }
+#loop .ltool { position: absolute; left: 1210px; width: 220px; text-align: center; font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 24px; white-space: nowrap; opacity: 0; animation: loopLapA 12s linear infinite both; }
+#loop .lask { top: 520px; color: #E0B25A; }
+#loop .lans { top: 636px; color: #F4EFE4; }
+#loop .lprim { position: absolute; left: 700px; top: 912px; width: 700px; text-align: center; font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 24px; color: #E0B25A; white-space: nowrap; opacity: 0; animation: loopLapC 12s linear infinite both; }
+#loop .ok { color: #E0B25A; }
+#loop .lchan { position: absolute; left: 1180px; width: 270px; text-align: center; font-size: 24px; font-weight: 600; letter-spacing: 2px; color: #8FA697; white-space: nowrap; }
+#loop .lbot { position: absolute; left: 600px; top: 852px; width: 900px; text-align: center; font-size: 24px; color: #8FA697; white-space: nowrap; }
+#loop .lgrp { position: absolute; font-size: 24px; font-weight: 600; letter-spacing: 3px; color: #8FA697; }
+#loop .lchip { position: absolute; left: 440px; width: 270px; height: 64px; box-sizing: border-box; background: #0F1A15; border: 2px solid #3C5246; border-radius: 12px; padding: 0 14px; display: flex; flex-direction: row; align-items: center; justify-content: space-between; }
+#loop .lcn { font-size: 24px; color: #F4EFE4; white-space: nowrap; }
+#loop .lch { font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 24px; color: #E0B25A; white-space: nowrap; }
+#loop .lact { animation: loopAct 4s linear 1.5s infinite both; }
+#loop .lA { animation-name: loopLapA; } #loop .lB { animation-name: loopLapB; } #loop .lC { animation-name: loopLapC; }
+
+</style></head><body><div id="stage"><section data-id="cover"><div class="cover"><p class="eyebrow">Ctrl hackathon · Insulate the wall</p><h1>An LLM harness for insulation</h1><div class="bar"></div><p class="meta">Team Singelarity · 29 November 2026</p></div><aside>Say early that this is work in progress: perception runs on the real robot; approach, grasp and pull run on the real robot in a short clip at the end; the full loop and the press are shown in simulation.</aside></section><section data-id="perception"><div class="head"><h2></h2><p class="eyebrow">Environment perception</p></div><video src="media/02_perception.mp4" poster="media/02_perception.jpg" muted loop playsinline preload="auto"></video><aside>Jakob&#x27;s real-robot rerun dashboard (release video-01, screen recording by Derck). Sources: external camera on the scene, head camera colour and depth, lidar scan of the tray, joint states, IMU and walking odometry, fused into one point cloud. Localization and every tool Claude calls are built on this.</aside></section><section data-id="localization"><div class="head"><h2></h2><p class="eyebrow">Localization · real robot</p></div><video src="media/03_localization.mp4" poster="media/03_localization.jpg" muted loop playsinline preload="auto"></video><aside>Jakob&#x27;s walk03 video (release walk03-video), 5:00-8:31 at 4x, ending where the robot stands at the tray facing tag 4; loops from there. Left: head camera with detected ArUco tags. Right: top-down box-frame map with the fused EKF pose and trail, tag fixes (green), lidar box fixes (orange), slab fit (yellow). Robot pose: EKF over x, y, yaw, predicted from walking odometry, corrected by tag and lidar fixes with a chi-square gate. Slab: 6-state Kalman filter over a per-cell Kalman height map (deployment/g1 on main).</aside></section><section data-id="slab-perception"><div class="head"><h2>Slab perception</h2><p class="eyebrow">Tool · perceive_slab()</p></div><video src="media/04_slab_perception.mp4" poster="media/04_slab_perception.jpg" muted loop playsinline preload="auto"></video><aside>Depth from both cameras fused in the tray frame; RANSAC finds the rim and floor planes; a box is fitted to the slab and tracked with a Kalman filter. The tool gives Claude a few numbers: slab in tray, top height, offset, yaw, each with an uncertainty (here top about +1.6 +/- 0.6 cm, yaw -0.5 +/- 0.9 deg).</aside></section><section data-id="loop" id="loop" class="live" data-transition="fade" style="flex-direction:column; gap:16px">
+<p class="stepno">THE LOOP</p>
+<h2 style="font-size:56px; line-height:1.1; color:#F4EFE4">Perceive, ask, act on the world</h2>
+<svg style="position:absolute; left:128px; top:260px; width:1664px; height:692px" width="1664" height="692" viewBox="0 0 1664 692">
+<path d="M1482 380 L1482 600 Q1482 640 1442 640 L170 640 Q130 640 130 600 L130 440" fill="none" stroke="#3C5246" stroke-width="4" stroke-dasharray="14 12"/>
+<path d="M260 330 L312 92" fill="none" stroke="#3C5246" stroke-width="2"/>
+<path d="M582 92 c75 0 75 174 150 174" fill="none" stroke="#3C5246" stroke-width="2"/>
+<circle cx="582" cy="92" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
+<circle cx="582" cy="92" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.4s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
+<circle cx="582" cy="92" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.8s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
+<circle cx="582" cy="92" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-1.2s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
+<circle cx="582" cy="92" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-1.6s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
+<circle cx="582" cy="92" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-2.0s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
+<path d="M260 330 L312 178" fill="none" stroke="#3C5246" stroke-width="2"/>
+<path d="M582 178 c75 0 75 114 150 114" fill="none" stroke="#3C5246" stroke-width="2"/>
+<circle cx="582" cy="178" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
+<circle cx="582" cy="178" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.4s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
+<circle cx="582" cy="178" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.8s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
+<circle cx="582" cy="178" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-1.2s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
+<circle cx="582" cy="178" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-1.6s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
+<circle cx="582" cy="178" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-2.0s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
+<path d="M260 330 L312 264" fill="none" stroke="#3C5246" stroke-width="2"/>
+<path d="M582 264 c75 0 75 54 150 54" fill="none" stroke="#3C5246" stroke-width="2"/>
+<circle cx="582" cy="264" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 54 150 54"/></circle>
+<circle cx="582" cy="264" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.6s" repeatCount="indefinite" path="M0 0 c75 0 75 54 150 54"/></circle>
+<circle cx="582" cy="264" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-1.2s" repeatCount="indefinite" path="M0 0 c75 0 75 54 150 54"/></circle>
+<circle cx="582" cy="264" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-1.8s" repeatCount="indefinite" path="M0 0 c75 0 75 54 150 54"/></circle>
+<path d="M260 330 L312 350" fill="none" stroke="#3C5246" stroke-width="2"/>
+<path d="M582 350 c75 0 75 -6 150 -6" fill="none" stroke="#3C5246" stroke-width="2"/>
+<path d="M582 350 c75 0 75 -6 150 -6" fill="none" stroke="#B9CDBF" stroke-width="5" stroke-linecap="round" stroke-dasharray="2 12"><animate attributeName="stroke-dashoffset" values="0;-140" dur="1s" begin="0s" repeatCount="indefinite"/></path>
+<path d="M260 330 L312 484" fill="none" stroke="#3C5246" stroke-width="2"/>
+<path d="M582 484 c75 0 75 -114 150 -114" fill="none" stroke="#3C5246" stroke-width="2"/>
+<circle cx="582" cy="484" r="7" fill="#E08A52"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 -114 150 -114"/></circle>
+<circle cx="582" cy="484" r="7" fill="#E08A52"><animateMotion dur="2.4s" begin="-1.2s" repeatCount="indefinite" path="M0 0 c75 0 75 -114 150 -114"/></circle>
+<path d="M260 330 L312 570" fill="none" stroke="#3C5246" stroke-width="2"/>
+<path d="M582 570 c75 0 75 -174 150 -174" fill="none" stroke="#3C5246" stroke-width="2"/>
+<circle cx="582" cy="570" r="7" fill="#E08A52"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 -174 150 -174"/></circle>
+<path d="M1302 314 L1072 314" fill="none" stroke="#3C5246" stroke-width="2"/>
+<circle cx="1302" cy="314" r="6" fill="#E0B25A"><animateMotion dur="1.5s" begin="-0.0s" repeatCount="indefinite" path="M0 0 l-230 0"/></circle>
+<circle cx="1302" cy="314" r="6" fill="#E0B25A"><animateMotion dur="1.5s" begin="-0.5s" repeatCount="indefinite" path="M0 0 l-230 0"/></circle>
+<circle cx="1302" cy="314" r="6" fill="#E0B25A"><animateMotion dur="1.5s" begin="-1.0s" repeatCount="indefinite" path="M0 0 l-230 0"/></circle>
+<path d="M1072 358 L1302 358" fill="none" stroke="#3C5246" stroke-width="2"/>
+<circle cx="1072" cy="358" r="6" fill="#B9CDBF"><animateMotion dur="1.5s" begin="-0.0s" repeatCount="indefinite" path="M0 0 l230 0"/></circle>
+<circle cx="1072" cy="358" r="6" fill="#B9CDBF"><animateMotion dur="1.5s" begin="-0.5s" repeatCount="indefinite" path="M0 0 l230 0"/></circle>
+<circle cx="1072" cy="358" r="6" fill="#B9CDBF"><animateMotion dur="1.5s" begin="-1.0s" repeatCount="indefinite" path="M0 0 l230 0"/></circle>
+<circle class="lact" cx="0" cy="0" r="26" fill="#E0B25A" opacity="0.25" style="offset-path:path('M1482 380 L1482 600 Q1482 640 1442 640 L170 640 Q130 640 130 600 L130 440')"/>
+<circle class="lact" cx="0" cy="0" r="13" fill="#E0B25A" style="offset-path:path('M1482 380 L1482 600 Q1482 640 1442 640 L170 640 Q130 640 130 600 L130 440')"/>
+</svg>
+<p class="lgrp" style="left:440px; top:280px">ON THE ROBOT</p>
+<p class="lgrp" style="left:440px; top:672px">SIDE CAMERA</p>
+<div class="lchip" style="top:320px; border-color:#B9CDBF"><p class="lcn">head RGB</p><p class="lch">15 Hz</p></div>
+<div class="lchip" style="top:406px; border-color:#B9CDBF"><p class="lcn">head depth</p><p class="lch">15 Hz</p></div>
+<div class="lchip" style="top:492px; border-color:#B9CDBF"><p class="lcn">lidar</p><p class="lch">10 Hz</p></div>
+<div class="lchip" style="top:578px; border-color:#B9CDBF"><p class="lcn">joints + IMU</p><p class="lch">500 Hz</p></div>
+<div class="lchip" style="top:712px; border-color:#E08A52"><p class="lcn">depth</p><p class="lch">5 Hz</p></div>
+<div class="lchip" style="top:798px; border-color:#E08A52"><p class="lcn">RGB</p><p class="lch">2 Hz</p></div>
+<p class="lchan" style="top:432px">PERCEPTION TOOLS</p>
+<p class="ltool lask lA" style="animation-delay:0s">perceive_slab()</p>
+<p class="ltool lask lA" style="animation-delay:4s">perceive_slab()</p>
+<p class="ltool lask lA" style="animation-delay:8s">measure_fill()</p>
+<p class="ltool lans lB" style="animation-delay:0.75s">9 cm too far</p>
+<p class="ltool lans lB" style="animation-delay:4.75s">2.5 cm too far</p>
+<p class="ltool lans lB ok" style="animation-delay:8.75s">seated, +0.3 cm</p>
+<p class="lbot">PRIMITIVE TOOLS · the robot acts on the world</p>
+<p class="lprim lC" style="animation-delay:1.5s">run_primitive("pull")</p>
+<p class="lprim lC" style="animation-delay:5.5s">run_primitive("press")</p>
+<div class="lnode" style="left:128px; top:470px; width:260px; height:240px; animation-delay:0s">
+<p class="lk">REAL WORLD</p>
+<p class="lsub">G1, tray, slab</p>
+<p class="lval lA" style="animation-delay:0s; top:180px">9 cm too far</p>
+<p class="lval lA" style="animation-delay:4s; top:180px">2.5 cm too far</p>
+<p class="lval lA ok" style="animation-delay:8s; top:180px">seated</p>
+</div>
+<div class="lnode" style="left:860px; top:486px; width:350px; height:220px; animation-delay:-3.6s">
+<p class="lk">FUSED WORLD MODEL</p>
+<p class="lsub">robot pose</p>
+<p class="lsub">tray rim, height map</p>
+<p class="lsub">slab pose, tilt, fill</p>
+</div>
+<div class="lnode" style="left:1430px; top:506px; width:360px; height:180px; animation-delay:-2.5s">
+<p class="lk">HARNESS</p>
+<p class="lsub">Claude + tools</p>
+<p class="lval lC" style="animation-delay:1.5s; top:120px">run_primitive("pull")</p>
+<p class="lval lC" style="animation-delay:5.5s; top:120px">run_primitive("press")</p>
+<p class="lval lC ok" style="animation-delay:9.5s; top:120px">finish()</p>
+</div>
+<aside>Left to right. The real world (the G1, the tray, the slab) is seen by every sensor at its real rate (dot spacing roughly to scale; joints + IMU at 500 Hz shown as a continuous flow): head RealSense colour and depth (~15 Hz via the PC2 streamer), Livox MID-360 lidar (10 Hz), joint states + IMU (rt/lowstate, 500 Hz), and the GM461 side camera, depth 5 Hz and colour 2 Hz. All of it is fused into one world model: robot pose from tags + lidar + odometry (EKF), the tray rim, and the slab from both depth cameras (per-cell Kalman height map, slab filter). The harness is Claude plus tools. Claude never sees raw sensor data: it asks the world model through perception tools (perceive_slab, measure_fill, look) and acts through primitive tools (run_primitive). A primitive changes the real world, the sensors see it, and the world model updates. Three turns: 9 cm too far, pull brings it 6.5 cm closer, press seats it, measure_fill confirms. Decision times 2.2 to 3.6 s, measured over three episodes.</aside>
+</section><section data-id="harness"><div class="head"><h2>Claude is the reasoner</h2><p class="eyebrow">The harness</p></div><video src="media/05_harness_sim.mp4" poster="media/05_harness_sim.jpg" muted loop playsinline preload="auto"></video><aside>On top of our perception we built tools; Claude reads the scene through them, decides, and calls the next tool. Whole video at 1.5x; decision times shown are measured in our sim runs (2.2-3.6 s, three episodes); the thoughts are our wording. The press here is our scripted press and does not look realistic: bridge to the next slide, a learned press does this far better.</aside></section><section data-id="rl"><div class="head"><h2>Learn it: RL in an enhanced sim</h2><p class="eyebrow">How do we learn these primitives?</p></div><video src="media/06_rl_progression.mp4" poster="media/06_rl_progression.jpg" muted loop playsinline preload="auto"></video><div class="labels"><p>Untrained · 0 steps · slab top +2.2 cm</p><p>Early · 0.75M steps · slab top +1.2 cm</p><p>Trained · 4M steps · slab top -0.3 cm, seated</p></div><aside>Derck&#x27;s learning-progression clip (PR 5, derck/visualizations): same initial slab pose (across +1.5 cm, along -1.0 cm, yaw +2.5 deg). Left a random policy, middle half_press at 753k steps, right dr350 at 4.0M steps (PPO, 18,336 domain-randomized worlds). Hand-coding primitives for these hands, and reasoning about them, is hard; this is how we learn them.</aside></section><section data-id="real"><div class="head"><h2>On the real robot</h2></div><video src="media/07_harness_real.mp4" poster="media/07_harness_real.jpg" muted loop playsinline preload="auto"></video><aside>Real G1 run (WhatsApp video, 29 Nov). Cuts: approach 0:00-0:10, grasp 1:04-1:11 (fingers close from 1:05), pull 1:32-1:44. No press in this run; a press clip from another run can be appended. Decision times in the chips are measured in sim runs, not this run; result texts are our wording.</aside></section></div><div id="n"></div>
+<script>
+var S=[].slice.call(document.querySelectorAll('section')),i=0,st=document.getElementById('stage');
+function fit(){var k=Math.min(innerWidth/1920,innerHeight/1080);st.style.transform='translate(-50%,-50%) scale('+k+')'}
+function show(n){i=Math.max(0,Math.min(S.length-1,n));S.forEach(function(s,j){s.classList.toggle('on',j===i);var v=s.querySelector('video');if(v){if(j===i){v.currentTime=0;v.play().catch(function(){})}else v.pause()}});document.getElementById('n').textContent=(i+1)+' / '+S.length;location.hash=S[i].dataset.id}
+addEventListener('keydown',function(e){if(['ArrowRight','PageDown',' '].indexOf(e.key)>=0)show(i+1);else if(['ArrowLeft','PageUp'].indexOf(e.key)>=0)show(i-1);else if(e.key==='n')document.body.classList.toggle('notes');else if(e.key==='f'&&document.documentElement.requestFullscreen)document.documentElement.requestFullscreen()});
+addEventListener('click',function(e){show(e.clientX>innerWidth/3?i+1:i-1)});addEventListener('resize',fit);fit();
+var h=location.hash.slice(1),k=S.findIndex(function(s){return s.dataset.id===h});show(k<0?0:k);
+</script></body></html>

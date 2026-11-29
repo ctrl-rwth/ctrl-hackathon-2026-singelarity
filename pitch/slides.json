@@ -1,0 +1,109 @@
+{
+ "title": "An LLM harness for insulation",
+ "event": "Ctrl hackathon · Insulate the wall",
+ "team": "Team Singelarity",
+ "date": "2026-11-29",
+ "format": "16:9, one idea per slide: a short title and one big looping video, nothing else on the slide. Everything the presenter says goes in notes.",
+ "slides": [
+  {
+   "id": "cover",
+   "eyebrow": "Ctrl hackathon · Insulate the wall",
+   "title": "An LLM harness for insulation",
+   "media": null,
+   "notes": "Say early that this is work in progress: perception runs on the real robot; approach, grasp and pull run on the real robot in a short clip at the end; the full loop and the press are shown in simulation."
+  },
+  {
+   "id": "perception",
+   "eyebrow": "Environment perception",
+   "title": null,
+   "media": {
+    "video": "media/02_perception.mp4",
+    "poster": "media/02_perception.jpg",
+    "real": true,
+    "speed": "1x"
+   },
+   "notes": "Jakob's real-robot rerun dashboard (release video-01, screen recording by Derck). Sources: external camera on the scene, head camera colour and depth, lidar scan of the tray, joint states, IMU and walking odometry, fused into one point cloud. Localization and every tool Claude calls are built on this."
+  },
+  {
+   "id": "localization",
+   "eyebrow": "Localization · real robot",
+   "title": null,
+   "media": {
+    "video": "media/03_localization.mp4",
+    "poster": "media/03_localization.jpg",
+    "real": true,
+    "speed": "4x"
+   },
+   "notes": "Jakob's walk03 video (release walk03-video), 5:00-8:31 at 4x, ending where the robot stands at the tray facing tag 4; loops from there. Left: head camera with detected ArUco tags. Right: top-down box-frame map with the fused EKF pose and trail, tag fixes (green), lidar box fixes (orange), slab fit (yellow). Robot pose: EKF over x, y, yaw, predicted from walking odometry, corrected by tag and lidar fixes with a chi-square gate. Slab: 6-state Kalman filter over a per-cell Kalman height map (deployment/g1 on main)."
+  },
+  {
+   "id": "slab-perception",
+   "eyebrow": "Tool · perceive_slab()",
+   "title": "Slab perception",
+   "media": {
+    "video": "media/04_slab_perception.mp4",
+    "poster": "media/04_slab_perception.jpg",
+    "real": true,
+    "speed": "1x",
+    "note": "3 s loop, cropped from the dashboard"
+   },
+   "notes": "Depth from both cameras fused in the tray frame; RANSAC finds the rim and floor planes; a box is fitted to the slab and tracked with a Kalman filter. The tool gives Claude a few numbers: slab in tray, top height, offset, yaw, each with an uncertainty (here top about +1.6 +/- 0.6 cm, yaw -0.5 +/- 0.9 deg)."
+  },
+  {
+   "id": "loop",
+   "eyebrow": "The loop",
+   "title": "Perceive, ask, act on the world",
+   "media": {
+    "html": "loop/loop.html",
+    "css": "loop/deck-css-addition.css",
+    "preview": "loop/loop-preview.gif",
+    "real": false,
+    "note": "animated SVG/CSS slide, 12 s loop: 9 cm too far, pull, press, seated"
+   },
+   "notes": "Every sensor at its real rate (head RGB and depth 15 Hz, lidar 10 Hz, joints and IMU 500 Hz, side camera depth 5 Hz and RGB 2 Hz) is fused into one world model. The harness asks that model through perception tools (perceive_slab, measure_fill) and acts on the world through primitive tools (pull, press). Three turns: 9 cm too far, pull, 2.5 cm too far, press, seated. From slides/loop-animation (assets/slides/loop). Bridge from the perception slides to the harness video."
+  },
+  {
+   "id": "harness",
+   "eyebrow": "The harness",
+   "title": "Claude is the reasoner",
+   "media": {
+    "video": "media/05_harness_sim.mp4",
+    "poster": "media/05_harness_sim.jpg",
+    "real": false,
+    "speed": "1.5x",
+    "note": "left: Claude's trace; right: matching clip (real slab fit, then approach, grasp, pull, press in sim)"
+   },
+   "notes": "On top of our perception we built tools; Claude reads the scene through them, decides, and calls the next tool. Whole video at 1.5x; decision times shown are measured in our sim runs (2.2-3.6 s, three episodes); the thoughts are our wording. The press here is our scripted press and does not look realistic: bridge to the next slide, a learned press does this far better."
+  },
+  {
+   "id": "rl",
+   "eyebrow": "How do we learn these primitives?",
+   "title": "Learn it: RL in an enhanced sim",
+   "media": {
+    "video": "media/06_rl_progression.mp4",
+    "poster": "media/06_rl_progression.jpg",
+    "real": false,
+    "speed": "1x"
+   },
+   "labels": [
+    "Untrained · 0 steps · slab top +2.2 cm",
+    "Early · 0.75M steps · slab top +1.2 cm",
+    "Trained · 4M steps · slab top -0.3 cm, seated"
+   ],
+   "notes": "Derck's learning-progression clip (PR 5, derck/visualizations): same initial slab pose (across +1.5 cm, along -1.0 cm, yaw +2.5 deg). Left a random policy, middle half_press at 753k steps, right dr350 at 4.0M steps (PPO, 18,336 domain-randomized worlds). Hand-coding primitives for these hands, and reasoning about them, is hard; this is how we learn them."
+  },
+  {
+   "id": "real",
+   "eyebrow": "",
+   "title": "On the real robot",
+   "media": {
+    "video": "media/07_harness_real.mp4",
+    "poster": "media/07_harness_real.jpg",
+    "real": true,
+    "speed": "1.5-3x",
+    "note": "12.4 s: perceive_slab, approach, grasp, pull; tool call pops up on each clip"
+   },
+   "notes": "Real G1 run (WhatsApp video, 29 Nov). Cuts: approach 0:00-0:10, grasp 1:04-1:11 (fingers close from 1:05), pull 1:32-1:44. No press in this run; a press clip from another run can be appended. Decision times in the chips are measured in sim runs, not this run; result texts are our wording."
+  }
+ ]
+}

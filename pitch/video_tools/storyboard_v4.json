@@ -1,0 +1,106 @@
+{
+ "_doc": "Edit steps/clips here, then re-render with: .venv-mj4/bin/python make_live_v2.py  (--step N for one piece, --still t.. for frames). Paths relative to repo. decision_s = measured Claude decision time (real s), played at think_speed. clip.in/out = source seconds, clip.speed = playback speed. vis = 'clip' | 'hold' | 'blank'. Old config: storyboard_v2.backup.json",
+ "repo": "/Users/jakobkaiser/code/ctrl-hackathon-singelarity",
+ "output": "runs/videos/harness_live_v4.mp4",
+ "gif": "runs/videos/harness_live_v4.gif",
+ "think_speed": 1.5,
+ "speed": 1.5,
+ "title": "Claude is the reasoner",
+ "subtitle": "",
+ "title_s": 0,
+ "end_line": "Right tools → fast decisions.",
+ "end_s": 1.8,
+ "badge": "1.5× speed · decision times measured",
+ "key_badge": null,
+ "steps": [
+  {
+   "thought": "Where is the slab, and how far from seated?",
+   "decision_s": 3.2,
+   "call": "perceive_slab()",
+   "result": "slab 9 cm too far · far edge up on the rim",
+   "kind": "perc",
+   "vis": "clip",
+   "view_label": "real robot",
+   "clip": {
+    "path": "runs/videos/pitch_steps/0_slab_box.mp4",
+    "in": 0.0,
+    "out": 3.0,
+    "speed": 1.5
+   }
+  },
+  {
+   "thought": "Too far, far edge on the rim. Get my hands in front of its near edge.",
+   "decision_s": 3.1,
+   "call": "approach(target=\"near_edge\")",
+   "result": "hands open in front of the near edge",
+   "kind": "exec",
+   "vis": "clip",
+   "view_label": "sim",
+   "clip": {
+    "path": "runs/videos/pitch_steps/1_approach.mp4",
+    "in": 0.0,
+    "out": 4.0,
+    "speed": 1.5,
+    "crop": "crop=874:492:43:48"
+   }
+  },
+  {
+   "thought": "Fingers over the top corner, thumb on the edge. Close.",
+   "decision_s": 2.4,
+   "call": "grasp_slab(edge=\"near\")",
+   "result": "both hands closed on the near corner",
+   "kind": "exec",
+   "vis": "clip",
+   "view_label": "sim",
+   "clip": {
+    "path": "runs/videos/pitch_steps/2_grasp.mp4",
+    "in": 0.0,
+    "out": 2.52,
+    "speed": 1.5,
+    "crop": "crop=874:492:43:48"
+   }
+  },
+  {
+   "thought": "Pull it towards me so the far edge comes off the rim.",
+   "decision_s": 2.9,
+   "call": "pull_slab(dist_cm=8)",
+   "result": "slab 6.5 cm closer · far edge still on the rim",
+   "kind": "exec",
+   "vis": "clip",
+   "view_label": "sim",
+   "clip": {
+    "path": "runs/videos/pitch_steps/3_pull.mp4",
+    "in": 0.0,
+    "out": 5.52,
+    "speed": 1.5,
+    "crop": "crop=874:492:43:48"
+   }
+  },
+  {
+   "thought": "Nearly in. Press it down.",
+   "decision_s": 3.6,
+   "key": true,
+   "call": "run_primitive(\"press\")",
+   "result": "slab flat in the tray · seated",
+   "kind": "exec",
+   "vis": "clip",
+   "view_label": "sim",
+   "clip": {
+    "path": "runs/videos/pitch_steps/4_press.mp4",
+    "in": 2.0,
+    "out": 9.68,
+    "speed": 1.5,
+    "crop": "crop=874:492:43:48"
+   }
+  },
+  {
+   "thought": "Seated. Done.",
+   "decision_s": 2.2,
+   "call": "finish(success=true)",
+   "result": "episode complete ✓",
+   "kind": "exec",
+   "vis": "hold",
+   "exec_s": 1.0
+  }
+ ]
+}
