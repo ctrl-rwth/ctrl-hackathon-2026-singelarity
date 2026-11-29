@@ -14,6 +14,7 @@ Build gmgrab first: see tools/gm461/README.md (g++ against ~/code/vendor/camport
 """
 import argparse
 import json
+import os
 import math
 import struct
 import subprocess
@@ -26,6 +27,9 @@ import cv2
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
+# colour exposure for gmgrab, microseconds; the camera's own auto-exposure washes the image out in the hall
+# (29 Nov: auto and 1.5 ms too bright / too dark, 8 ms good). GM461_EXPOSURE=auto restores it.
+os.environ.setdefault("GM461_EXPOSURE", "8000")
 GMGRAB = HERE / "gmgrab"
 LAYOUT = HERE / "tags_box.json"
 OUTER = np.array([1.31, 0.6175])
@@ -351,6 +355,7 @@ def live(args):
 
 def snapshot(args):
     cam = Camera(args.ip)
+    time.sleep(args.warmup)                                    # let auto-exposure settle; first frames are washed out
     try:
         out, calib, depth, rgb, seen, extra = measure(cam, args.along)
     finally:
@@ -373,6 +378,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("command", choices=("live", "snapshot"))
     parser.add_argument("--along", type=float, default=0.20, help="press.py's along of the hand that will grip (+ = robot's left)")
+    parser.add_argument("--warmup", type=float, default=3.0, help="snapshot: seconds to wait for exposure before measuring")
     parser.add_argument("--slab-thickness", type=float, default=None,
                         help="slab thickness, m (default: as deep as the cavity, 0.116; the cut slab of 29 Nov is about half)")
     parser.add_argument("--ip", default=None, help="camera IP (default: the first GM461 found)")

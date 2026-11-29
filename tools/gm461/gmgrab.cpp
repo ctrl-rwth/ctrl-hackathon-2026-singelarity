@@ -1,3 +1,4 @@
+#include <cstdlib>
 // gmgrab: stream a Percipio GM461 (camport4 SDK, GenICam API) to stdout for tools/gm461/gm461.py.
 //
 //   gmgrab [--ip IP] [--sources Depth,Texture] [--frames N]
@@ -95,6 +96,18 @@ int main(int argc, char** argv) {
         char fmt[64] = "?"; TYEnumGetString(hDev, "PixelFormat", fmt, sizeof(fmt));
         int64_t w = 0, h = 0; TYIntegerGetValue(hDev, "IntrinsicWidth", &w); TYIntegerGetValue(hDev, "IntrinsicHeight", &h);
         fprintf(stderr, "gmgrab: enabled %s, pixel format %s\n", src.c_str(), fmt);
+        if (src == "Texture") {          // colour exposure: GM461_EXPOSURE=auto (default) or a time in microseconds
+            const char* want = getenv("GM461_EXPOSURE");
+            std::string mode = want ? want : "auto";
+            if (mode == "auto") {
+                TYBooleanSetValue(hDev, "ExposureAuto", true);
+            } else {
+                TYBooleanSetValue(hDev, "ExposureAuto", false);
+                TYFloatSetValue(hDev, "ExposureTime", atof(mode.c_str()));
+            }
+            bool on = false; double t = -1; TYBooleanGetValue(hDev, "ExposureAuto", &on); TYFloatGetValue(hDev, "ExposureTime", &t);
+            fprintf(stderr, "gmgrab: Texture ExposureAuto %d, ExposureTime %.0f\n", (int)on, t);
+        }
         calib << (first ? "" : ",") << "\"" << src << "\":{\"PixelFormat\":\"" << fmt << "\",\"IntrinsicWidth\":" << w
               << ",\"IntrinsicHeight\":" << h;
         for (const char* f : {"Intrinsic", "Intrinsic2", "Rotation", "Extrinsic", "Distortion"})
