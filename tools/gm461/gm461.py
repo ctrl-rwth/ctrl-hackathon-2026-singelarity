@@ -218,7 +218,10 @@ def far_gap(xs, ys, grid, along, width=0.06):
     return None
 
 
-def slab_state(xs, ys, grid, alongs=(0.30, 0.0, -0.30)):
+SLAB_THICKNESS = CAVITY_DEPTH            # full slab; the 29 Nov slab had a layer cut off (about half)
+
+
+def slab_state(xs, ys, grid, alongs=(0.30, 0.0, -0.30), thickness=None):
     """The slab in the tray, for planners: far-edge gaps -> across offset and turn, near edge, and fill."""
     gaps = {a: far_gap(xs, ys, grid, a) for a in alongs}
     near = {a: near_edge(xs, ys, grid, a) for a in alongs}
@@ -235,13 +238,14 @@ def slab_state(xs, ys, grid, alongs=(0.30, 0.0, -0.30)):
     inside = (xs > RIM + 0.03) & (xs < OUTER[0] - RIM - 0.03)
     cav = grid[inside][:, (ys > RIM + 0.03) & (ys < OUTER[1] - RIM - 0.03)]
     seen = np.isfinite(cav)
-    seated = seen & (cav > -0.04) & (cav < 0.015)
-    proud = float(np.nanpercentile(cav, 98)) if seen.any() else None
+    top = -(CAVITY_DEPTH - (SLAB_THICKNESS if thickness is None else thickness))   # seated top, m (0 = rim)
+    seated = seen & (cav > top - 0.04) & (cav < top + 0.015)
+    proud = float(np.nanpercentile(cav, 98)) - top if seen.any() else None          # above the seated top
     return {"across_cm": None if across is None else round(across, 1), "yaw_deg": yaw, "too_far": bool(too_far),
             "far_gap_cm": {f"{a:+.2f}": g for a, g in gaps.items()},
             "near_edge": {f"{a:+.2f}": {"inward_cm": n["inward_cm"], "top_cm": n["top_cm"]} for a, n in near.items()},
             "fill_frac": round(float(seated.sum() / max(seen.sum(), 1)), 3), "seen_frac": round(float(seen.mean()), 3),
-            "max_proud_cm": None if proud is None else round(100 * proud, 1),
+            "max_proud_cm": None if proud is None else round(100 * proud, 1), "seated_top_cm": round(100 * top, 1),
             "seated": bool(proud is not None and proud < 0.015 and seated.sum() > 0.85 * max(seen.sum(), 1)
                            and across is not None and abs(across) < 2.0)}
 
@@ -369,9 +373,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("command", choices=("live", "snapshot"))
     parser.add_argument("--along", type=float, default=0.20, help="press.py's along of the hand that will grip (+ = robot's left)")
+    parser.add_argument("--slab-thickness", type=float, default=None,
+                        help="slab thickness, m (default: as deep as the cavity, 0.116; the cut slab of 29 Nov is about half)")
     parser.add_argument("--ip", default=None, help="camera IP (default: the first GM461 found)")
     parser.add_argument("--out", default=str(HERE.parent.parent / "runs" / "gm461"))
     args = parser.parse_args()
+    if args.slab_thickness is not None:
+        global SLAB_THICKNESS
+        SLAB_THICKNESS = args.slab_thickness
     (live if args.command == "live" else snapshot)(args)
 
 
