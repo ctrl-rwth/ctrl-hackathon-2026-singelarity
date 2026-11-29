@@ -1070,7 +1070,7 @@ def main(argv=None):
                 hovers.append((segment, edge))
             pause("Each wrist will go down to just above the rim in turn. Is the tray EMPTY?")
             player.move(transit, label="transit")
-            offsets = {}
+            offsets, heights = {}, {}
             for segment, edge in hovers:
                 side = segment["side"]
                 player.move(segment["there"] + [edge], label=f"stance {side}", speed=0.25)
@@ -1082,19 +1082,30 @@ def main(argv=None):
                             offsets[side] = float(typed.replace(",", ".")) / 100
                         except ValueError:
                             print("A number, please: for example 0, 1.5 or -2")
+                    typed = input(f"And how high is it above the rim top, in cm? (planned: {100 * cfg.above:.0f}; Enter to skip) ")
+                    try:
+                        heights[side] = float(typed.replace(",", ".")) / 100
+                    except ValueError:
+                        pass
                 else:
                     player.hold(1.0)
                 player.back_to(transit[-1], label=f"stance {side} back")
             if len(offsets) == 2:
                 standoff, yaw = stance_from_offsets(cfg, offsets["left"], offsets["right"])
                 off = (standoff - cfg.standoff, yaw - cfg.yaw_deg)
+                # a wrist seen higher above the rim than planned means the rim is lower than assumed
+                rim = cfg.rim_height - (float(np.mean(list(heights.values()))) - cfg.above) if heights else cfg.rim_height
                 results.append({"left_cm": 100 * offsets["left"], "right_cm": 100 * offsets["right"],
-                                "standoff": round(standoff, 3), "yaw_deg": round(yaw, 1)})
+                                "standoff": round(standoff, 3), "yaw_deg": round(yaw, 1), "rim_height": round(rim, 3)})
                 print(f"\nThe robot stands {100 * abs(off[0]):.1f} cm {'closer to' if off[0] < 0 else 'further from'} the tray than "
                       f"assumed and is turned {abs(off[1]):.1f} degrees {'to its left' if off[1] < 0 else 'to its right'} of square.")
-                if abs(off[0]) > STANCE_OK[0] or abs(off[1]) > STANCE_OK[1]:
-                    problem = (f"the stance is off by more than {100 * STANCE_OK[0]:.1f} cm or {STANCE_OK[1]:.1f} degrees: stand the robot "
-                               f"again and repeat, or run everything with --standoff {standoff:.3f} --yaw-deg {yaw:.1f}")
+                if heights:
+                    print(f"The rim top is {100 * abs(rim - cfg.rim_height):.1f} cm {'lower' if rim < cfg.rim_height else 'higher'} "
+                          f"than assumed ({rim:.3f} m against {cfg.rim_height:.3f} m).")
+                if abs(off[0]) > STANCE_OK[0] or abs(off[1]) > STANCE_OK[1] or abs(rim - cfg.rim_height) > 0.01:
+                    problem = (f"the stance is off by more than {100 * STANCE_OK[0]:.1f} cm or {STANCE_OK[1]:.1f} degrees, or the rim "
+                               f"height by more than 1 cm: stand the robot again and repeat, or run everything with "
+                               f"--standoff {standoff:.3f} --yaw-deg {yaw:.1f} --rim-height {rim:.3f}")
                 else:
                     print("That is within what the plan allows for. Do not move the robot's feet from here on.")
         elif cfg.command == "sweep":
