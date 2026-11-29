@@ -1,5 +1,5 @@
 .venv/
-logs/**/*.rrd
-logs/.replay_*/
-logs/.dbg/
 __pycache__/
+# recordings, renders and scratch output: never in git
+logs/*
+!logs/.gitkeep

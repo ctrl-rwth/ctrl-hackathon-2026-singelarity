@@ -43,13 +43,26 @@ Every run writes `logs/<policy>_<backend>_<timestamp>.rrd`. On the real robot no
 | `g1/robot.py` | `G1Robot`: `wait_ready()`, `observe()`, `act()`, `close()`. Logs everything. |
 | `g1/backends.py` | `SimBackend` (first-order lag, no robot) and `DdsBackend` (real) |
 | `g1/camera.py` | `webcam` (opencv) and `realsense` (pyrealsense2, aligned depth) grabbers, background thread |
-| `g1/logger.py` | rerun entity layout |
+| `g1/logger.py` | rerun entity layout, logs on a background thread |
+| `g1/blueprint.py` | default rerun viewer layout |
 | `g1/joints.py` | 29-DoF joint names, arm_sdk joint order, hand motor order |
-| `policies/` | `noop`, `hold`, `wave`. Add yours to `REGISTRY` in `policies/__init__.py` |
-| `run_policy.py` | the loop |
+| `g1/geometry.py` | SE(3)/SE(2) helpers |
+| `g1/aruco.py`, `g1/localizer.py` | ArUco detection + PnP, 3-state EKF (x, y, yaw in the box frame) |
+| `g1/boxfit.py`, `g1/boxdepth.py` | mock-up rectangle from a lidar scan / from depth (depth fit fails with the batt in) |
+| `g1/slab.py`, `g1/slabtrack.py`, `g1/worldmodel.py` | slab height map + fit, live world model fusing head + external depth |
+| `g1/extcam.py` | client for `scripts/extcam_server.py` (GM461) |
+| `policies/` | `noop`, `hold`, `wave`, `walk_to`. Add yours to `REGISTRY` in `policies/__init__.py` |
+| `run_policy.py` | the loop (`--help` for every flag) |
+| `config/` | `tags_box.json` (tag layout of the real mock-up), `walk_plan.json` (route + safety limits for `walk_to --plan`) |
+| `tags/` | printable tag PDFs + mounting plan |
+| `docs/slab-tracking.md` | tray + slab tracking, live world model, findings, open issues |
 | `scripts/pc2_cam_server.py` | runs on PC2, streams RealSense rgb+depth over TCP :5600 |
 | `scripts/fake_robot.py` | fake G1 over real DDS on loopback: `uv run scripts/fake_robot.py lo`, then `run_policy.py --iface lo [--send]`. Checks CRC of what we send. |
 | `scripts/sync_to_robot.sh` | rsync whole repo to PC2 + `uv sync` there |
+| `scripts/demo_sim_scene.py` | end-to-end sim demo: walk, lidar box fit, slab, no robot |
+| `scripts/make_tags.py`, `tag_check.py`, `tag_survey.py` | print tags, identify mounted tags, check mounted tags against the layout |
+| `scripts/replay_localize.py`, `replay_fused.py`, `replay_world.py`, `scene_slab.py` | offline replays over `.rrd` recordings / GM461 clips |
+| `scripts/extcam_server.py` | live GM461 external camera server for the world model |
 | `third_party/unitree_sdk2_python` | submodule |
 
 ## Policy contract
