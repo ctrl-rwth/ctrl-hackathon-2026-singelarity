@@ -89,6 +89,18 @@ REGISTRY: dict[str, Primitive] = {
         required=["x", "distance"],
         check=_push_check,
     ),
+    "steer": Primitive(
+        name="steer",
+        description=("Robot only: operator-steered press. The fist hovers over (x, inward_cm); the operator nudges it in "
+                     "the terminal (in/out, along, down/up); moving down into the slab presses at the arm's normal "
+                     "stiffness up to force_n. Use to press where the fixed press points do not reach or are too weak."),
+        params={"x": {"type": "number", "minimum": -0.35, "maximum": 0.35, "description": "along the tray, m; x<0 left hand"},
+                "inward_cm": {"type": "number", "minimum": 2, "maximum": 20, "description": "start this far in from the near inner face, cm"},
+                "force_n": {"type": "number", "minimum": 5, "maximum": 60, "description": "a downward move stops at this force, N"},
+                "lean_deg": {"type": "number", "minimum": 10, "maximum": 24, "description": "forward lean"}},
+        required=["x"],
+        check=_push_check,
+    ),
     "press": Primitive(
         name="press",
         description=(

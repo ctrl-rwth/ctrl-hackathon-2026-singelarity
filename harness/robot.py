@@ -221,6 +221,15 @@ class RobotPrimitives:
             return {"side": side, "exit_code": code, "stopped": run.get("stopped"),
                     **{k: res[k] for k in ("planned_cm", "hand_moved_cm", f"{side}_moved_in_cm", "fingers_after_grip",
                                            "peak_holding_back_n", "slab_moved_cm") if k in res}}
+        if name == "steer":
+            side = "right" if args["x"] > 0 else "left"
+            if side not in self.sides:
+                return {"aborted": f"the {side} hand is not in use on this robot"}
+            code, run = self._run_grip(["run", "--steer", "--side", side, "--along", f"{-args['x']:.3f}",
+                                        "--inward", f"{args.get('inward_cm', 8) / 100:.3f}",
+                                        "--steer-force", f"{args.get('force_n', 40):.0f}",
+                                        "--lean-deg", f"{args.get('lean_deg', 15):.0f}", "--speed", "0.35"])
+            return {"side": side, "exit_code": code, "stopped": run.get("stopped"), "presses": run.get("result", {}).get("steer")}
         if name == "press":
             points = {"left": [0.12, 0.30], "right": [-0.12, -0.30]}
             segments = ",".join(f"{p:.2f}" for s in self.sides for p in points[s])
