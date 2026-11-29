@@ -204,6 +204,48 @@ def near_edge(xs, ys, grid, along, width=0.06):
     return {"x_box": round(float(x0), 3), "edge_y_box": None, "inward_cm": None, "top_cm": None}
 
 
+def far_gap(xs, ys, grid, along, width=0.06):
+    """Gap between the slab's far edge and the far inner face (cm) in the strip at `along`: how far the slab sits
+    too close to the robot (the slab is as wide as the cavity, so a slab in line leaves no gap)."""
+    x0 = OUTER[0] / 2 - along
+    strip = np.nanmedian(grid[np.abs(xs - x0) < width], axis=0)
+    far_face = OUTER[1] - RIM
+    stop = np.searchsorted(ys, RIM + 0.02)
+    for j in range(np.searchsorted(ys, far_face - 0.015), stop, -1):
+        ahead = strip[j - 3:j + 1]
+        if np.isfinite(ahead).sum() >= 3 and np.nanmedian(ahead) > -CAVITY_DEPTH + 0.025:
+            return round(100 * float(max(far_face - ys[j], 0.0)), 1)
+    return None
+
+
+def slab_state(xs, ys, grid, alongs=(0.30, 0.0, -0.30)):
+    """The slab in the tray, for planners: far-edge gaps -> across offset and turn, near edge, and fill."""
+    gaps = {a: far_gap(xs, ys, grid, a) for a in alongs}
+    near = {a: near_edge(xs, ys, grid, a) for a in alongs}
+    far = sorted((a, g) for a, g in gaps.items() if g is not None)
+    nears = sorted((a, n["inward_cm"]) for a, n in near.items() if n["inward_cm"] is not None)
+    too_far = bool(nears) and np.mean([v for _, v in nears]) > 3.0   # near edge well inside: pushed too far
+    # offsets in cm, + = the slab sits too far from the robot; per along, from the edge that shows it
+    used = [(a, v - 1.0) for a, v in nears] if too_far else [(a, -g) for a, g in far]
+    across = float(np.mean([v for _, v in used])) if used else None
+    yaw = None
+    if len(used) >= 2:                                       # + = the robot's left end sits further from the robot
+        (a0, v0), (a1, v1) = used[0], used[-1]
+        yaw = round(float(np.degrees(np.arctan((v1 - v0) / 100 / (a1 - a0)))), 1)
+    inside = (xs > RIM + 0.03) & (xs < OUTER[0] - RIM - 0.03)
+    cav = grid[inside][:, (ys > RIM + 0.03) & (ys < OUTER[1] - RIM - 0.03)]
+    seen = np.isfinite(cav)
+    seated = seen & (cav > -0.04) & (cav < 0.015)
+    proud = float(np.nanpercentile(cav, 98)) if seen.any() else None
+    return {"across_cm": None if across is None else round(across, 1), "yaw_deg": yaw, "too_far": bool(too_far),
+            "far_gap_cm": {f"{a:+.2f}": g for a, g in gaps.items()},
+            "near_edge": {f"{a:+.2f}": {"inward_cm": n["inward_cm"], "top_cm": n["top_cm"]} for a, n in near.items()},
+            "fill_frac": round(float(seated.sum() / max(seen.sum(), 1)), 3), "seen_frac": round(float(seen.mean()), 3),
+            "max_proud_cm": None if proud is None else round(100 * proud, 1),
+            "seated": bool(proud is not None and proud < 0.015 and seated.sum() > 0.85 * max(seen.sum(), 1)
+                           and across is not None and abs(across) < 2.0)}
+
+
 def box_lines():
     o, r = OUTER, RIM
     rect = lambda x0, y0, x1, y1, z: [(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z), (x0, y0, z)]
@@ -221,7 +263,8 @@ def measure(cam, along):
     rim = grid[(np.abs(xs - OUTER[0] / 2) < 0.5)][:, (ys > 0.005) & (ys < 0.045)]
     out = {"tags": pose["tags"], "reproj_px": round(pose["reproj_px"], 2),
            "camera_box_m": np.round(pose["T_box_rgb"][:3, 3], 3).tolist(),
-           "near_rim_reads_cm": round(100 * float(np.nanmedian(rim)), 1) if np.isfinite(rim).any() else None, **edge}
+           "near_rim_reads_cm": round(100 * float(np.nanmedian(rim)), 1) if np.isfinite(rim).any() else None, **edge,
+           "slab": slab_state(xs, ys, grid)}
     return out, calib, depth, rgb, seen, (pts, xs, ys, grid, pose)
 
 
