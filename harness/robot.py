@@ -156,7 +156,7 @@ class RobotPrimitives:
             # grip.py's edge grasp with the settings that held the slab on 29 Nov (lean 24, fingers tipped up)
             grip = ["run", "--side", side, "--along", f"{-args['x']:.3f}",
                     "--edge-inward", f"{args['edge_inward_cm'] / 100:.3f}", "--edge-top", f"{args.get('edge_top_cm', 3.0) / 100:.3f}",
-                    "--lean-deg", "24", "--speed", "0.35", "--palm-gap", "0.0", "--insert", "0.07", "--fingers-up", "10", "20",
+                    "--lean-deg", f"{args.get('lean_deg', 21):.0f}", "--speed", "0.35", "--palm-gap", "0.0", "--insert", "0.07", "--fingers-up", "10", "20",
                     "--in-limit", "12", "--fingers", "0.0", "--thumb-bend", "0.4", "--distance", f"{-args['distance']:.3f}",
                     "--pull-lift", f"{args.get('lift', 0.03):.3f}", "--pull-limit", "20"]
             code, run = self._run_grip(grip)

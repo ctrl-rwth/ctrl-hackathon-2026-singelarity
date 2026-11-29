@@ -84,6 +84,7 @@ REGISTRY: dict[str, Primitive] = {
             "lift": {"type": "number", "minimum": 0.0, "maximum": 0.06, "description": "lift while pulling, m"},
             "edge_inward_cm": {"type": "number", "minimum": 0, "maximum": 20, "description": "robot: measured near edge, cm in from the near inner face"},
             "edge_top_cm": {"type": "number", "minimum": -10, "maximum": 15, "description": "robot: measured top of the slab at that edge, cm above the rim"},
+            "lean_deg": {"type": "number", "minimum": 10, "maximum": 24, "description": "robot: forward lean for reach; if grip.py finds no clear way, try 21, 18, 15, 12"},
         },
         required=["x", "distance"],
         check=_push_check,
