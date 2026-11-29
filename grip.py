@@ -488,6 +488,16 @@ def main(argv=None):
             if typed.strip().lower() != "a":
                 break
             ramp(player, hands, log, sides, goal, OPEN, 1.0, "reopen for another pull", gain=soft)
+            # the pull lifted the hand; let go, the edge drops back: come down by the lift so the next grip meets it
+            # (29 Nov: repeated pulls without this closed above the edge and only moved the slab part of the way)
+            if args.pull_lift > 0:
+                pose = player.target.copy()
+                for side in sides:
+                    knots = line_knots(palm, checker, side, pose, palm.contact(side, pose)[0], np.array([0.0, 0.0, -args.pull_lift]),
+                                       cfg, args, step=0.005, trays=False)
+                    if knots:
+                        pose = knots[-1]
+                player.move([pose], label="down to the edge again", speed=cfg.press_speed, gain=soft)
             result.pop("slab_moved_cm", None)
         pause("Next: the fingers open and the hand(s) lift.")
         ramp(player, hands, log, sides, goal, OPEN, 1.0, "open", gain=soft)
