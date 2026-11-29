@@ -1,0 +1,13 @@
+[project]
+name = "realsim"
+version = "0.1.0"
+description = "Real-to-sim tools: GM461 stereo export, FoundationStereo depth, slab measurements"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy",
+  "opencv-python-headless",
+  # rerun 0.44 reads the 0.39-written .rrd files via rerun.chunk.RrdReader;
+  # it needs datafusion 54 (55 fails with a table-provider version error).
+  "rerun-sdk==0.44.*",
+  "datafusion>=54,<55",
+]

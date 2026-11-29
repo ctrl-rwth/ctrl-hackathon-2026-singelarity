@@ -4,3 +4,18 @@ __pycache__/
 .DS_Store
 .idea/
 .vscode/
+*.pyc
+.build/
+harness/.claude_oauth_token
+# realsim: code is tracked, data and outputs are not
+realsim/out/
+realsim/handtrack/booth_*/
+realsim/handtrack/demo1/
+realsim/handtrack/models/
+realsim/handtrack/*.json
+realsim/track/booth_*/
+realsim/track/demo1/
+**/__pycache__/
+realsim/**/*.log
+realsim/handtrack/*.txt
+realsim/strategy/booth_*.json

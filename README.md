@@ -7,68 +7,86 @@ mock-up and presses an insulation batt into its cavity.
 **Approach slides:** https://claude.ai/artifact/Q3TxWnjQd3wrVepUhjunCU
 
 ```
- head RealSense ─┐                                   ┌─> rt/arm_sdk      (arms + waist)
- Livox MID-360  ─┤                                   ├─> rt/inspire/cmd  (hands)
- rt/lowstate    ─┼─> G1Robot.observe() ─> policy ─>──┼─> LocoClient.Move (walking)
- ArUco tags     ─┤        │                          │
- GM461 ext cam  ─┘        └── localizer + world model ┘   everything logged to rerun (.rrd)
+          perception                       decision                         action
+ head RealSense, Livox MID-360,     harness/: LLM or heuristic        press.py / grip.py: collision-checked
+ ArUco tags, GM461 side camera ──>  planner over perception    ──>    arm plans, force-guarded presses,
+ deployment/g1: localization,       tools + a primitive registry      sweeps, pulls (sim or robot)
+ slab world model                   slab_policy.py: PPO sweeps        deployment/: walking, arm_sdk, hands
 ```
 
-## What's in here
+## Repository layout
 
 | path | what |
 |---|---|
-| [`deployment/`](deployment/) | Everything that runs against the real robot: `G1Robot` wrapper, sim / DDS backends, policies, localization, slab tracking, tools. **Start here.** |
-| [`deployment/README.md`](deployment/README.md) | Setup, running policies, DDS topics, network, robot boot checklist, localization + walking |
-| [`deployment/docs/slab-tracking.md`](deployment/docs/slab-tracking.md) | Tray + slab tracking and the live world model: how it works, findings, open issues |
-| `deployment/third_party/unitree_sdk2_python` | Unitree SDK, git submodule |
+| **Robot runtime** | |
+| [`deployment/`](deployment/) | `G1Robot` wrapper (sim / DDS backends), `run_policy.py`, localization (ArUco + lidar EKF), `walk_to`, slab world model, rerun logging. See [`deployment/README.md`](deployment/README.md) and [`deployment/docs/slab-tracking.md`](deployment/docs/slab-tracking.md) |
+| [`press.py`](press.py) | Near-edge press: plans and runs force-limited wrist presses along the slab, in sim or on the robot (`--robot IF`) |
+| [`grip.py`](grip.py) | Grip tests: fists / claw / edge grasp and pull with the Inspire hands |
+| [`g1_arms.py`](g1_arms.py) | Upper-body kinematics, gravity feedforward, safe trajectory playback (`SimRobot` / `RealRobot` over `rt/arm_sdk`) |
+| **Planning** | |
+| [`harness/`](harness/) | LLM planner (Claude API, Claude Code over MCP, or heuristic) over perception tools and a primitive registry. See [`harness/README.md`](harness/README.md) |
+| [`slab_policy.py`](slab_policy.py) | Policy contract: tray frame, reach region, sweep mapping, numpy-only `.npz` inference |
+| [`slab_env.py`](slab_env.py), [`slab_mjlab.py`](slab_mjlab.py) | Sweep training environments: CPU (SB3) and 4096-world GPU (mjlab / RSL-RL PPO) |
+| `slab_reach_front*.npz` | Reach tables the sweep policy uses |
+| **Simulation** | |
+| [`slab_model.py`](slab_model.py) | Calibrated flexible insulation slab (10 mm oversize, timber friction 1.3) |
+| [`sim/`](sim/) | MuJoCo tray scene (`panel_scene`), Level B eval scene, G1 motion primitives at the tray (`tnijdam_primitives`) |
+| [`sim/slab_lab/`](sim/slab_lab/) | Soft-body slab on MuJoCo 4: calibration, grip and pull studies. See its README |
+| [`runs/tests/`](runs/tests/) | Calibration and press-in studies (dent, creep, springback, booth replays) |
+| **Real to sim** | |
+| [`realsim/`](realsim/) | GM461 stereo export, FoundationStereo depth, tray + slab tracking, hand tracking, demo strategy extraction |
+| [`tools/`](tools/) | Reach maps, sweep checks, fake G1 over DDS, GM461 grabber, run index, cluster training job |
+| [`viz/`](viz/) | Record any sim or robot run into rerun (`python -m viz.record ...`), web player |
+| **Data and notes** | |
+| [`runs/robot_2026-11-29/`](runs/robot_2026-11-29/) | Every robot and dry run from the 28/29 Nov session, with a timeline README |
+| `runs/5090_live/`, `runs/slab_ppo/` | Policy checkpoints used by `deployment/policies/slab.py` |
+| `assets/` | Measured tray dimensions, meshes and textures, reference motions, demo videos |
+| [`notes/`](notes/) | [Technical proposal](notes/proposal.md), [RL policy proposal](notes/rl_policy_proposal.md), [harness + primitives handoff](notes/tnijdam_handoff.md), agent tasks, reach maps |
 
-## Quick start
+## Setup
+
+Two Python environments, because the robot SDK pins Python 3.10:
 
 ```bash
 git clone --recurse-submodules <this repo>
-cd deployment
-uv sync                                                    # Python 3.10 (forced by cyclonedds 0.10.2)
 
-uv run run_policy.py --policy wave --sim --spawn           # no robot: fake backend + rerun viewer
-uv run scripts/demo_sim_scene.py                           # no robot: full walk + lidar + slab demo
+# robot runtime (Python 3.10, cyclonedds 0.10.2)
+cd deployment && uv sync && cd ..
+
+# simulation, planning, press/grip tools (repo root)
+uv venv --python 3.12
+uv pip install -r sim/requirements.txt -r viz/requirements.txt
 ```
 
-On the robot (laptop on the G1 ethernet, `192.168.123.99/24`):
+`sim/slab_lab` needs MuJoCo 4 in a third venv and `realsim/` has its own `pyproject.toml`; see their READMEs.
+Several scripts look for the organizers' G1 model at `../ctrl-hackathon-2026/insulate-the-wall/`.
+
+## Quick start
+
+No robot:
 
 ```bash
-uv run run_policy.py --policy noop --iface <nic> --camera remote --lidar --spawn     # observe + log only
-uv run run_policy.py --policy walk_to --iface <nic> --camera remote --lidar --box \
-    --tags config/tags_box.json --plan config/walk_plan.json --walk --send          # walk to the wall
+.venv/bin/python -m harness.run --agent heuristic --across-cm -8 --yaw-deg 4     # planner + primitives in sim
+.venv/bin/python press.py preview                                                # the near-edge press pass
+.venv/bin/python slab_env.py evaluate --episodes 12 --policy runs/slab_ppo/pinned-0303.zip
+cd deployment && uv run run_policy.py --policy wave --sim --spawn                # robot loop on the fake backend
 ```
 
-Nothing is ever sent to the robot without `--send` (and `--walk` for locomotion). Arms go through
-`rt/arm_sdk` only, so the built-in balance controller always keeps the legs. See the
-[boot checklist](deployment/README.md#robot-boot-checklist-what-worked-28-nov-2026) before powering up.
+On the robot (laptop on the G1 ethernet, `192.168.123.0/24`; read the
+[boot checklist](deployment/README.md#robot-boot-checklist-what-worked-28-nov-2026) first):
 
-## Status
+```bash
+cd deployment
+uv run run_policy.py --policy noop --iface <nic> --camera remote --lidar --spawn    # observe + log only
+uv run run_policy.py --policy walk_to --iface <nic> --camera remote --lidar --box \
+    --tags config/tags_box.json --plan config/walk_plan.json --walk --send         # walk to the wall
+cd .. && .venv/bin/python press.py ready --robot <nic>                              # arms to the waiting pose
+```
 
-| piece | state |
-|---|---|
-| Observe / log / arm + hand commands over DDS | works on hardware |
-| Head camera (RealSense via PC2 TCP streamer), lidar | works on hardware |
-| ArUco + lidar box-fit localization (EKF in the box frame) | validated on recordings |
-| `walk_to` with waypoints, look-at, safety fence | sim + loopback DDS; first real walks in progress |
-| Slab world model (head depth + external GM461 camera) | validated on recordings, live run pending |
-| Press-in policy | on team branches (see below) |
-
-## Branches
-
-Main holds the deployment stack. Work in progress lives on personal branches:
-
-| branch | what |
-|---|---|
-| `js/rl-policy-experiments`, `js/harness-sim`, `js/slab-calib` | MuJoCo / mjlab press policy (PPO), slab env |
-| `derck/*` | mesh generation, perception harness, grip-pull, eval benchmark, visualizations |
-| `tnijdam/*` | harness, motion primitives, slab lab |
-| `gemini/press-in`, `press-test` | press-in experiments |
+Nothing moves without `--send` / `--robot`. Arms only go through `rt/arm_sdk`, so the built-in
+balance controller keeps the legs.
 
 ## Data
 
-Recordings (`deployment/logs/*.rrd`, several GB) are not in git. Ask on the team chat for the
-`tags_walk_*` and GM461 booth clips.
+Large recordings (`deployment/logs/*.rrd`, GM461 clips, `realsim/out/`) are not in git. The GM461 booth
+recordings are partner data: keep them and anything derived from them off public services.

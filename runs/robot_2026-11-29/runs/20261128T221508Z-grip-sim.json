@@ -1,0 +1,94 @@
+{
+  "grip": {
+    "command": "run",
+    "side": "right",
+    "along": 0.2,
+    "inward": 0.1,
+    "hover": 0.22,
+    "floor": 0.0,
+    "press": 8.0,
+    "distance": -0.08,
+    "pull_limit": 30.0,
+    "fingers": 0.3,
+    "thumb_bend": 1.0,
+    "thumb_rotation": 1.0,
+    "grip_time": 1.5,
+    "palm_along": 0.06,
+    "fingers_up": [
+      -5.0,
+      10.0
+    ]
+  },
+  "settings": {
+    "command": "ready",
+    "along": "0.3",
+    "config": "None",
+    "robot": "None",
+    "domain": "0",
+    "model_dir": "None",
+    "viewer": "False",
+    "yes": "False",
+    "rim_height": "0.798",
+    "standoff": "0.2",
+    "shift": "0.0",
+    "yaw_deg": "0.0",
+    "height_offset": "0.0",
+    "face": "palm",
+    "segments": "[0.12, 0.3, -0.12, -0.3]",
+    "inward": "0.06",
+    "approach": "0.15",
+    "overpress": "0.02",
+    "slab_on_top": "None",
+    "force": "20.0",
+    "press_push": "0.0",
+    "probe_force": "6.0",
+    "contact_force": "3.0",
+    "press_gain": "1.0",
+    "press_speed": "0.15",
+    "speed": "0.5",
+    "hold": "1.0",
+    "lean_deg": "12.0",
+    "fingers_up_deg": "[0.0, 15.0]",
+    "ready_along": "0.25",
+    "above": "0.03",
+    "x": "0.0",
+    "y": "-0.6",
+    "height": "0.03",
+    "heading_deg": "90.0",
+    "length": "0.1",
+    "push_force": "25.0",
+    "sweep_approach": "0.18",
+    "sweep_twist_deg": "30.0",
+    "sweep_contact": "0.07",
+    "push_contact": "-0.02",
+    "tray_gap": "0.05",
+    "sim_proud": "0.06",
+    "sim_seat_force": "12.0",
+    "sim_fingers": "1.4"
+  },
+  "result": {
+    "sides": [
+      "right"
+    ],
+    "distance_cm": -8.0,
+    "right_contact_cm": 7.7,
+    "right_press_n": 8.2,
+    "fingers_after_grip": {
+      "right": [
+        0.3,
+        0.3,
+        0.3,
+        0.3,
+        1.0,
+        1.0
+      ]
+    },
+    "hand_moved_cm": {
+      "right": -7.6
+    },
+    "planned_cm": 8.0,
+    "stopped_by_force": false,
+    "peak_holding_back_n": 0.0
+  },
+  "stopped": null
+}
