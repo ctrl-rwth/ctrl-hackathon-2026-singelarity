@@ -73,7 +73,10 @@ REGISTRY: dict[str, Primitive] = {
             "Finishing press pass along the near edge: both wrists press down at four points (±0.12, ±0.30 m "
             "along) about 6 cm inside the near rail, each stopping at `force` N or at seated height. Use when the "
             "slab is roughly aligned (|along|, |across| < ~2 cm, |yaw| < ~3 deg) but its near edge is proud."),
-        params={"force": {"type": "number", "minimum": 5, "maximum": 30, "description": "stop force per press, N"}},
+        params={"force": {"type": "number", "minimum": 5, "maximum": 30, "description": "stop force per press, N"},
+                "push_n": {"type": "number", "minimum": 0, "maximum": 30,
+                           "description": "robot only: downward force added through the arm's torques once the slab "
+                                          "is met (press.py --press-push), N; the arm alone gives 8-18 N"}},
         required=[],
     ),
 }

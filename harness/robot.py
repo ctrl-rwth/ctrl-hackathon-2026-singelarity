@@ -1,0 +1,143 @@
+"""Harness backends for the real robot: GM461 side camera as perception, press.py on the G1 as primitives.
+
+The primitives run press.py (the robot-tested copy, PRESS_DIR, default the js/slab-calib worktree) as a child
+process in this terminal, so its safety prompts (Enter / Ctrl-C) appear to the operator as usual. Results are
+read back from the run file press.py writes.
+
+    python -m harness.live --backend robot --robot enp195s0f0 --press-args "--standoff 0.2 --rim-height 0.798"
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+PRESS_DIR = Path(os.environ.get("PRESS_DIR", Path.home() / "code/ctrl-hackathon-singelarity-a"))
+PYTHON = os.environ.get("PRESS_PYTHON", str(PRESS_DIR / "deployment/.venv/bin/python"))
+
+
+def _gm461():
+    sys.path.insert(0, str(PRESS_DIR / "tools/gm461"))
+    import gm461
+    return gm461
+
+
+class GM461Perception:
+    """perceive_slab / measure_fill / look from one GM461 measurement (tray tags -> box frame -> height map)."""
+
+    source = "gm461"
+
+    def __init__(self, along=0.20):
+        self.g = _gm461()
+        self.cam = self.g.Camera(None)
+        self.along = along
+        self.last = None
+
+    def _measure(self):
+        for _ in range(3):
+            out, calib, depth, rgb, seen, extra = self.g.measure(self.cam, self.along)
+            if "error" not in out:
+                self.last = (out, rgb, seen)
+                return out
+            time.sleep(0.5)
+        raise RuntimeError(out["error"])
+
+    def perceive_slab(self) -> dict:
+        s = self._measure()["slab"]
+        known = s["across_cm"] is not None
+        return {"visible": known, "along_cm": None, "across_cm": s["across_cm"], "yaw_deg": s["yaw_deg"],
+                "too_far": s["too_far"], "top_above_rim_cm": s["max_proud_cm"],
+                "near_edge": s["near_edge"], "far_gap_cm": s["far_gap_cm"],
+                "note": "across from the far-edge gap (too close) or the near edge (too far); along is not measured; "
+                        "yaw + = the robot's left end further away; near_edge keys are press.py along, + = robot's LEFT",
+                "sigma": {"pos_cm": 1.0, "yaw_deg": 2.0, "height_cm": 2.0}, "source": self.source}
+
+    def measure_fill(self) -> dict:
+        s = self._measure()["slab"]
+        return {"inside_frac": s["fill_frac"], "max_proud_cm": s["max_proud_cm"],
+                "edge_proud_cm": {"near": max([v["top_cm"] for v in s["near_edge"].values() if v["top_cm"] is not None],
+                                              default=None)},
+                "seated": s["seated"], "seen_frac": s["seen_frac"], "source": self.source}
+
+    def look(self, view: str = "side") -> tuple[dict, bytes | None]:
+        import cv2
+        self._measure()
+        out, rgb, seen = self.last
+        vis = rgb.copy()
+        for i, c in seen.items():
+            cv2.polylines(vis, [c.astype("int32")], True, (255, 0, 255), 2)
+        vis = cv2.resize(vis, (640, 480))
+        ok, png = cv2.imencode(".png", vis)
+        return {"view": "side (GM461, beyond the tray's right end)", "width": 640, "height": 480,
+                "source": self.source}, png.tobytes() if ok else None
+
+
+class RobotPrimitives:
+    """push -> press.py sweep, press -> press.py pass, on the robot, with this session's stance/height settings."""
+
+    backend = "robot"
+
+    def __init__(self, robot: str | None, press_args: str = "", sides=("left",)):
+        self.robot = robot
+        self.common = shlex.split(press_args)
+        self.sides = sides
+
+    def _run(self, command, args):
+        kind = "robot" if self.robot else "sim"                # no robot: press.py's own simulation (dry run)
+        before = set((PRESS_DIR / "runs").glob(f"*-{command}-{kind}.json"))
+        cmd = [PYTHON, "press.py", command, *(["--robot", self.robot] if self.robot else []), *self.common, *args]
+        print("$ " + " ".join(shlex.quote(c) for c in cmd), flush=True)
+        # stdin stays the operator's terminal (prompts are answered there); stdout is relayed live and kept
+        proc = subprocess.Popen(cmd, cwd=PRESS_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        text = bytearray()
+        while True:
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:
+                break
+            text += chunk
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.flush()
+        code = proc.wait()
+        new = sorted(set((PRESS_DIR / "runs").glob(f"*-{command}-{kind}.json")) - before)
+        run = json.loads(new[-1].read_text()) if new else {}
+        run["_stdout"] = text.decode(errors="replace")
+        return code, run
+
+    def run(self, name: str, args: dict) -> dict:
+        if name == "push":
+            side = "right" if args["x"] > 0 else "left"
+            if side not in self.sides:
+                return {"aborted": f"the {side} hand is not in use on this robot (working: {', '.join(self.sides)}); "
+                                   f"use x {'<' if side == 'right' else '>'} 0"}
+            code, run = self._run("sweep", ["--x", str(args["x"]), "--y", str(args["y"]),
+                                            "--heading-deg", str(args["heading_deg"]), "--length", str(args["length"]),
+                                            "--height", str(args.get("height", 0.03))])
+            import re
+            log = run.get("_stdout", "")
+            out = {"side": side, "exit_code": code, "stopped": run.get("stopped")}
+            m = re.search(r"can cover (\d+) of (\d+) cm", log)
+            if m:
+                out["planned_cm"] = int(m.group(1))
+            m = re.search(r"swept (\d+) cm(?:, stopped: ([^\n,]+))?(?:, push up to (\d+) N)?", log)
+            if m:
+                out["covered_cm"] = int(m.group(1))
+                out["sweep_stopped"] = m.group(2)
+                out["peak_push_n"] = int(m.group(3)) if m.group(3) else None
+            elif code != 0 or run.get("stopped"):
+                out["aborted"] = run.get("stopped") or log.strip().splitlines()[-1:]
+            return out
+        if name == "press":
+            points = {"left": [0.12, 0.30], "right": [-0.12, -0.30]}
+            segments = ",".join(f"{p:.2f}" for s in self.sides for p in points[s])
+            extra = ["--segments", segments, "--force", str(args.get("force", 20.0))]
+            if args.get("push_n"):
+                extra += ["--press-push", str(args["push_n"])]
+            code, run = self._run("pass", extra)
+            return {"exit_code": code, "stopped": run.get("stopped"), "points": run.get("results", [])}
+        raise KeyError(name)

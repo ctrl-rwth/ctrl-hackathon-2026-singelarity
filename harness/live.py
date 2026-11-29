@@ -35,12 +35,25 @@ def main():
     ap.add_argument("--max-primitives", type=int, default=8)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no-viewer", action="store_true")
+    ap.add_argument("--backend", choices=["sim", "robot", "press-sim"], default="sim",
+                    help="robot: GM461 + press.py on the G1; press-sim: GM461 + press.py's own simulation (dry run)")
+    ap.add_argument("--robot", default="enp195s0f0", help="robot: network interface")
+    ap.add_argument("--press-args", default="", help="robot: extra press.py options, e.g. stance and height")
+    ap.add_argument("--sides", default="left", help="robot: hands in use, e.g. left or left,right")
     a = ap.parse_args()
-    sim = TnijdamPrimitives(a.along_cm, a.across_cm, a.yaw_deg, viewer=not a.no_viewer, seed=a.seed)
-    out = REPO / "runs/harness" / f"{datetime.now():%Y%m%d-%H%M%S}_live"
-    h = Harness(PrivilegedPerception(sim, NoiseModel.off() if a.noise == "off" else NoiseModel(), seed=a.seed),
-                SimPrimitives(sim), out, max_primitives=a.max_primitives)
-    start = sim.pose()
+    out = REPO / "runs/harness" / f"{datetime.now():%Y%m%d-%H%M%S}_{'live' if a.backend == 'sim' else a.backend}"
+    if a.backend == "sim":
+        sim = TnijdamPrimitives(a.along_cm, a.across_cm, a.yaw_deg, viewer=not a.no_viewer, seed=a.seed)
+        h = Harness(PrivilegedPerception(sim, NoiseModel.off() if a.noise == "off" else NoiseModel(), seed=a.seed),
+                    SimPrimitives(sim), out, max_primitives=a.max_primitives)
+        start = sim.pose()
+    else:
+        from harness.robot import GM461Perception, RobotPrimitives
+        sim = None
+        perception = GM461Perception()
+        h = Harness(perception, RobotPrimitives(a.robot if a.backend == "robot" else None, a.press_args,
+                                                tuple(a.sides.split(","))), out, max_primitives=a.max_primitives)
+        start = perception.perceive_slab()
     print(f"episode folder: {out}\nready. budget {a.max_primitives} primitives.", flush=True)
     shots = 0
     while not h.done:
@@ -66,16 +79,17 @@ def main():
         print(json.dumps(result, default=str), flush=True)
     if not h.done:
         h.call("finish", {"success": False, "summary": "session ended without finishing"})
-    truth = sim.pose()
+    truth = sim.pose() if sim else h.perception.perceive_slab()
     path = h.save({"start_true_pose": start, "end_true_pose": truth, "seated": h.done["final_fill"]["seated"],
                    "claimed_success": h.done["claimed_success"], "primitives_used": h.used, "agent_info": {"agent": "live"},
-                   "perception": h.perception.source})
-    sim.snapshot(out / "final_overview.png")
-    print(json.dumps({"true start": start, "true end": truth, "seated": h.done["final_fill"]["seated"]}), flush=True)
+                   "perception": h.perception.source, "backend": a.backend})
+    print(json.dumps({"start": start, "end": truth, "seated": h.done["final_fill"]["seated"]}, default=str), flush=True)
     print(f"episode log: {path}", flush=True)
-    if sim.robot.viewer is not None:
-        input("viewer open: Enter to close ")
-    sim.close()
+    if sim:
+        sim.snapshot(out / "final_overview.png")
+        if sim.robot.viewer is not None:
+            input("viewer open: Enter to close ")
+        sim.close()
 
 
 if __name__ == "__main__":
