@@ -1,0 +1,23 @@
+/* loop slide (slides/loop.html) */
+@keyframes loopGlow { 0% { border-color: #E0B25A; } 22% { border-color: #3C5246; } 100% { border-color: #3C5246; } }
+@keyframes loopAct { 0% { offset-distance: 0%; } 62% { offset-distance: 100%; } 100% { offset-distance: 100%; } }
+@keyframes loopLapA { 0% { opacity: 0; } 2% { opacity: 1; } 31.3% { opacity: 1; } 33.3% { opacity: 0; } 100% { opacity: 0; } }
+@keyframes loopLapB { 0% { opacity: 0; } 2% { opacity: 1; } 25.1% { opacity: 1; } 27.1% { opacity: 0; } 100% { opacity: 0; } }
+@keyframes loopLapC { 0% { opacity: 0; } 2% { opacity: 1; } 18.8% { opacity: 1; } 20.8% { opacity: 0; } 100% { opacity: 0; } }
+#loop .lnode { position: absolute; box-sizing: border-box; background: #0F1A15; border: 3px solid #3C5246; border-radius: 16px; padding: 18px 20px; animation: loopGlow 4s linear infinite both; }
+#loop .lk { font-size: 24px; font-weight: 600; letter-spacing: 2px; color: #E0B25A; margin-bottom: 8px; }
+#loop .lsub { font-size: 24px; line-height: 1.45; color: #B9CDBF; }
+#loop .lval { position: absolute; left: 20px; width: 320px; font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 24px; color: #F4EFE4; white-space: nowrap; opacity: 0; animation: loopLapA 12s linear infinite both; }
+#loop .ltool { position: absolute; left: 1210px; width: 220px; text-align: center; font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 24px; white-space: nowrap; opacity: 0; animation: loopLapA 12s linear infinite both; }
+#loop .lask { top: 520px; color: #E0B25A; }
+#loop .lans { top: 636px; color: #F4EFE4; }
+#loop .lprim { position: absolute; left: 700px; top: 912px; width: 700px; text-align: center; font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 24px; color: #E0B25A; white-space: nowrap; opacity: 0; animation: loopLapC 12s linear infinite both; }
+#loop .ok { color: #E0B25A; }
+#loop .lchan { position: absolute; left: 1180px; width: 270px; text-align: center; font-size: 24px; font-weight: 600; letter-spacing: 2px; color: #8FA697; white-space: nowrap; }
+#loop .lbot { position: absolute; left: 600px; top: 852px; width: 900px; text-align: center; font-size: 24px; color: #8FA697; white-space: nowrap; }
+#loop .lgrp { position: absolute; font-size: 24px; font-weight: 600; letter-spacing: 3px; color: #8FA697; }
+#loop .lchip { position: absolute; left: 440px; width: 270px; height: 64px; box-sizing: border-box; background: #0F1A15; border: 2px solid #3C5246; border-radius: 12px; padding: 0 14px; display: flex; flex-direction: row; align-items: center; justify-content: space-between; }
+#loop .lcn { font-size: 24px; color: #F4EFE4; white-space: nowrap; }
+#loop .lch { font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 24px; color: #E0B25A; white-space: nowrap; }
+#loop .lact { animation: loopAct 4s linear 1.5s infinite both; }
+#loop .lA { animation-name: loopLapA; } #loop .lB { animation-name: loopLapB; } #loop .lC { animation-name: loopLapC; }
