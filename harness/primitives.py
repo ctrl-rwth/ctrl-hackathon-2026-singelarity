@@ -96,6 +96,10 @@ REGISTRY: dict[str, Primitive] = {
             "along) about 6 cm inside the near rail, each stopping at `force` N or at seated height. Use when the "
             "slab is roughly aligned (|along|, |across| < ~2 cm, |yaw| < ~3 deg) but its near edge is proud."),
         params={"force": {"type": "number", "minimum": 5, "maximum": 30, "description": "stop force per press, N"},
+                "inward_cm": {"type": "number", "minimum": 3, "maximum": 25,
+                              "description": "robot: press points this far in from the near inner face, cm (default 6)"},
+                "overpress_cm": {"type": "number", "minimum": 0, "maximum": 10,
+                                 "description": "robot: the wrist aims this far below the rim, cm (deeper press)"},
                 "push_n": {"type": "number", "minimum": 0, "maximum": 30,
                            "description": "robot only: downward force added through the arm's torques once the slab "
                                           "is met (press.py --press-push), N; the arm alone gives 8-18 N"}},

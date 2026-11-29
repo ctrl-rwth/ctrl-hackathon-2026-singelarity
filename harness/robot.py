@@ -227,6 +227,10 @@ class RobotPrimitives:
             extra = ["--segments", segments, "--force", str(args.get("force", 20.0))]
             if args.get("push_n"):
                 extra += ["--press-push", str(args["push_n"])]
+            if args.get("inward_cm") is not None:
+                extra += ["--inward", f"{args['inward_cm'] / 100:.3f}"]
+            if args.get("overpress_cm") is not None:
+                extra += ["--overpress", f"{args['overpress_cm'] / 100:.3f}"]
             code, run = self._run("pass", extra)
             return {"exit_code": code, "stopped": run.get("stopped"), "points": run.get("results", [])}
         raise KeyError(name)
