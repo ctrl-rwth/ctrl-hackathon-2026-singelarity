@@ -156,7 +156,7 @@ def camera_pose(rgb_bgr, calib):
     return {"T_box_rgb": np.linalg.inv(T_rgb_box), "tags": sorted(seen), "reproj_px": err}, seen
 
 
-def depth_to_box(depth, calib, T_box_rgb, step=2):
+def depth_to_box(depth, calib, T_box_rgb, step=1):
     d = calib["sources"]["Depth"]
     K = np.array(d["Intrinsic"]).reshape(3, 3).copy()
     K[:2] *= depth.shape[1] / float(d["IntrinsicWidth"])      # the depth stream is binned (640x400 of 1280x800)
@@ -183,20 +183,22 @@ def height_map(pts, cell=0.01):
     grid = np.full((len(xs), len(ys)), np.nan, np.float32)
     bounds = np.flatnonzero(np.diff(flat)) + 1
     for cells, zz in zip(np.split(flat, bounds), np.split(z, bounds)):
-        if len(zz) >= 2 and zz.max() < 0.35:
+        if len(zz) >= 1 and zz.max() < 0.35:
             grid[cells[0] // len(ys), cells[0] % len(ys)] = np.median(zz)
     return xs, ys, grid
 
 
-def near_edge(xs, ys, grid, along, width=0.04):
+def near_edge(xs, ys, grid, along, width=0.06):
     """Where the slab starts, scanning away from the robot from the near inner face, in the strip at `along`."""
     x0 = OUTER[0] / 2 - along
     strip = np.nanmedian(grid[np.abs(xs - x0) < width], axis=0)
     start = np.searchsorted(ys, RIM + 0.02)                   # the near wall's top edge reads as noise
     for j in range(start, len(ys) - 4):
         ahead = strip[j:j + 4]
-        if np.isfinite(ahead).sum() >= 3 and np.nanmedian(ahead) > -0.06:   # slab, not the cavity floor (-0.116)
-            top = float(np.nanmedian(strip[j + 2:j + 10]))
+        # the slab starts where the surface rises clearly off the cavity floor (-0.116); a thin slab sags into the
+        # cavity near a free edge, so its first centimetres can lie well below the rim
+        if np.isfinite(ahead).sum() >= 3 and np.nanmedian(ahead) > -CAVITY_DEPTH + 0.025:
+            top = float(np.nanmedian(strip[j + 1:j + 4]))         # the top right at the edge, where the hand meets it
             return {"x_box": round(float(x0), 3), "edge_y_box": round(float(ys[j]), 3),
                     "inward_cm": round(100 * float(ys[j] - RIM), 1), "top_cm": round(100 * top, 1)}
     return {"x_box": round(float(x0), 3), "edge_y_box": None, "inward_cm": None, "top_cm": None}
@@ -236,6 +238,7 @@ def live(args):
     rr.log("/box", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
     rr.log("/box/tray", rr.LineStrips3D(box_lines(), colors=[(80, 200, 80), (230, 180, 0), (200, 80, 80)]), static=True)
     history = []
+    Path(args.out).mkdir(parents=True, exist_ok=True)
     try:
         while True:
             t0 = time.time()
@@ -264,6 +267,27 @@ def live(args):
                                                     labels=[f"edge {out['inward_cm']} cm in, top {out['top_cm']} cm"]))
                 else:
                     rr.log("/box/edge", rr.Clear(recursive=False))
+            if extra is not None:                                 # the measurement drawn into the colour frame, saved for checking
+                tex = calib["sources"]["Texture"]
+                K = np.array(tex["Intrinsic"]).reshape(3, 3); dist = np.array(tex["Distortion"] or [0] * 5, float)
+                T_rgb_box = np.linalg.inv(extra[4]["T_box_rgb"])
+                rvec, _ = cv2.Rodrigues(T_rgb_box[:3, :3])
+                def draw(points, colour, closed=False):
+                    uv, _ = cv2.projectPoints(np.asarray(points, float), rvec, T_rgb_box[:3, 3], K, dist)
+                    cv2.polylines(vis, [uv.reshape(-1, 2).astype(np.int32)], closed, colour, 2)
+                vis = rgb.copy()
+                for line in box_lines():
+                    draw(line, (0, 200, 0))
+                x0 = out["x_box"]
+                draw([(x0, RIM, 0), (x0, OUTER[1] - RIM, 0)], (255, 255, 0))          # the strip measured
+                if out.get("edge_y_box") is not None:
+                    e = (x0, out["edge_y_box"], out["top_cm"] / 100)
+                    draw([(x0 - 0.06, e[1], e[2]), (x0 + 0.06, e[1], e[2])], (0, 0, 255))
+                cv2.imwrite(str(Path(args.out) / "live.jpg"), vis)
+                xs_, ys_, grid_ = extra[1], extra[2], extra[3]
+                strip_ = np.nanmedian(grid_[np.abs(xs_ - x0) < 0.04], axis=0)
+                (Path(args.out) / "strip.json").write_text(json.dumps({"y": [round(float(v), 3) for v in ys_],
+                    "z": [None if not np.isfinite(v) else round(float(v), 3) for v in strip_]}))
             rr.log("/status", rr.TextLog(json.dumps(out)))
             print(json.dumps(out), flush=True)
             time.sleep(max(0.0, 1.0 - (time.time() - t0)))
