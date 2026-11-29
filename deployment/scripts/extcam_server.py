@@ -264,6 +264,8 @@ class PoseTracker:
         rv, tv = cv2.solvePnPRefineLM(W, P, self.K, self.D, rv, tv)
         res = np.linalg.norm(cv2.projectPoints(W, rv, tv, self.K, self.D)[0].reshape(-1, 2) - P, axis=1)
         if res.mean() > 4.0:
+            per = dict(zip(used, np.round(res.reshape(-1, 4).mean(1), 1).tolist()))
+            self.info = f"pose rejected: reproj {res.mean():.1f} px > 4, per tag {per}"
             return
         Rm, _ = cv2.Rodrigues(rv)
         self.T_cam_box = T(Rm, tv.flatten()); self.t_solve = t
@@ -364,7 +366,7 @@ def main():
             t_dbg = time.time()
             if pose.T_cam_box is None:
                 print(f"extcam: frames {src.n} (empty fetches {getattr(src, 'n_none', 0)}, drops {src.drops}), no camera pose yet: "
-                      f"tag sightings {dict((i, len(v)) for i, v in pose.obs.items())} (need >= 3 each on >= 2 tags)", flush=True)
+                      f"tag sightings {dict((i, len(v)) for i, v in pose.obs.items())} (need >= 3 each on >= 2 tags) {getattr(pose, 'info', '')}", flush=True)
         fr, seq = frames.get(seq, timeout=2.0)
         if a.snapshot and fr is not None and time.time() - t_snap > 10.0:
             t_snap = time.time()

@@ -1,4 +1,5 @@
 """G1Robot: the one object a policy runner talks to. Every observe()/act() is logged."""
+import concurrent.futures
 import math
 import time
 
@@ -41,6 +42,8 @@ class G1Robot:
         self.localizer = Localizer(sigma_d=0.30, sigma_yaw_per_m=0.02, sigma_yaw_per_rad=0.03)   # walk03: G1 odom ~30 % distance error
         self._t_prev_obs = None
         self.box_fit = box_fit                      # fit the mock-up rectangle in every lidar scan
+        self._box_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="boxfit")
+        self._box_job = None                        # (future, torso yaw at the scan) while a fit is running
         if box_world is None and tags is not None:
             box_world = (0.0, 0.0, 0.0)             # tag layout (config/tags_box.json) IS the box frame
         self.box_world = box_world                  # (x, y, yaw) of the box in the world frame, if known (tags on it -> from layout)
@@ -143,7 +146,8 @@ class G1Robot:
                 o.lidar = scan
                 self.log.lidar(o)
                 self._t_last_lidar = o.t
-        if o.lidar is not None and self.box_fit:
+        if o.lidar is not None and self.box_fit and self._box_job is None:
+            # the fit takes ~100+ ms: run it on a worker so the 50 Hz loop never waits for it (it halved the loop rate)
             prior = None
             if self.box_world is not None and self.localizer.have_fix:
                 prior = pose2d(inv(T_2d(*self.localizer.pose())) @ T_2d(*self.box_world))[2]
@@ -154,7 +158,15 @@ class G1Robot:
             pts = (Rlev @ self._T_torso_lidar[:3, :3] @ o.lidar[:, :3].T).T + Rlev @ self._T_torso_lidar[:3, 3]
             if prior is not None:
                 prior = prior - yaw_t                                         # prior was for the pelvis heading
-            fit = fit_box(pts.astype(np.float32), prior_yaw=prior)
+            self._box_job = (self._box_pool.submit(fit_box, pts.astype(np.float32), prior_yaw=prior), yaw_t)
+        if self._box_job is not None and self._box_job[0].done():
+            fut, yaw_t = self._box_job
+            self._box_job = None
+            try:
+                fit = fut.result()
+            except Exception as e:                  # noqa: BLE001
+                fit = None
+                self.log.text(f"box fit failed: {e!r}")
             if fit is not None and fit.quality > 0.3:
                 self.last_box = fit
                 self.n_box += 1
@@ -226,6 +238,7 @@ class G1Robot:
     def close(self):
         self.log.text("closing, releasing arm_sdk")
         self.backend.close()
+        self._box_pool.shutdown(wait=False, cancel_futures=True)
         if self.camera is not None:
             self.camera.close()
         if self.world is not None:                  # stop the world-model thread (and the extcam client) before rerun flushes
