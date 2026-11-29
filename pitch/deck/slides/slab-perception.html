@@ -1,0 +1,8 @@
+<section id="slab-perception" class="live" data-transition="fade" style="flex-direction:column; align-items:center; gap:20px">
+<div style="align-self:stretch; display:flex; flex-direction:row; align-items:baseline; justify-content:space-between; gap:32px">
+<h2 style="font-size:56px; line-height:1.1; color:#16241E">Slab perception</h2>
+<p class="stepno">TOOL · perceive_slab()</p>
+</div>
+<img src="/_blob/67aa6843b9778544849fb6d960655a63" data-video="/_blob/af099291e61c6f5e2ff320b6a03940ad" alt="The fitted slab box in orange on the real point cloud, with its live label: slab in tray, top height, offset and yaw" style="width:1320px; height:792px; object-fit:contain; border-radius:16px; background:#0F1A15">
+<aside>Real robot, Jakob’s rerun dashboard (video_01). Depth points from the head and external cameras are fused in the tray frame; RANSAC finds the rim and floor planes; a box is fitted to the slab and tracked with a Kalman filter. The tool returns a few numbers to the agent: is the slab in the tray, its top height, its offset and its yaw, each with an uncertainty (here: top +1.6 ± 0.6 cm, yaw −0.5 ± 0.9°).</aside>
+</section>

@@ -1,4 +1,4 @@
-# Pitch deck: An LLM harness for insulation
+# Pitch deck: Agentic robotics for insulating walls
 
 Final pitch for the Ctrl hackathon (29 Nov 2026), saved so another person or agent can read it and rebuild the slides
 without the original chat. The live version is a claude.ai Slides artifact
@@ -8,23 +8,27 @@ without the original chat. The live version is a claude.ai Slides artifact
 
 | File | What it is |
 |---|---|
-| `slides.json` | The deck as data: order, eyebrow, title, video + poster per slide, speaker notes. Start here. |
-| `deck.html` | The same deck as one standalone HTML page. Open it in a browser; arrow keys or click to move, `f` for fullscreen, `n` toggles notes. |
-| `loop/` | The animated loop slide: `loop.html` (slide section), `deck-css-addition.css` (its styles), `loop-preview.gif`. |
-| `media/NN_*.mp4` | One looping video per slide, numbered in slide order. `.jpg` next to each is its poster frame. |
+| `deck/` | The deck source, exported from the live claude.ai deck: `deck.json` (slide order), `deck.css` (shared styles), `slides/<id>.html` (one per slide, speaker notes in `<aside>`). Start here. |
+| `deck.html` | Standalone copy built from `deck/` by `build_deck.py`. Open it in a browser; arrow keys or click to move, `f` for fullscreen, `n` toggles notes. |
+| `build_deck.py` | `python3 pitch/build_deck.py` rebuilds `deck.html`; maps the live deck's `/_blob/<id>` media to files in `media/`. |
+| `media/NN_*.mp4` | One looping video per video slide; the `.jpg` next to each is its poster frame. |
+| `loop/` | Jakob's animated loop slide as he delivered it (now `deck/slides/loop.html`). |
+| `slides.json` | Older outline of the first version of the deck (dark theme, 8 slides); kept for its notes, superseded by `deck/`. |
 
-Media is 38 MB; every video is H.264, muted, made to loop.
+## The story (9 slides)
 
-## The story (8 slides)
+Title: **Agentic robotics for insulating walls**, subtitle "Frontier agents acting through learned skills and live perception".
+Generic "agent" wording throughout (not "Claude").
 
-1. **Cover**: "An LLM harness for insulation". Work in progress, said out loud.
-2. **Environment perception**: everything the robot senses, fused (real robot).
-3. **Localization**: tags + lidar + odometry in an EKF; the robot knows where it and the tray are (real robot).
-4. **Slab perception**: `perceive_slab()`: RANSAC planes, box fit, Kalman filter; returns a few numbers to Claude (real robot).
-5. **The loop**: animated diagram: sensors at their real rates → fused world model → Claude asks via perception tools, acts via primitive tools; three turns play (9 cm too far → pull → press → seated). Files in `loop/` (from branch `slides/loop-animation`).
-6. **Claude is the reasoner**: the harness loop as a video: trace left, matching clip right, look → approach → grasp → pull → press (sim, real slab fit).
-7. **Learn it: RL in an enhanced sim**: untrained → early → trained press policy, same start (sim).
-8. **On the real robot**: 12 s closer: perceive, approach, grasp, pull with the tool call popping up on each clip.
+1. **Cover**: agentic robotics for insulating walls. Say what is real and what is sim.
+2. **Environment perception** (`backbone`): every sensor fused (real robot).
+3. **Localization** (`localize`): tags + lidar + odometry in an EKF (real robot).
+4. **Slab perception** (`slab-perception`): `perceive_slab()` returns a few numbers to the agent (real robot).
+5. **Our agentic loop** (`loop`): sensors -> fused world model -> agent asks through perception tools, acts through primitive tools; each motion primitive is one tool call.
+6. **The agent decides** (`harness-idea`): the harness trace next to the matching clip (sim, real slab fit).
+7. **Learning skills with RL in an enhanced sim** (`rl-progress`): untrained -> early -> trained press policy.
+8. **We train across many random environments** (`rl-fleet`): 16 parallel rollouts; the press policy trained across 18,336 randomized worlds.
+9. **Running the harness on the real robot** (`learn-demo`): perceive, approach, grasp, pull on the real G1.
 
 ## Design rules (keep these)
 

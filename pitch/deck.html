@@ -1,23 +1,173 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>An LLM harness for insulation</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono&display=swap">
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Slab Grasp Deck</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&amp;display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300..700&amp;family=Inter:wght@400;600&amp;display=swap">
 <style>
-:root{--bg:#16241E;--fg:#F4EFE4;--muted:#B9CDBF;--accent:#E0B25A;--rust:#B4571E}
-*{box-sizing:border-box;margin:0} html,body{height:100%;background:#000;color:var(--fg);font-family:Inter,Arial,sans-serif;overflow:hidden}
-#stage{position:absolute;left:50%;top:50%;width:1920px;height:1080px;transform-origin:center}
-section{position:absolute;inset:0;background:var(--bg);padding:72px 96px;display:none;flex-direction:column;gap:24px;align-items:center}
-section.on{display:flex}
-.head{align-self:stretch;display:flex;justify-content:space-between;align-items:baseline;gap:32px}
-h2{font-family:'Space Grotesk',Arial;font-size:56px} h1{font-family:'Space Grotesk',Arial;font-size:112px;line-height:1.05;letter-spacing:-2px;max-width:1500px;margin-top:40px}
-.eyebrow{font-size:24px;font-weight:600;letter-spacing:4px;text-transform:uppercase;color:var(--accent)}
-video{flex:1;min-height:0;width:100%;object-fit:contain;border-radius:16px;background:#0F1A15}
-.labels{display:grid;grid-template-columns:1fr 1fr 1fr;gap:24px;width:100%} .labels p{text-align:center;color:var(--muted);font-size:24px}
-.cover{align-self:stretch;flex:1;display:flex;flex-direction:column;justify-content:center;padding-left:32px}
-.bar{height:28px;width:620px;background:var(--accent);border-radius:6px;margin:120px 0 40px} .meta{font-size:24px;color:#8FA697}
-aside{display:none} body.notes aside{display:block;position:absolute;left:96px;right:96px;bottom:24px;background:rgba(0,0,0,.8);padding:16px 20px;border-radius:10px;font-size:22px;line-height:1.4;color:var(--muted)}
-#n{position:fixed;right:16px;bottom:12px;font:14px Inter,Arial;color:#8FA697}
-.live .stepno{font-size:24px;font-weight:600;letter-spacing:4px;color:#E0B25A}
-#loop{padding:96px;align-items:stretch}
+html, body { margin: 0; height: 100%; background: #111; overflow: hidden; }
+#stage { position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px; transform-origin: 0 0; }
+#stage > section { position: absolute; inset: 0; box-sizing: border-box; display: none; overflow: hidden; }
+#stage > section.on { display: flex; }
+section p, section h1, section h2, section h3 { margin: 0; }
+#notes { position: fixed; left: 0; right: 0; bottom: 0; max-height: 30vh; overflow: auto; background: rgba(0,0,0,.85);
+  color: #eee; font: 16px/1.4 Inter, Arial, sans-serif; padding: 12px 20px; display: none; }
+#num { position: fixed; right: 12px; bottom: 8px; color: #888; font: 13px Inter, Arial, sans-serif; }
+body { font-family: 'Inter', Arial, sans-serif; color: #1B2420; }
+section { padding: 128px; background: #F4EFE4; display: flex; flex-direction: column; }
+h1, h2, h3 { font-family: 'Space Grotesk', Arial, sans-serif; }
+h1 { font-size: 132px; font-weight: 700; line-height: 1.02; letter-spacing: -3px; }
+h2 { font-size: 72px; font-weight: 600; line-height: 1.08; letter-spacing: -1px; }
+h3 { font-size: 44px; font-weight: 600; line-height: 1.15; }
+.eyebrow { font-size: 24px; font-weight: 600; letter-spacing: 4px; text-transform: uppercase; color: #B4571E; }
+.spacer { flex: 1; }
+
+/* cover: dark timber-green ground, wool-coloured slab bar */
+.cover { background: #16241E; color: #F4EFE4; }
+.cover .eyebrow { color: #E0B25A; }
+.cover h1 { color: #F4EFE4; margin-top: 40px; width: 1300px; }
+.cover .lede { font-size: 44px; line-height: 1.3; color: #B9CDBF; width: 1200px; margin-top: 48px; }
+.cover .meta { font-size: 24px; color: #8FA697; }
+.slab { height: 28px; width: 620px; background: #E0B25A; border-radius: 6px; margin-bottom: 40px; }
+
+/* content */
+.steps { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 32px; margin-top: 72px; }
+.step { background: #FBF8F1; border: 2px solid #D9CFBB; border-radius: 16px; padding: 36px; display: flex; flex-direction: column; gap: 20px; }
+.step .num { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 72px; font-weight: 700; color: #B4571E; line-height: 1; }
+.step .body { font-size: 28px; line-height: 1.35; color: #4A554E; }
+.result { display: flex; flex-direction: row; gap: 64px; align-items: flex-end; margin-top: 64px; }
+.big { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 132px; font-weight: 700; line-height: 1; color: #16241E; }
+.result .label { font-size: 32px; line-height: 1.35; color: #4A554E; width: 900px; padding-bottom: 12px; }
+
+@keyframes rise { from { opacity: 0; transform: translateY(24px); } }
+.step { animation: rise 500ms both; animation-delay: calc(var(--i) * 120ms); }
+
+/* pitch slides */
+.sub { font-size: 32px; line-height: 1.35; color: #4A554E; margin-top: 24px; width: 1400px; }
+.pipe { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr 1fr; gap: 24px; margin-top: 56px; }
+.pipe .stage { background: #FBF8F1; border: 2px solid #D9CFBB; border-radius: 16px; padding: 28px; display: flex; flex-direction: column; gap: 12px; animation: rise 500ms both; animation-delay: calc(var(--i) * 120ms); }
+.stage .k { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 24px; font-weight: 700; letter-spacing: 3px; color: #B4571E; }
+.stage .t { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 32px; font-weight: 600; line-height: 1.15; color: #16241E; }
+.stage .d { font-size: 24px; line-height: 1.35; color: #4A554E; }
+.clip { background: #16241E; border-radius: 16px; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.clip .cap { font-size: 24px; line-height: 1.3; color: #B9CDBF; text-align: center; }
+.clip-wide { margin-top: 32px; flex: 1; }
+
+.two { display: flex; flex-direction: row; gap: 64px; margin-top: 56px; flex: 1; }
+.loop { width: 720px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+.node { width: 720px; box-sizing: border-box; border-radius: 16px; padding: 28px 32px; display: flex; flex-direction: column; gap: 8px; }
+.node .t { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 32px; font-weight: 600; line-height: 1.15; }
+.node .d { font-size: 24px; line-height: 1.35; }
+.node-dark { background: #16241E; }
+.node-dark .t { color: #F4EFE4; }
+.node-dark .d { color: #B9CDBF; }
+.node-light { background: #FBF8F1; border: 2px solid #D9CFBB; }
+.node-light .t { color: #16241E; }
+.node-light .d { color: #4A554E; }
+.node-accent { background: #E0B25A; }
+.node-accent .t { color: #16241E; }
+.node-accent .d { color: #33291A; }
+.rules { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 28px; }
+.rule { border-top: 2px solid #D9CFBB; padding-top: 20px; display: flex; flex-direction: column; gap: 8px; }
+.rule .t { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 32px; font-weight: 600; color: #16241E; }
+.rule .d { font-size: 24px; line-height: 1.35; color: #4A554E; }
+
+.tools { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 24px; margin-top: 48px; }
+.tool { background: #FBF8F1; border: 2px solid #D9CFBB; border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 10px; }
+.tool .clip { height: 120px; border-radius: 10px; }
+.tool .name { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 32px; font-weight: 600; color: #16241E; }
+.tool .d { font-size: 24px; line-height: 1.3; color: #4A554E; }
+.tool .tag { font-size: 24px; font-weight: 600; color: #B4571E; }
+
+.status { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; margin-top: 56px; flex: 1; }
+.col { border-radius: 16px; padding: 40px; display: flex; flex-direction: column; gap: 20px; }
+.col-now { background: #FBF8F1; border: 2px solid #D9CFBB; }
+.col-next { background: #16241E; }
+.col .head { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 44px; font-weight: 600; }
+.col-now .head { color: #16241E; }
+.col-next .head { color: #E0B25A; }
+.col .item { font-size: 32px; line-height: 1.3; }
+.col-now .item { color: #4A554E; }
+.col-next .item { color: #D7E3DA; }
+
+/* reasoning trace */
+.trace { display: flex; flex-direction: column; gap: 20px; margin-top: 44px; }
+.row { display: grid; grid-template-columns: 64px 640px 1fr; gap: 28px; align-items: stretch; }
+.row .n { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 44px; font-weight: 700; color: #B4571E; line-height: 1; padding-top: 18px; }
+.think { background: #FBF8F1; border: 2px solid #D9CFBB; border-radius: 14px; padding: 18px 24px; display: flex; flex-direction: column; gap: 6px; }
+.think .who { font-size: 24px; font-weight: 600; letter-spacing: 3px; color: #8A7A5C; }
+.think .say { font-size: 28px; line-height: 1.3; font-style: italic; color: #1B2420; }
+.io { background: #16241E; border-radius: 14px; padding: 18px 24px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.io .call { font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 26px; line-height: 1.3; color: #E0B25A; }
+.io .res { font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 24px; line-height: 1.35; color: #B9CDBF; }
+.io .ok { color: #9FD3AE; }
+.io .bad { color: #F0A07A; }
+.io-reject { background: #3A1F14; }
+.fragment { opacity: 0; transform: translateY(16px); transition: opacity 400ms, transform 400ms; }
+.fragment.visible { opacity: 1; transform: translateY(0px); }
+.io .tm { font-size: 24px; color: #E0B25A; font-weight: 600; }
+.think .tm { font-size: 24px; color: #B4571E; font-weight: 600; }
+
+/* video media */
+.tool .media { width: 498px; height: 168px; object-fit: cover; border-radius: 10px; background: #16241E; }
+.tools-v { margin-top: 40px; gap: 20px; }
+.tools-v .tool { padding: 18px 20px; gap: 8px; }
+.rl-media { width: 880px; height: 495px; object-fit: contain; border-radius: 16px; background: #16241E; }
+.rl-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.rl-col .cap2 { font-size: 24px; line-height: 1.35; color: #4A554E; }
+.speed { align-items: center; }
+.speed .eyebrow, .speed h2 { align-self: flex-start; }
+.speed-media { width: 1152px; height: 648px; object-fit: contain; border-radius: 16px; background: #16241E; margin-top: 32px; }
+
+/* live walkthrough step */
+.live { background: #16241E; padding: 96px 96px; flex-direction: row; gap: 56px; align-items: stretch; }
+.live .lane { width: 600px; display: flex; flex-direction: column; gap: 24px; }
+.live .stepno { font-size: 24px; font-weight: 600; letter-spacing: 4px; color: #E0B25A; }
+.live .tthink { font-size: 24px; font-weight: 600; letter-spacing: 3px; color: #8FA697; }
+.live .tsay { font-size: 36px; line-height: 1.3; font-style: italic; color: #F4EFE4; }
+.live .tcall { font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 30px; color: #E0B25A; background: #0F1A15; border-radius: 12px; padding: 20px 24px; }
+.live .tres { font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 26px; line-height: 1.45; color: #B9CDBF; border-left: 4px solid #B4571E; padding-left: 20px; }
+.live .view { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.live .viewlab { font-size: 24px; font-weight: 600; letter-spacing: 3px; color: #8FA697; }
+.live .frame { width: 1072px; height: 603px; border: 2px dashed #3C5246; border-radius: 16px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; }
+.live .frame p { font-size: 24px; color: #5E7568; }
+.live .tsay { animation: rise 500ms both; }
+.live .tcall { animation: rise 500ms both; animation-delay: 600ms; }
+.live .tres { animation: rise 500ms both; animation-delay: 1200ms; }
+
+/* backbone: localization */
+.backbone .lane { gap: 20px; }
+.backbone h2 { font-size: 64px; color: #F4EFE4; line-height: 1.1; }
+.chain { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.chain .lk { display: flex; flex-direction: row; gap: 16px; align-items: baseline; }
+.chain .lk .k { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 24px; font-weight: 700; color: #E0B25A; width: 40px; }
+.chain .lk .t { font-size: 28px; line-height: 1.3; color: #D7E3DA; }
+.chain .lk { animation: rise 500ms both; animation-delay: calc(var(--i) * 150ms); }
+.backbone .out { font-size: 26px; line-height: 1.4; color: #B9CDBF; border-left: 4px solid #B4571E; padding-left: 20px; margin-top: 8px; }
+
+/* live step with a clip */
+.live .clipv { width: 1072px; height: 603px; object-fit: contain; border-radius: 16px; background: #0F1A15; }
+.live .learned { font-size: 24px; font-weight: 600; color: #E0B25A; }
+
+/* RL section */
+.rlx { background: #16241E; padding: 96px 128px; align-items: center; }
+.rlx .eyebrow { color: #E0B25A; align-self: flex-start; }
+.rlx h2 { color: #F4EFE4; align-self: flex-start; margin-top: 8px; }
+.rlx .wide { width: 1440px; height: 612px; object-fit: contain; border-radius: 16px; background: #0F1A15; margin-top: 32px; }
+.rlx .labels { width: 1440px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 24px; margin-top: 16px; }
+.rlx .labels p { font-size: 24px; line-height: 1.35; color: #B9CDBF; text-align: center; }
+.rlx .labels b { color: #F4EFE4; }
+.rlx .fleetv { width: 1280px; height: 720px; object-fit: contain; border-radius: 16px; background: #0F1A15; margin-top: 24px; }
+
+/* harness idea */
+.hflow { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.hnode { width: 860px; box-sizing: border-box; border-radius: 16px; padding: 24px 32px; display: flex; flex-direction: column; gap: 8px; }
+.hnode .t { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 36px; font-weight: 600; }
+.hnode .d { font-size: 26px; line-height: 1.35; }
+.hnode .mono { font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 24px; }
+.hn-a { background: #22362C; } .hn-a .t { color: #F4EFE4; } .hn-a .d { color: #B9CDBF; }
+.hn-b { background: #E0B25A; } .hn-b .t { color: #16241E; } .hn-b .d { color: #33291A; }
+.hn-c { background: #F4EFE4; } .hn-c .t { color: #16241E; } .hn-c .d { color: #4A554E; }
+
 /* loop slide (slides/loop.html) */
 @keyframes loopGlow { 0% { border-color: #E0B25A; } 22% { border-color: #3C5246; } 100% { border-color: #3C5246; } }
 @keyframes loopAct { 0% { offset-distance: 0%; } 62% { offset-distance: 100%; } 100% { offset-distance: 100%; } }
@@ -42,60 +192,115 @@ aside{display:none} body.notes aside{display:block;position:absolute;left:96px;r
 #loop .lact { animation: loopAct 4s linear 1.5s infinite both; }
 #loop .lA { animation-name: loopLapA; } #loop .lB { animation-name: loopLapB; } #loop .lC { animation-name: loopLapC; }
 
-</style></head><body><div id="stage"><section data-id="cover"><div class="cover"><p class="eyebrow">Ctrl hackathon · Insulate the wall</p><h1>An LLM harness for insulation</h1><div class="bar"></div><p class="meta">Team Singelarity · 29 November 2026</p></div><aside>Say early that this is work in progress: perception runs on the real robot; approach, grasp and pull run on the real robot in a short clip at the end; the full loop and the press are shown in simulation.</aside></section><section data-id="perception"><div class="head"><h2></h2><p class="eyebrow">Environment perception</p></div><video src="media/02_perception.mp4" poster="media/02_perception.jpg" muted loop playsinline preload="auto"></video><aside>Jakob&#x27;s real-robot rerun dashboard (release video-01, screen recording by Derck). Sources: external camera on the scene, head camera colour and depth, lidar scan of the tray, joint states, IMU and walking odometry, fused into one point cloud. Localization and every tool Claude calls are built on this.</aside></section><section data-id="localization"><div class="head"><h2></h2><p class="eyebrow">Localization · real robot</p></div><video src="media/03_localization.mp4" poster="media/03_localization.jpg" muted loop playsinline preload="auto"></video><aside>Jakob&#x27;s walk03 video (release walk03-video), 5:00-8:31 at 4x, ending where the robot stands at the tray facing tag 4; loops from there. Left: head camera with detected ArUco tags. Right: top-down box-frame map with the fused EKF pose and trail, tag fixes (green), lidar box fixes (orange), slab fit (yellow). Robot pose: EKF over x, y, yaw, predicted from walking odometry, corrected by tag and lidar fixes with a chi-square gate. Slab: 6-state Kalman filter over a per-cell Kalman height map (deployment/g1 on main).</aside></section><section data-id="slab-perception"><div class="head"><h2>Slab perception</h2><p class="eyebrow">Tool · perceive_slab()</p></div><video src="media/04_slab_perception.mp4" poster="media/04_slab_perception.jpg" muted loop playsinline preload="auto"></video><aside>Depth from both cameras fused in the tray frame; RANSAC finds the rim and floor planes; a box is fitted to the slab and tracked with a Kalman filter. The tool gives Claude a few numbers: slab in tray, top height, offset, yaw, each with an uncertainty (here top about +1.6 +/- 0.6 cm, yaw -0.5 +/- 0.9 deg).</aside></section><section data-id="loop" id="loop" class="live" data-transition="fade" style="flex-direction:column; gap:16px">
-<p class="stepno">THE LOOP</p>
-<h2 style="font-size:56px; line-height:1.1; color:#F4EFE4">Perceive, ask, act on the world</h2>
+/* light theme: overrides the dark ground on every slide */
+section { background: #F7F5F0; }
+.cover, .live, .rlx { background: #F7F5F0; color: #16241E; }
+.cover .eyebrow, .rlx .eyebrow, .live .stepno { color: #B4571E; }
+.cover h1, .rlx h2 { color: #16241E; }
+.cover .lede { color: #4A554E; }
+.cover .meta { color: #6B7A71; }
+.live .tsay { color: #16241E; }
+.live .tthink, .live .viewlab { color: #6B7A71; }
+.live .tres, .backbone .out { color: #4A554E; }
+.live .learned { color: #B4571E; }
+.chain .lk .k { color: #B4571E; }
+.chain .lk .t { color: #16241E; }
+.rlx .labels p { color: #4A554E; }
+.rlx .labels b { color: #16241E; }
+@keyframes loopGlow { 0% { border-color: #C9962F; } 22% { border-color: #D9D3C5; } 100% { border-color: #D9D3C5; } }
+#loop .lnode, #loop .lchip { background: #FFFFFF; border-color: #D9D3C5; }
+#loop .lk { color: #B4571E; }
+#loop .lsub { color: #4A554E; }
+#loop .lval, #loop .lans, #loop .lcn { color: #16241E; }
+#loop .lask, #loop .lprim, #loop .lch, #loop .ok { color: #9A6A10; }
+#loop .lchan, #loop .lbot, #loop .lgrp { color: #6B7A71; }
+
+</style></head><body>
+<div id="stage">
+<section id="cover" class="cover" data-transition="fade">
+<p class="eyebrow">Ctrl hackathon · Insulate the wall</p>
+<h1 style="font-size:112px; line-height:1.05; letter-spacing:-2px; width:1500px">Agentic robotics for insulating walls</h1>
+<p class="lede">Frontier agents acting through learned skills and live perception</p>
+<div class="spacer"></div>
+<div class="slab"></div>
+<p class="meta">Team Singelarity · 29 November 2026</p>
+
+</section>
+
+<section id="backbone" class="live" data-transition="fade" style="flex-direction:column; align-items:center; gap:24px">
+<p class="stepno" style="align-self:flex-start">ENVIRONMENT PERCEPTION</p>
+<video style="width:1272px; height:800px; object-fit:contain; border-radius:16px; background:#0F1A15" src="media/02_perception.mp4" poster="media/02_perception.jpg" autoplay muted loop playsinline></video>
+
+</section>
+
+<section id="localize" class="live" data-transition="fade" style="flex-direction:column; gap:28px">
+<p class="stepno">LOCALIZATION · REAL ROBOT</p>
+<video style="width:1728px; height:674px; object-fit:contain; border-radius:16px; background:#0F1A15" src="media/03_localization.mp4" poster="media/03_localization.jpg" autoplay muted loop playsinline></video>
+
+</section>
+
+<section id="slab-perception" class="live" data-transition="fade" style="flex-direction:column; align-items:center; gap:20px">
+<div style="align-self:stretch; display:flex; flex-direction:row; align-items:baseline; justify-content:space-between; gap:32px">
+<h2 style="font-size:56px; line-height:1.1; color:#16241E">Slab perception</h2>
+<p class="stepno">TOOL · perceive_slab()</p>
+</div>
+<video style="width:1320px; height:792px; object-fit:contain; border-radius:16px; background:#0F1A15" src="media/04_slab_perception.mp4" poster="media/04_slab_perception.jpg" autoplay muted loop playsinline></video>
+
+</section>
+
+<section id="loop" class="live" data-transition="fade" style="flex-direction:column; gap:16px">
+<h2 style="font-size:56px; line-height:1.1; color:#16241E">Our agentic loop: turning observations into motions &nbsp;&nbsp;</h2>
 <svg style="position:absolute; left:128px; top:260px; width:1664px; height:692px" width="1664" height="692" viewBox="0 0 1664 692">
-<path d="M1482 380 L1482 600 Q1482 640 1442 640 L170 640 Q130 640 130 600 L130 440" fill="none" stroke="#3C5246" stroke-width="4" stroke-dasharray="14 12"/>
-<path d="M260 330 L312 92" fill="none" stroke="#3C5246" stroke-width="2"/>
-<path d="M582 92 c75 0 75 174 150 174" fill="none" stroke="#3C5246" stroke-width="2"/>
-<circle cx="582" cy="92" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
-<circle cx="582" cy="92" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.4s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
-<circle cx="582" cy="92" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.8s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
-<circle cx="582" cy="92" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-1.2s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
-<circle cx="582" cy="92" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-1.6s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
-<circle cx="582" cy="92" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-2.0s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
-<path d="M260 330 L312 178" fill="none" stroke="#3C5246" stroke-width="2"/>
-<path d="M582 178 c75 0 75 114 150 114" fill="none" stroke="#3C5246" stroke-width="2"/>
-<circle cx="582" cy="178" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
-<circle cx="582" cy="178" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.4s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
-<circle cx="582" cy="178" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.8s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
-<circle cx="582" cy="178" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-1.2s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
-<circle cx="582" cy="178" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-1.6s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
-<circle cx="582" cy="178" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-2.0s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
-<path d="M260 330 L312 264" fill="none" stroke="#3C5246" stroke-width="2"/>
-<path d="M582 264 c75 0 75 54 150 54" fill="none" stroke="#3C5246" stroke-width="2"/>
-<circle cx="582" cy="264" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 54 150 54"/></circle>
-<circle cx="582" cy="264" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-0.6s" repeatCount="indefinite" path="M0 0 c75 0 75 54 150 54"/></circle>
-<circle cx="582" cy="264" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-1.2s" repeatCount="indefinite" path="M0 0 c75 0 75 54 150 54"/></circle>
-<circle cx="582" cy="264" r="7" fill="#B9CDBF"><animateMotion dur="2.4s" begin="-1.8s" repeatCount="indefinite" path="M0 0 c75 0 75 54 150 54"/></circle>
-<path d="M260 330 L312 350" fill="none" stroke="#3C5246" stroke-width="2"/>
-<path d="M582 350 c75 0 75 -6 150 -6" fill="none" stroke="#3C5246" stroke-width="2"/>
-<path d="M582 350 c75 0 75 -6 150 -6" fill="none" stroke="#B9CDBF" stroke-width="5" stroke-linecap="round" stroke-dasharray="2 12"><animate attributeName="stroke-dashoffset" values="0;-140" dur="1s" begin="0s" repeatCount="indefinite"/></path>
-<path d="M260 330 L312 484" fill="none" stroke="#3C5246" stroke-width="2"/>
-<path d="M582 484 c75 0 75 -114 150 -114" fill="none" stroke="#3C5246" stroke-width="2"/>
+<path d="M1482 380 L1482 600 Q1482 640 1442 640 L170 640 Q130 640 130 600 L130 440" fill="none" stroke="#D2CABA" stroke-width="4" stroke-dasharray="14 12"/>
+<path d="M260 330 L312 92" fill="none" stroke="#D2CABA" stroke-width="2"/>
+<path d="M582 92 c75 0 75 174 150 174" fill="none" stroke="#D2CABA" stroke-width="2"/>
+<circle cx="582" cy="92" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
+<circle cx="582" cy="92" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-0.4s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
+<circle cx="582" cy="92" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-0.8s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
+<circle cx="582" cy="92" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-1.2s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
+<circle cx="582" cy="92" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-1.6s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
+<circle cx="582" cy="92" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-2.0s" repeatCount="indefinite" path="M0 0 c75 0 75 174 150 174"/></circle>
+<path d="M260 330 L312 178" fill="none" stroke="#D2CABA" stroke-width="2"/>
+<path d="M582 178 c75 0 75 114 150 114" fill="none" stroke="#D2CABA" stroke-width="2"/>
+<circle cx="582" cy="178" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
+<circle cx="582" cy="178" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-0.4s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
+<circle cx="582" cy="178" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-0.8s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
+<circle cx="582" cy="178" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-1.2s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
+<circle cx="582" cy="178" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-1.6s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
+<circle cx="582" cy="178" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-2.0s" repeatCount="indefinite" path="M0 0 c75 0 75 114 150 114"/></circle>
+<path d="M260 330 L312 264" fill="none" stroke="#D2CABA" stroke-width="2"/>
+<path d="M582 264 c75 0 75 54 150 54" fill="none" stroke="#D2CABA" stroke-width="2"/>
+<circle cx="582" cy="264" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 54 150 54"/></circle>
+<circle cx="582" cy="264" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-0.6s" repeatCount="indefinite" path="M0 0 c75 0 75 54 150 54"/></circle>
+<circle cx="582" cy="264" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-1.2s" repeatCount="indefinite" path="M0 0 c75 0 75 54 150 54"/></circle>
+<circle cx="582" cy="264" r="7" fill="#6F8A7B"><animateMotion dur="2.4s" begin="-1.8s" repeatCount="indefinite" path="M0 0 c75 0 75 54 150 54"/></circle>
+<path d="M260 330 L312 350" fill="none" stroke="#D2CABA" stroke-width="2"/>
+<path d="M582 350 c75 0 75 -6 150 -6" fill="none" stroke="#D2CABA" stroke-width="2"/>
+<path d="M582 350 c75 0 75 -6 150 -6" fill="none" stroke="#6F8A7B" stroke-width="5" stroke-linecap="round" stroke-dasharray="2 12"><animate attributeName="stroke-dashoffset" values="0;-140" dur="1s" begin="0s" repeatCount="indefinite"/></path>
+<path d="M260 330 L312 484" fill="none" stroke="#D2CABA" stroke-width="2"/>
+<path d="M582 484 c75 0 75 -114 150 -114" fill="none" stroke="#D2CABA" stroke-width="2"/>
 <circle cx="582" cy="484" r="7" fill="#E08A52"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 -114 150 -114"/></circle>
 <circle cx="582" cy="484" r="7" fill="#E08A52"><animateMotion dur="2.4s" begin="-1.2s" repeatCount="indefinite" path="M0 0 c75 0 75 -114 150 -114"/></circle>
-<path d="M260 330 L312 570" fill="none" stroke="#3C5246" stroke-width="2"/>
-<path d="M582 570 c75 0 75 -174 150 -174" fill="none" stroke="#3C5246" stroke-width="2"/>
+<path d="M260 330 L312 570" fill="none" stroke="#D2CABA" stroke-width="2"/>
+<path d="M582 570 c75 0 75 -174 150 -174" fill="none" stroke="#D2CABA" stroke-width="2"/>
 <circle cx="582" cy="570" r="7" fill="#E08A52"><animateMotion dur="2.4s" begin="-0.0s" repeatCount="indefinite" path="M0 0 c75 0 75 -174 150 -174"/></circle>
-<path d="M1302 314 L1072 314" fill="none" stroke="#3C5246" stroke-width="2"/>
-<circle cx="1302" cy="314" r="6" fill="#E0B25A"><animateMotion dur="1.5s" begin="-0.0s" repeatCount="indefinite" path="M0 0 l-230 0"/></circle>
-<circle cx="1302" cy="314" r="6" fill="#E0B25A"><animateMotion dur="1.5s" begin="-0.5s" repeatCount="indefinite" path="M0 0 l-230 0"/></circle>
-<circle cx="1302" cy="314" r="6" fill="#E0B25A"><animateMotion dur="1.5s" begin="-1.0s" repeatCount="indefinite" path="M0 0 l-230 0"/></circle>
-<path d="M1072 358 L1302 358" fill="none" stroke="#3C5246" stroke-width="2"/>
-<circle cx="1072" cy="358" r="6" fill="#B9CDBF"><animateMotion dur="1.5s" begin="-0.0s" repeatCount="indefinite" path="M0 0 l230 0"/></circle>
-<circle cx="1072" cy="358" r="6" fill="#B9CDBF"><animateMotion dur="1.5s" begin="-0.5s" repeatCount="indefinite" path="M0 0 l230 0"/></circle>
-<circle cx="1072" cy="358" r="6" fill="#B9CDBF"><animateMotion dur="1.5s" begin="-1.0s" repeatCount="indefinite" path="M0 0 l230 0"/></circle>
-<circle class="lact" cx="0" cy="0" r="26" fill="#E0B25A" opacity="0.25" style="offset-path:path('M1482 380 L1482 600 Q1482 640 1442 640 L170 640 Q130 640 130 600 L130 440')"/>
-<circle class="lact" cx="0" cy="0" r="13" fill="#E0B25A" style="offset-path:path('M1482 380 L1482 600 Q1482 640 1442 640 L170 640 Q130 640 130 600 L130 440')"/>
+<path d="M1302 314 L1072 314" fill="none" stroke="#D2CABA" stroke-width="2"/>
+<circle cx="1302" cy="314" r="6" fill="#C9962F"><animateMotion dur="1.5s" begin="-0.0s" repeatCount="indefinite" path="M0 0 l-230 0"/></circle>
+<circle cx="1302" cy="314" r="6" fill="#C9962F"><animateMotion dur="1.5s" begin="-0.5s" repeatCount="indefinite" path="M0 0 l-230 0"/></circle>
+<circle cx="1302" cy="314" r="6" fill="#C9962F"><animateMotion dur="1.5s" begin="-1.0s" repeatCount="indefinite" path="M0 0 l-230 0"/></circle>
+<path d="M1072 358 L1302 358" fill="none" stroke="#D2CABA" stroke-width="2"/>
+<circle cx="1072" cy="358" r="6" fill="#6F8A7B"><animateMotion dur="1.5s" begin="-0.0s" repeatCount="indefinite" path="M0 0 l230 0"/></circle>
+<circle cx="1072" cy="358" r="6" fill="#6F8A7B"><animateMotion dur="1.5s" begin="-0.5s" repeatCount="indefinite" path="M0 0 l230 0"/></circle>
+<circle cx="1072" cy="358" r="6" fill="#6F8A7B"><animateMotion dur="1.5s" begin="-1.0s" repeatCount="indefinite" path="M0 0 l230 0"/></circle>
+<circle class="lact" cx="0" cy="0" r="26" fill="#C9962F" opacity="0.25" style="offset-path:path('M1482 380 L1482 600 Q1482 640 1442 640 L170 640 Q130 640 130 600 L130 440')"/>
+<circle class="lact" cx="0" cy="0" r="13" fill="#C9962F" style="offset-path:path('M1482 380 L1482 600 Q1482 640 1442 640 L170 640 Q130 640 130 600 L130 440')"/>
 </svg>
 <p class="lgrp" style="left:440px; top:280px">ON THE ROBOT</p>
 <p class="lgrp" style="left:440px; top:672px">SIDE CAMERA</p>
-<div class="lchip" style="top:320px; border-color:#B9CDBF"><p class="lcn">head RGB</p><p class="lch">15 Hz</p></div>
-<div class="lchip" style="top:406px; border-color:#B9CDBF"><p class="lcn">head depth</p><p class="lch">15 Hz</p></div>
-<div class="lchip" style="top:492px; border-color:#B9CDBF"><p class="lcn">lidar</p><p class="lch">10 Hz</p></div>
-<div class="lchip" style="top:578px; border-color:#B9CDBF"><p class="lcn">joints + IMU</p><p class="lch">500 Hz</p></div>
+<div class="lchip" style="top:320px; border-color:#8AA394"><p class="lcn">head RGB</p><p class="lch">15 Hz</p></div>
+<div class="lchip" style="top:406px; border-color:#8AA394"><p class="lcn">head depth</p><p class="lch">15 Hz</p></div>
+<div class="lchip" style="top:492px; border-color:#8AA394"><p class="lcn">lidar</p><p class="lch">10 Hz</p></div>
+<div class="lchip" style="top:578px; border-color:#8AA394"><p class="lcn">joints + IMU</p><p class="lch">500 Hz</p></div>
 <div class="lchip" style="top:712px; border-color:#E08A52"><p class="lcn">depth</p><p class="lch">5 Hz</p></div>
 <div class="lchip" style="top:798px; border-color:#E08A52"><p class="lcn">RGB</p><p class="lch">2 Hz</p></div>
 <p class="lchan" style="top:432px">PERCEPTION TOOLS</p>
@@ -105,7 +310,7 @@ aside{display:none} body.notes aside{display:block;position:absolute;left:96px;r
 <p class="ltool lans lB" style="animation-delay:0.75s">9 cm too far</p>
 <p class="ltool lans lB" style="animation-delay:4.75s">2.5 cm too far</p>
 <p class="ltool lans lB ok" style="animation-delay:8.75s">seated, +0.3 cm</p>
-<p class="lbot">PRIMITIVE TOOLS · the robot acts on the world</p>
+<p class="lbot">PRIMITIVE TOOLS · each motion primitive is one tool call</p>
 <p class="lprim lC" style="animation-delay:1.5s">run_primitive("pull")</p>
 <p class="lprim lC" style="animation-delay:5.5s">run_primitive("press")</p>
 <div class="lnode" style="left:128px; top:470px; width:260px; height:240px; animation-delay:0s">
@@ -123,18 +328,78 @@ aside{display:none} body.notes aside{display:block;position:absolute;left:96px;r
 </div>
 <div class="lnode" style="left:1430px; top:506px; width:360px; height:180px; animation-delay:-2.5s">
 <p class="lk">HARNESS</p>
-<p class="lsub">Claude + tools</p>
+<p class="lsub">LLM agent + tools</p>
 <p class="lval lC" style="animation-delay:1.5s; top:120px">run_primitive("pull")</p>
 <p class="lval lC" style="animation-delay:5.5s; top:120px">run_primitive("press")</p>
 <p class="lval lC ok" style="animation-delay:9.5s; top:120px">finish()</p>
 </div>
-<aside>Left to right. The real world (the G1, the tray, the slab) is seen by every sensor at its real rate (dot spacing roughly to scale; joints + IMU at 500 Hz shown as a continuous flow): head RealSense colour and depth (~15 Hz via the PC2 streamer), Livox MID-360 lidar (10 Hz), joint states + IMU (rt/lowstate, 500 Hz), and the GM461 side camera, depth 5 Hz and colour 2 Hz. All of it is fused into one world model: robot pose from tags + lidar + odometry (EKF), the tray rim, and the slab from both depth cameras (per-cell Kalman height map, slab filter). The harness is Claude plus tools. Claude never sees raw sensor data: it asks the world model through perception tools (perceive_slab, measure_fill, look) and acts through primitive tools (run_primitive). A primitive changes the real world, the sensors see it, and the world model updates. Three turns: 9 cm too far, pull brings it 6.5 cm closer, press seats it, measure_fill confirms. Decision times 2.2 to 3.6 s, measured over three episodes.</aside>
-</section><section data-id="harness"><div class="head"><h2>Claude is the reasoner</h2><p class="eyebrow">The harness</p></div><video src="media/05_harness_sim.mp4" poster="media/05_harness_sim.jpg" muted loop playsinline preload="auto"></video><aside>On top of our perception we built tools; Claude reads the scene through them, decides, and calls the next tool. Whole video at 1.5x; decision times shown are measured in our sim runs (2.2-3.6 s, three episodes); the thoughts are our wording. The press here is our scripted press and does not look realistic: bridge to the next slide, a learned press does this far better.</aside></section><section data-id="rl"><div class="head"><h2>Learn it: RL in an enhanced sim</h2><p class="eyebrow">How do we learn these primitives?</p></div><video src="media/06_rl_progression.mp4" poster="media/06_rl_progression.jpg" muted loop playsinline preload="auto"></video><div class="labels"><p>Untrained · 0 steps · slab top +2.2 cm</p><p>Early · 0.75M steps · slab top +1.2 cm</p><p>Trained · 4M steps · slab top -0.3 cm, seated</p></div><aside>Derck&#x27;s learning-progression clip (PR 5, derck/visualizations): same initial slab pose (across +1.5 cm, along -1.0 cm, yaw +2.5 deg). Left a random policy, middle half_press at 753k steps, right dr350 at 4.0M steps (PPO, 18,336 domain-randomized worlds). Hand-coding primitives for these hands, and reasoning about them, is hard; this is how we learn them.</aside></section><section data-id="real"><div class="head"><h2>On the real robot</h2></div><video src="media/07_harness_real.mp4" poster="media/07_harness_real.jpg" muted loop playsinline preload="auto"></video><aside>Real G1 run (WhatsApp video, 29 Nov). Cuts: approach 0:00-0:10, grasp 1:04-1:11 (fingers close from 1:05), pull 1:32-1:44. No press in this run; a press clip from another run can be appended. Decision times in the chips are measured in sim runs, not this run; result texts are our wording.</aside></section></div><div id="n"></div>
+
+</section>
+
+<section id="harness-idea" class="live" data-transition="fade" style="flex-direction:column; align-items:center; gap:20px">
+<div style="align-self:stretch; display:flex; flex-direction:row; align-items:baseline; justify-content:space-between; gap:32px">
+<h2 style="font-size:56px; line-height:1.1; color:#16241E">The agent decides</h2>
+<p class="stepno">THE HARNESS</p>
+</div>
+<video style="width:1400px; height:788px; object-fit:contain; border-radius:16px; background:#0F1A15" src="media/05_harness_sim.mp4" poster="media/05_harness_sim.jpg" autoplay muted loop playsinline></video>
+
+</section>
+
+<section id="rl-progress" class="rlx" data-transition="fade">
+<p class="eyebrow">How do we learn these primitives?</p>
+<h2>Learning skills with RL in an enhanced sim</h2>
+<video class="wide" src="media/06_rl_progression.mp4" poster="media/06_rl_progression.jpg" autoplay muted loop playsinline></video>
+<div class="labels">
+<p><b>Untrained</b> · 0 steps<br>slab top +2.2 cm</p>
+<p><b>Early</b> · 0.75M steps<br>slab top +1.2 cm</p>
+<p><b>Trained</b> · 4M steps<br>slab top −0.3 cm, seated</p>
+</div>
+
+</section>
+
+<section id="rl-fleet" class="rlx" data-transition="fade">
+<p class="eyebrow">Reinforcement learning</p>
+<h2>We train across many random environments</h2>
+<video class="fleetv" src="media/08_rl_fleet.mp4" poster="media/08_rl_fleet.jpg" autoplay muted loop playsinline></video>
+
+</section>
+
+<section id="learn-demo" class="live" data-transition="fade" style="flex-direction:column; align-items:center; gap:20px">
+<div style="align-self:stretch; display:flex; flex-direction:row; align-items:baseline; justify-content:space-between; gap:32px">
+<h2 style="font-size:56px; line-height:1.1; color:#16241E">Running the harness on the real robot</h2>
+<p class="stepno"></p>
+</div>
+<video style="width:1400px; height:788px; object-fit:contain; border-radius:16px; background:#0F1A15" src="media/07_harness_real.mp4" poster="media/07_harness_real.jpg" autoplay muted loop playsinline></video>
+
+</section>
+
+</div>
+<div id="notes"></div><div id="num"></div>
 <script>
-var S=[].slice.call(document.querySelectorAll('section')),i=0,st=document.getElementById('stage');
-function fit(){var k=Math.min(innerWidth/1920,innerHeight/1080);st.style.transform='translate(-50%,-50%) scale('+k+')'}
-function show(n){i=Math.max(0,Math.min(S.length-1,n));S.forEach(function(s,j){s.classList.toggle('on',j===i);var v=s.querySelector('video');if(v){if(j===i){v.currentTime=0;v.play().catch(function(){})}else v.pause()}});document.getElementById('n').textContent=(i+1)+' / '+S.length;location.hash=S[i].dataset.id}
-addEventListener('keydown',function(e){if(['ArrowRight','PageDown',' '].indexOf(e.key)>=0)show(i+1);else if(['ArrowLeft','PageUp'].indexOf(e.key)>=0)show(i-1);else if(e.key==='n')document.body.classList.toggle('notes');else if(e.key==='f'&&document.documentElement.requestFullscreen)document.documentElement.requestFullscreen()});
-addEventListener('click',function(e){show(e.clientX>innerWidth/3?i+1:i-1)});addEventListener('resize',fit);fit();
-var h=location.hash.slice(1),k=S.findIndex(function(s){return s.dataset.id===h});show(k<0?0:k);
-</script></body></html>
+const S = [...document.querySelectorAll('#stage > section')];
+const N = ["Say early that this is work in progress: the perception runs on the real robot; grasp, pull and press are shown in simulation; the full loop on the robot is not done yet.", "Clip: Jakob\u2019s real-robot dashboard (video_01, screen recording by Derck). Sources: external camera on the scene, head camera colour and depth, lidar scan of the tray, joint states, IMU and walking odometry, all fused into one point cloud. Localization and every tool the agent calls are built on this. Next slide: how it becomes one stable picture of where the robot, the tray and the slab are.", "Jakob\u2019s walk03 localization video (release walk03-video), 5:00\u20138:31 at 4\u00d7 speed, ending where the robot stands at the tray facing tag 4; it loops from there. Left: head camera with detected ArUco tags. Right: top-down box-frame map with the fused EKF pose and trail, tag fixes (green), lidar box fixes (orange) and the slab fit (yellow). Robot pose: EKF over x, y, yaw from walking odometry, corrected by tag and lidar fixes with a chi-square gate. Slab: 6-state Kalman filter over a per-cell Kalman height map.", "Real robot, Jakob\u2019s rerun dashboard (video_01). Depth points from the head and external cameras are fused in the tray frame; RANSAC finds the rim and floor planes; a box is fitted to the slab and tracked with a Kalman filter. The tool returns a few numbers to the agent: is the slab in the tray, its top height, its offset and its yaw, each with an uncertainty (here: top +1.6 \u00b1 0.6 cm, yaw \u22120.5 \u00b1 0.9\u00b0).", "Left to right. The real world (the G1, the tray, the slab) is seen by every sensor at its real rate (dot spacing roughly to scale; joints + IMU at 500 Hz shown as a continuous flow): head RealSense colour and depth (~15 Hz via the PC2 streamer), Livox MID-360 lidar (10 Hz), joint states + IMU (rt/lowstate, 500 Hz), and the GM461 side camera, depth 5 Hz and colour 2 Hz. All of it is fused into one world model: robot pose from tags + lidar + odometry (EKF), the tray rim, and the slab from both depth cameras (per-cell Kalman height map, slab filter). The harness is the tools and the loop around an LLM agent. The agent never sees raw sensor data: it asks the world model through perception tools (perceive_slab, measure_fill, look) and acts through primitive tools (run_primitive). A primitive changes the real world, the sensors see it, and the world model updates. Three turns: 9 cm too far, pull brings it 6.5 cm closer, press seats it, measure_fill confirms. Decision times 2.2 to 3.6 s, measured over three episodes.", "The harness: on top of our perception we built tools; the agent reads the scene through them, decides, and calls the next tool. Left of the video: the agent\u2019s trace (thought, tool call, result). Right: the clip for the tool that is running: the real slab fit, then approach, grasp, pull and press in simulation. Whole video at 1.5\u00d7 speed; the decision times shown are measured in our runs (2.2\u20133.6 s, from three episodes); the thoughts are our wording.", "Derck\u2019s learning-progression clip: same initial slab pose (across +1.5 cm, along \u22121.0 cm, yaw +2.5\u00b0). Left a random policy, middle half_press at 753k steps, right dr350 at 4.0M steps. Heights are the final slab top above the rim.", "Derck\u2019s fleet clip: starts on one G1 running the trained press policy, then zooms out to 16 simultaneous closed-loop rollouts at 50 Hz, each with a different random slab offset. The press policy (dr350) trained for 4.0M steps across 18,336 domain-randomized worlds in MuJoCo with deformable insulation. Why: randomizing the slab position and material makes the skill robust to the variation we see on the real robot.", "Real G1 run, 29 Nov: perceive_slab, approach, grasp, pull, with the tool call popping up on each clip. 12.4 s, sped up 1.5 to 3x. Cuts: approach 0:00-0:10, grasp 1:04-1:11, pull 1:32-1:44. No press in this run. The decision times in the chips are measured in sim runs, not this run; the result texts are our wording."];
+let i = Math.max(0, S.findIndex(s => '#' + s.id === location.hash));
+function fit() {
+  const k = Math.min(innerWidth / 1920, innerHeight / 1080);
+  document.getElementById('stage').style.transform = `scale(${k}) translate(-50%, -50%)`;
+}
+function show(n) {
+  i = Math.min(S.length - 1, Math.max(0, n));
+  S.forEach((s, j) => s.classList.toggle('on', j === i));
+  S[i].querySelectorAll('video').forEach(v => { v.currentTime = 0; v.play().catch(() => {}); });
+  document.getElementById('notes').textContent = N[i];
+  document.getElementById('num').textContent = (i + 1) + ' / ' + S.length;
+  history.replaceState(null, '', '#' + S[i].id);
+}
+addEventListener('keydown', e => {
+  if (['ArrowRight', 'PageDown', ' '].includes(e.key)) show(i + 1);
+  if (['ArrowLeft', 'PageUp'].includes(e.key)) show(i - 1);
+  if (e.key === 'f') document.documentElement.requestFullscreen?.();
+  if (e.key === 'n') { const n = document.getElementById('notes'); n.style.display = n.style.display === 'block' ? 'none' : 'block'; }
+});
+addEventListener('click', e => show(i + (e.clientX < innerWidth / 3 ? -1 : 1)));
+addEventListener('resize', fit);
+addEventListener('hashchange', () => show(S.findIndex(s => '#' + s.id === location.hash)));
+fit(); show(i);
+</script>
+</body></html>
