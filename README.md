@@ -6,6 +6,19 @@ mock-up and presses an insulation batt into its cavity.
 
 **Approach slides:** https://claude.ai/artifact/Q3TxWnjQd3wrVepUhjunCU
 
+![The G1 localizing itself around the wall mock-up: head camera with detected ArUco tags (left), fused EKF pose in the box frame (right), 8x speed](assets/media/localization.gif)
+
+<table>
+<tr>
+<td width="50%"><img src="assets/media/sim_pull.gif" alt="Simulated G1 pulling the insulation slab into the tray with both hands"></td>
+<td width="50%"><img src="assets/media/lidar_boxfit.jpg" alt="Real Livox MID-360 scan with the fitted mock-up box (quality 0.97)"></td>
+</tr>
+<tr>
+<td>MuJoCo: G1 edge grasp and pull on the soft slab (<code>sim/slab_lab</code>)</td>
+<td>Real lidar scan, mock-up found by <code>deployment/g1/boxfit.py</code></td>
+</tr>
+</table>
+
 ```
           perception                       decision                         action
  head RealSense, Livox MID-360,     harness/: LLM or heuristic        press.py / grip.py: collision-checked
@@ -90,3 +103,7 @@ balance controller keeps the legs.
 
 Large recordings (`deployment/logs/*.rrd`, GM461 clips, `realsim/out/`) are not in git. The GM461 booth
 recordings are partner data: keep them and anything derived from them off public services.
+
+## License
+
+MIT, see [LICENSE](LICENSE). `deployment/third_party/unitree_sdk2_python` keeps its own license.
