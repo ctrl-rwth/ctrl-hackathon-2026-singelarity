@@ -18,6 +18,8 @@ Steps:
      face with the wrist's underside, 25 cm to the arm's side of the centre, then measure again.
      A slab that sits too FAR cannot be brought back by the robot: you are asked to pull it back.
   5. The finishing press with the same arm at its two press points (press.py pass, --press-push).
+     With a slab cut thinner than the cavity is deep (--slab-thickness, metres) the wrist cannot
+     follow it to the bottom: it reaches about the rim top and no lower.
   6. Measure again and print before and after: share of the cavity filled, highest point above
      the rim, seated or not. That is the fill quality to report.
 
@@ -76,6 +78,8 @@ def measure(args, on_robot, label):
     if not args.no_camera:
         started = time.time()
         line = [sys.executable, str(REPO / "tools" / "gm461" / "gm461.py"), "snapshot"]
+        if args.slab_thickness is not None:
+            line += ["--slab-thickness", str(args.slab_thickness)]
         try:
             subprocess.run(line, cwd=REPO, timeout=60, stdout=subprocess.DEVNULL)
             saved = newest("gm461/*-gm461.json", started)
@@ -149,6 +153,8 @@ def main():
     parser.add_argument("--force", type=float, default=35.0, help="Finishing press: force at which a press stops, N")
     parser.add_argument("--press-push", type=float, default=15.0, help="Finishing press: force added once the slab is met, N")
     parser.add_argument("--no-press", action="store_true", help="Leave out the finishing press")
+    parser.add_argument("--slab-thickness", type=float, default=None, help="Slab thickness for the camera's seated test, metres "
+                        "(default: as deep as the cavity, 0.116; the slab cut to half is about 0.058)")
     args, extra = parser.parse_known_args()
     sys.stdout.reconfigure(line_buffering=True)                  # keep our lines in order with press.py's
     if "--yes" in extra and args.robot:
@@ -158,6 +164,11 @@ def main():
     points = "0.12,0.30" if args.arm == "left" else "-0.12,-0.30"  # press points: the robot's left is +
     log = {"arm": args.arm, "started": datetime.now(timezone.utc).isoformat(timespec="seconds"), "steps": []}
 
+    thickness = 0.116 if args.slab_thickness is None else args.slab_thickness
+    print(f"Slab thickness {100 * thickness:.1f} cm: seated, its top lies {100 * (0.116 - thickness):.1f} cm below the rim top.")
+    if thickness < 0.10:
+        print("The wrist reaches down to about the rim top, not below it: it can push the near edge of this slab into the\n"
+              "cavity's mouth but cannot follow it to the bottom. Whether it ends seated is for the measurement to say.")
     try:
         if not args.skip_stance:
             ask("Step 1, stance. The tray must be EMPTY. Each wrist hovers over the near inner edge in turn and you type "
