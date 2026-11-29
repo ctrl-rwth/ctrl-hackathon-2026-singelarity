@@ -131,7 +131,7 @@ def ramp(player, hands, log, sides, start, goal, seconds, label, gain=None):
         log.add(player.clock, label, hands)
 
 
-def line_knots(palm, checker, side, base, start_point, delta, cfg, args, step=0.01, fingers_up=None):
+def line_knots(palm, checker, side, base, start_point, delta, cfg, args, step=0.01, fingers_up=None, trays=True):
     """Arm poses that move the palm point from `start_point` by `delta` (metres, robot frame) in `step` pieces,
     keeping the hand palm down; stops early where the arm cannot follow or would touch the tray."""
     knots, pose = [], base.copy()
@@ -141,7 +141,12 @@ def line_knots(palm, checker, side, base, start_point, delta, cfg, args, step=0.
                                  fingers_up=np.radians(args.fingers_up if fingers_up is None else fingers_up),
                                  bank=np.radians(8), heading=np.array([1.0, 0.0]), posture=pose)
         candidate = P.with_arm(pose, q, side)
-        if error > 0.01 or not checker.clear_line(pose, candidate, slab=False):
+        if trays:
+            clear = checker.clear_line(pose, candidate, slab=False)
+        else:                     # operator-steered: the model's tray height is not trusted, only self-contact counts
+            clear = not {pair for pair in checker.touching(candidate)
+                         if tuple(sorted(pair)) not in checker.neighbours and not any("tray" in name for name in pair)}
+        if error > 0.01 or not clear:
             why = f"out of reach ({100 * error:.1f} cm off)" if error > 0.01 else \
                   "would touch " + ", ".join(" / ".join(pair) for pair in sorted(checker.touching(candidate)))
             print(f"  {side} hand: the straight move stops after {100 * np.linalg.norm(delta) * (k - 1) / count:.0f} of "
@@ -330,10 +335,30 @@ def main(argv=None):
             knots = [P.with_arm(player.target, k, side) for k in downs[side]]
             if player.move(knots, label=f"down {side}", speed=cfg.press_speed, gain=soft, guard=touch, settle=0.3) == "guard":
                 raise g.Abort(f"the {side} hand met something on the way down in front of the edge ({touch.peak:.0f} N)")
+            steered = False
+            while on_robot:                                # the operator sets the height before the hand moves in
+                typed = input(f"{side} hand is down in front of the edge. Height right (palm level with the edge's top, "
+                              "thumb low enough to go under it)? Enter to move in, a number (cm, e.g. -2 lower, +1 higher) "
+                              "to change the height first, Ctrl-C to go back and stop. ")
+                if not typed.strip():
+                    break
+                try:
+                    dz = float(typed.replace(",", ".")) / 100
+                except ValueError:
+                    print("Enter, or a number of cm like -2 or +1")
+                    continue
+                pose = player.target.copy()
+                knots = line_knots(palm, checker, side, pose, palm.contact(side, pose)[0], np.array([0.0, 0.0, dz]), cfg, args,
+                                   step=0.005, trays=False)
+                if knots:
+                    player.move(knots, label="height", speed=cfg.press_speed, gain=soft)
+                    steered = True
+                result.setdefault("height_nudges_cm", []).append(round(100 * dz, 1))
             yaw0 = np.radians(cfg.yaw_deg)
             inward_dir = np.array([np.cos(yaw0), np.sin(yaw0), 0.0])
             start = palm.contact(side, player.target)[0]
-            forward = line_knots(palm, checker, side, player.target, start, inward_dir * (args.approach + args.insert), cfg, args)
+            forward = line_knots(palm, checker, side, player.target, start, inward_dir * (args.approach + args.insert), cfg, args,
+                                 trays=not steered)
             if not forward:
                 raise g.Abort(f"the {side} hand cannot move forward into the edge from here")
             zero_f = []
@@ -362,7 +387,8 @@ def main(argv=None):
                 inward_dir = np.array([np.cos(yaw0), np.sin(yaw0), 0.0])
                 pose = player.target.copy()
                 for side in sides:
-                    knots = line_knots(palm, checker, side, pose, palm.contact(side, pose)[0], inward_dir * nudge, cfg, args, step=0.005)
+                    knots = line_knots(palm, checker, side, pose, palm.contact(side, pose)[0], inward_dir * nudge, cfg, args, step=0.005,
+                                       trays=not result.get("height_nudges_cm"))
                     if knots:
                         pose = knots[-1]
                 player.move([pose], label="nudge", speed=cfg.press_speed, gain=soft)
@@ -406,7 +432,7 @@ def main(argv=None):
         for side in sides:                                     # both arms move together: plan them on one pose list
             start = palm.contact(side, pose)[0]
             knots = line_knots(palm, checker, side, pose, start, direction * abs(args.distance) + np.array([0, 0, args.pull_lift]), cfg, args,
-                               fingers_up=args.pull_fingers_up)
+                               fingers_up=args.pull_fingers_up, trays=not result.get("height_nudges_cm"))
             moves.append(knots)
         count = min(len(k) for k in moves)
         if count == 0:
