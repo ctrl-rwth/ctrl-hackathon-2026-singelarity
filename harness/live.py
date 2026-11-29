@@ -53,7 +53,7 @@ def main():
     else:
         from harness.robot import GM461Perception, RobotPrimitives
         sim = None
-        perception = GM461Perception(thickness=a.slab_thickness)
+        perception = GM461Perception(thickness=a.slab_thickness, record=out.with_suffix(".rrd"))
         h = Harness(perception, RobotPrimitives(a.robot if a.backend == "robot" else None, a.press_args,
                                                 tuple(a.sides.split(","))), out, max_primitives=a.max_primitives)
         start = perception.perceive_slab()

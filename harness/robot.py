@@ -33,19 +33,58 @@ class GM461Perception:
 
     source = "gm461"
 
-    def __init__(self, along=0.20, thickness=None):
+    def __init__(self, along=0.20, thickness=None, record=None):
         self.g = _gm461()
         if thickness is not None:
             self.g.SLAB_THICKNESS = thickness
         self.cam = self.g.Camera(None)
         self.along = along
         self.last = None
+        self.pose = None
+        if record:                                            # the camera, the whole session, into a rerun file
+            import threading
+            import rerun as rr
+            self.rr = rr
+            rr.init("harness gm461")
+            rr.save(str(record))
+            rr.log("/box", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+            rr.log("/box/tray", rr.LineStrips3D(self.g.box_lines(), colors=[(80, 200, 80), (230, 180, 0), (200, 80, 80)]),
+                   static=True)
+            self.recording = True
+            threading.Thread(target=self._record, daemon=True).start()
+            print(f"recording the camera to {record}", flush=True)
+        else:
+            self.rr = None
+
+    def _record(self):
+        import cv2
+        rr, k = self.rr, 0
+        t0 = time.time()
+        while self.recording:
+            try:
+                calib, depth, rgb = self.cam.latest()
+                rr.set_time("wall", duration=time.time() - t0)
+                rr.log("/camera/rgb", rr.Image(cv2.cvtColor(rgb, cv2.COLOR_BGR2RGB)).compress(jpeg_quality=80))
+                rr.log("/camera/depth", rr.DepthImage(depth, meter=1000.0 / float(calib.get("DepthScaleUnit", 1.0))))
+                if self.pose is not None and k % 4 == 0:      # box-frame points about once a second
+                    pts = self.g.depth_to_box(depth, calib, self.pose, step=3)
+                    keep = (pts[:, 2] > -0.3) & (pts[:, 2] < 0.8)
+                    rr.log("/box/points", rr.Points3D(pts[keep], radii=0.004))
+                k += 1
+            except Exception as exc:                          # never let recording break the session
+                print(f"(recording: {exc})", flush=True)
+                time.sleep(1.0)
+            time.sleep(0.25)
 
     def _measure(self):
         for _ in range(3):
             out, calib, depth, rgb, seen, extra = self.g.measure(self.cam, self.along)
             if "error" not in out:
                 self.last = (out, rgb, seen)
+                if extra is not None:
+                    self.pose = extra[4]["T_box_rgb"]
+                if self.rr is not None:
+                    self.rr.log("/measurements", self.rr.TextLog(json.dumps(out, default=str)))
                 return out
             time.sleep(0.5)
         raise RuntimeError(out["error"])
