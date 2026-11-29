@@ -4,6 +4,8 @@ Team repo for the [CTRL hackathon 2026](https://github.com/ctrl-rwth/ctrl-hackat
 **insulate-the-wall**: a Unitree G1 humanoid (with Inspire RH56DFQ hands) walks up to a timber wall
 mock-up and presses an insulation batt into its cavity.
 
+**Approach slides:** https://claude.ai/artifact/Q3TxWnjQd3wrVepUhjunCU
+
 ```
  head RealSense ─┐                                   ┌─> rt/arm_sdk      (arms + waist)
  Livox MID-360  ─┤                                   ├─> rt/inspire/cmd  (hands)
