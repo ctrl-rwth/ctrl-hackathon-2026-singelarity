@@ -38,6 +38,8 @@ class GM461Perception:
         if thickness is not None:
             self.g.SLAB_THICKNESS = thickness
         self.cam = self.g.Camera(None)
+        import atexit                                         # the camera helper runs in its own session: close it
+        atexit.register(self.close)                           # with us, or it holds the camera after we exit
         self.along = along
         self.last = None
         self.pose = None
@@ -55,6 +57,13 @@ class GM461Perception:
             print(f"recording the camera to {record}", flush=True)
         else:
             self.rr = None
+
+    def close(self):
+        self.recording = False
+        try:
+            self.cam.close()
+        except Exception:
+            pass
 
     def _record(self):
         import cv2
