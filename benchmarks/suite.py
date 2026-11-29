@@ -342,6 +342,15 @@ PRIMITIVE_SPECS: tuple[PrimitiveCategorySpec, ...] = (
         aliases=("P2", "P2_PULL", "PULL"),
     ),
     PrimitiveCategorySpec(
+        primitive_id="P2H",
+        category_name="P2_pull_hard",
+        short_title="Hard Pull (No-Press-Gaming)",
+        description="Slab far back / bridging into tray 2 (+26..+36 cm); out of reach of near-edge press",
+        pose_bounds="along ∈ [-2.0, +2.0] cm, across ∈ [+26.0, +36.0] cm, yaw ∈ [-3.0°, +3.0°]",
+        seed_offset=252,
+        aliases=("P2H", "P2_PULL_HARD", "PULL_HARD", "PULL-HARD"),
+    ),
+    PrimitiveCategorySpec(
         primitive_id="P3",
         category_name="P3_turn_align",
         short_title="Yaw Turn & Align",
@@ -470,6 +479,30 @@ def _generate_p2_pull(n: int, rng: np.random.Generator) -> list[CurriculumSettin
     return settings
 
 
+def _generate_p2_pull_hard(n: int, rng: np.random.Generator) -> list[CurriculumSetting]:
+    """Generate N hard pull starts across [+26.0, +36.0] cm that cannot be gamed by near-edge press."""
+    edges = np.linspace(26.0, 36.0, n + 1)
+    order = rng.permutation(n)
+    settings: list[CurriculumSetting] = []
+    for i in range(n):
+        b = int(order[i])
+        across = float(rng.uniform(edges[b], edges[b + 1]))
+        along = float(rng.uniform(-2.0, 2.0))
+        yaw = float(rng.uniform(-3.0, 3.0))
+        along, across, yaw = _round_pose(along, across, yaw)
+        settings.append(
+            CurriculumSetting(
+                setting_id=f"P2H_{i + 1:02d}",
+                code=f"P2_pull_hard_{i + 1:02d}",
+                along_cm=along,
+                across_cm=across,
+                yaw_deg=yaw,
+                rig_setup=f"P2H hard pull: ({along:+.1f} cm, {across:+.1f} cm, {yaw:+.1f} deg)",
+            )
+        )
+    return settings
+
+
 def _generate_p3_turn_align(n: int, rng: np.random.Generator) -> list[CurriculumSetting]:
     """Generate N rotated starts on rails (|yaw| 5-16 deg, CW & CCW), overhang <= 10.0 cm."""
     settings: list[CurriculumSetting] = []
@@ -575,6 +608,7 @@ def _generate_p5_turn_pull_push(n: int, rng: np.random.Generator) -> list[Curric
 _PRIMITIVE_GENERATORS = {
     "P1": _generate_p1_push_down,
     "P2": _generate_p2_pull,
+    "P2H": _generate_p2_pull_hard,
     "P3": _generate_p3_turn_align,
     "P4": _generate_p4_turn_and_push,
     "P5": _generate_p5_turn_pull_push,
