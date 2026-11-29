@@ -347,48 +347,58 @@ def main(argv=None):
             moved_in = player.move(forward, label=f"in {side}", speed=cfg.press_speed, gain=soft, guard=pushing_in, settle=0.3)
             result[f"{side}_moved_in_cm"] = round(100 * float((palm.contact(side, robot.state()[0])[0] - start) @ inward_dir), 1)
             result[f"{side}_stopped_moving_in"] = moved_in == "guard"
-        while edge and on_robot:                               # nudge in/out until the operator is happy
-            typed = input("Edge grasp: is the slab's edge in the palm, on the thumb? Enter to close the fingers, a number "
-                          "(cm, e.g. +2 or -1) to move the hand(s) that much further in first, Ctrl-C to go back and stop. ")
-            if not typed.strip():
+        while True:                                        # nudge, grip; on 'r' reopen and nudge again
+            while edge and on_robot:                               # nudge in/out until the operator is happy
+                typed = input("Edge grasp: is the slab's edge in the palm, on the thumb? Enter to close the fingers, a number "
+                              "(cm, e.g. +2 or -1) to move the hand(s) that much further in first, Ctrl-C to go back and stop. ")
+                if not typed.strip():
+                    break
+                try:
+                    nudge = float(typed.replace(",", ".")) / 100
+                except ValueError:
+                    print("Enter, or a number of cm like +2 or -1")
+                    continue
+                yaw0 = np.radians(cfg.yaw_deg)
+                inward_dir = np.array([np.cos(yaw0), np.sin(yaw0), 0.0])
+                pose = player.target.copy()
+                for side in sides:
+                    knots = line_knots(palm, checker, side, pose, palm.contact(side, pose)[0], inward_dir * nudge, cfg, args, step=0.005)
+                    if knots:
+                        pose = knots[-1]
+                player.move([pose], label="nudge", speed=cfg.press_speed, gain=soft)
+                result.setdefault("nudges_cm", []).append(round(100 * nudge, 1))
+            for side in (() if edge else sides):
+                touch = P.Touch(palm, cfg, side, args.press)
+                # the knots were planned from the hover pose: take only this arm from them, so that a hand that is
+                # already down on the slab stays there while the other one comes down
+                knots = [P.with_arm(player.target, k, side) for k in downs[side]]
+                outcome = player.move(knots, label=f"down {side}", speed=cfg.press_speed, gain=soft, guard=touch, settle=0.3)
+                if outcome != "guard" and touch.contact is None:
+                    if not on_robot:
+                        raise g.Abort(f"the {side} hand went all the way down without touching anything (no reading above "
+                                      f"{cfg.contact_force:.0f} N)")
+                    # The force estimate of a palm-down arm is close to its noise at these forces (no free-air reference
+                    # for this pose): let the operator, who can see the hand, decide.
+                    pause(f"The {side} hand reached the end of its travel without a clear contact reading ({touch.peak:.1f} N). "
+                          f"Is it resting ON the slab? If yes: Enter to grip anyway.")
+                if outcome != "guard":                             # met the slab, but the soft arm ran out of travel first
+                    print(f"{side} hand: on the slab at the end of its travel ({touch.peak:.1f} N, less than --press {args.press:.0f} N)")
+                result[f"{side}_contact_cm"] = None if touch.contact is None else round(100 * touch.contact, 1)
+                result[f"{side}_press_n"] = round(touch.peak, 1)
+            ramp(player, hands, log, sides, OPEN, goal, args.grip_time, "grip", gain=soft)
+            q, _ = hands.read()
+            result["fingers_after_grip"] = {side: [round(float(v), 2) for v in q[OFFSET[side]:OFFSET[side] + 6]] for side in sides}
+            player.hold(0.5, label="grip hold", gain=soft)
+            msg = f"Gripped. Next: move {100 * abs(args.distance):.0f} cm {'towards the robot' if args.distance < 0 else 'away from the robot'}."
+            if not (edge and on_robot):
+                pause(msg)
                 break
-            try:
-                nudge = float(typed.replace(",", ".")) / 100
-            except ValueError:
-                print("Enter, or a number of cm like +2 or -1")
-                continue
-            yaw0 = np.radians(cfg.yaw_deg)
-            inward_dir = np.array([np.cos(yaw0), np.sin(yaw0), 0.0])
-            pose = player.target.copy()
-            for side in sides:
-                knots = line_knots(palm, checker, side, pose, palm.contact(side, pose)[0], inward_dir * nudge, cfg, args, step=0.005)
-                if knots:
-                    pose = knots[-1]
-            player.move([pose], label="nudge", speed=cfg.press_speed, gain=soft)
-            result.setdefault("nudges_cm", []).append(round(100 * nudge, 1))
-        for side in (() if edge else sides):
-            touch = P.Touch(palm, cfg, side, args.press)
-            # the knots were planned from the hover pose: take only this arm from them, so that a hand that is
-            # already down on the slab stays there while the other one comes down
-            knots = [P.with_arm(player.target, k, side) for k in downs[side]]
-            outcome = player.move(knots, label=f"down {side}", speed=cfg.press_speed, gain=soft, guard=touch, settle=0.3)
-            if outcome != "guard" and touch.contact is None:
-                if not on_robot:
-                    raise g.Abort(f"the {side} hand went all the way down without touching anything (no reading above "
-                                  f"{cfg.contact_force:.0f} N)")
-                # The force estimate of a palm-down arm is close to its noise at these forces (no free-air reference
-                # for this pose): let the operator, who can see the hand, decide.
-                pause(f"The {side} hand reached the end of its travel without a clear contact reading ({touch.peak:.1f} N). "
-                      f"Is it resting ON the slab? If yes: Enter to grip anyway.")
-            if outcome != "guard":                             # met the slab, but the soft arm ran out of travel first
-                print(f"{side} hand: on the slab at the end of its travel ({touch.peak:.1f} N, less than --press {args.press:.0f} N)")
-            result[f"{side}_contact_cm"] = None if touch.contact is None else round(100 * touch.contact, 1)
-            result[f"{side}_press_n"] = round(touch.peak, 1)
-        ramp(player, hands, log, sides, OPEN, goal, args.grip_time, "grip", gain=soft)
-        q, _ = hands.read()
-        result["fingers_after_grip"] = {side: [round(float(v), 2) for v in q[OFFSET[side]:OFFSET[side] + 6]] for side in sides}
-        player.hold(0.5, label="grip hold", gain=soft)
-        pause(f"Gripped. Next: move {100 * abs(args.distance):.0f} cm {'towards the robot' if args.distance < 0 else 'away from the robot'}.")
+            typed = input(msg + " Enter to go on, 'r' to open the fingers and nudge again, Ctrl-C to go back and stop. ")
+            if typed.strip().lower() != "r":
+                break
+            ramp(player, hands, log, sides, goal, OPEN, 1.0, "reopen", gain=soft)
+            result.setdefault("regrips", 0)
+            result["regrips"] += 1
 
         yaw = np.radians(cfg.yaw_deg)
         direction = np.array([np.cos(yaw), np.sin(yaw), 0.0]) * np.sign(args.distance)   # robot frame
