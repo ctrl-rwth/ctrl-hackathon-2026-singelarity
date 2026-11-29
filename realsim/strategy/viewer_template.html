@@ -1,0 +1,318 @@
+<title>Slab Primitive Atlas</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: annotation bench. Sticky tab bar; demo rail + video stage with two label tracks (auto, yours) and a label palette. */
+:root{
+  --bg:#f4f5f3;--panel:#ffffff;--ink:#1b1d1c;--muted:#626a67;--line:#dfe3e0;--soft:#eceeec;--accent:#1f6f5c;--focus:#1f6f5c;--ok:#15803d;--bad:#b91c1c;
+  --pull:#2563eb;--press:#c2410c;--sweep:#15803d;--slide:#9333ea;--rotate:#b7791f;--push:#0e7490;--hold:#78716c;--carry:#be185d;--free:#cfd4d1;--none:#e7eae8;
+  --g-contact:#64748b;--g-move:#2563eb;--g-orient:#b7791f;--g-seat:#c2410c;--g-other:#78716c;
+  --display:"Instrument Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --body:"Instrument Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#121514;--panel:#1a1e1d;--ink:#e7ebe9;--muted:#98a29e;--line:#2c3331;--soft:#222826;--accent:#5fc3a8;--focus:#5fc3a8;--ok:#3fbf6e;--bad:#f87171;
+  --pull:#5b8cff;--press:#f07a3c;--sweep:#3fbf6e;--slide:#b77cf5;--rotate:#e0a83a;--push:#2fb3cf;--hold:#a8a29e;--carry:#ec5f9c;--free:#3a423f;--none:#252b29;
+  --g-contact:#94a3b8;--g-move:#5b8cff;--g-orient:#e0a83a;--g-seat:#f07a3c;--g-other:#a8a29e;color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#121514;--panel:#1a1e1d;--ink:#e7ebe9;--muted:#98a29e;--line:#2c3331;--soft:#222826;--accent:#5fc3a8;--focus:#5fc3a8;--ok:#3fbf6e;--bad:#f87171;
+  --pull:#5b8cff;--press:#f07a3c;--sweep:#3fbf6e;--slide:#b77cf5;--rotate:#e0a83a;--push:#2fb3cf;--hold:#a8a29e;--carry:#ec5f9c;--free:#3a423f;--none:#252b29;
+  --g-contact:#94a3b8;--g-move:#5b8cff;--g-orient:#e0a83a;--g-seat:#f07a3c;--g-other:#a8a29e;color-scheme:dark}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--body);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:0 48px}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--bg)}
+.wrap{max-width:1280px;margin:0 auto}
+header{padding-block:22px 10px;display:flex;flex-direction:column;gap:6px}
+.eyebrow{font:500 11px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
+h1{font:700 26px/1.15 var(--display);margin:0;text-wrap:balance;letter-spacing:-.01em}
+h2{font:600 17px/1.3 var(--display);margin:0;text-wrap:balance}
+h3{font:600 14px/1.3 var(--display);margin:0}
+.lede{color:var(--muted);max-width:72ch;margin:0}
+.kpis{display:flex;flex-wrap:wrap;gap:22px;padding-block:6px 4px}
+.kpi b{font:600 20px/1 var(--display);display:block;font-variant-numeric:tabular-nums}.kpi span{font-size:12px;color:var(--muted)}
+.store{font:12px var(--mono);color:var(--muted)}.store.live{color:var(--ok)}.store.local{color:var(--press)}
+nav{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);display:flex;gap:4px;padding-block:10px;border-bottom:1px solid var(--line);overflow-x:auto}
+nav button{border:0;background:transparent;color:var(--muted);padding:7px 12px;border-radius:7px;cursor:pointer;font:500 14px var(--body);white-space:nowrap}
+nav button[aria-selected="true"]{background:var(--ink);color:var(--bg)}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,.item:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+section.tab{padding-top:16px;display:flex;flex-direction:column;gap:14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;min-width:0;display:flex;flex-direction:column;gap:10px}
+.note{color:var(--muted);font-size:13px;margin:0;max-width:78ch}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:13px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font:500 11px/1.3 var(--mono);text-transform:uppercase;letter-spacing:.04em}
+td.num{font-family:var(--mono);font-size:12px;white-space:nowrap}.iqr{color:var(--muted)}
+.chip{display:inline-block;padding:1px 8px;border-radius:999px;color:#fff;font:500 12px/1.6 var(--body);white-space:nowrap}
+.chip.free,.chip.none{color:var(--ink)}
+.seqline{display:flex;flex-wrap:wrap;gap:4px;align-items:center}.legend{display:flex;flex-wrap:wrap;gap:6px}
+.demos{display:grid;grid-template-columns:230px minmax(0,1fr);gap:14px;align-items:start}
+.rail{position:sticky;top:70px;max-height:calc(100vh - 90px);overflow:auto;padding:8px;gap:2px}
+.item{padding:7px 9px;border-radius:7px;cursor:pointer;display:flex;flex-direction:column;gap:4px;border:1px solid transparent}
+.item:hover{background:var(--soft)}.item[aria-current="true"]{background:var(--soft);border-color:var(--line)}
+.item .name{display:flex;justify-content:space-between;gap:6px;font:500 13px var(--mono)}
+.bars{display:flex;gap:2px;flex-wrap:wrap}.bars i{width:9px;height:9px;border-radius:2px;display:block}
+.mark-ok{color:var(--ok)}.mark-flag{color:var(--bad)}
+.bench{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start}
+.stage{position:relative;background:#000;border-radius:10px;overflow:hidden;max-width:100%}
+.stage video{display:block;width:100%;max-height:62vh;object-fit:contain;background:#000;cursor:pointer}
+.novid{aspect-ratio:4/3;display:grid;place-items:center;color:#bbb}
+.badge{position:absolute;left:12px;top:12px;display:flex;flex-direction:column;gap:6px;align-items:flex-start;pointer-events:none}
+.badge .row{display:flex;gap:6px;align-items:center}
+.tag{font:500 11px var(--mono);color:#fff;background:rgb(0 0 0 / .6);padding:2px 7px;border-radius:5px;letter-spacing:.04em;text-transform:uppercase}
+.chip.big{font:600 18px/1.5 var(--display);padding:1px 12px;box-shadow:0 2px 10px rgb(0 0 0 / .35)}
+.tracks svg{display:block}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.readout{font:12px var(--mono);color:var(--muted)}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:6px 10px;border-radius:7px;cursor:pointer;font:500 13px var(--body);display:inline-flex;gap:6px;align-items:center}
+.btn:hover{background:var(--soft)}.btn.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn kbd,.kbd{font:500 10px var(--mono);color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+.btn.on kbd{color:var(--bg);border-color:var(--bg)}
+.palette{display:flex;flex-direction:column;gap:10px}
+.group h4{margin:0 0 4px;font:500 11px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.group .opts{display:flex;flex-wrap:wrap;gap:5px}
+.lab{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:999px;padding:3px 10px;font:500 12.5px var(--body);cursor:pointer;display:inline-flex;gap:5px;align-items:center}
+.lab:hover{background:var(--soft)}.lab i{width:8px;height:8px;border-radius:50%;display:inline-block}
+.lab kbd{font:500 10px var(--mono);color:var(--muted)}
+.seg{display:flex;gap:4px;flex-wrap:wrap}.seg .btn{padding:3px 8px;font-size:12px}
+.range{font:12px var(--mono);background:var(--soft);border-radius:6px;padding:6px 8px}
+.verdict{display:flex;gap:5px;flex-wrap:wrap}.verdict .btn{padding:3px 8px;font-size:12px}
+select,textarea,input[type=text]{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;font:13px var(--body)}
+input[type=text]{padding:5px 8px;width:100%}
+textarea{width:100%;min-height:56px;padding:8px}
+tr.clickable{cursor:pointer}tr.clickable:hover td{background:var(--soft)}
+svg text{fill:var(--muted);font:11px var(--mono)}
+.svgbox{width:100%;overflow:hidden}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+figure{margin:0;display:flex;flex-direction:column;gap:4px;min-width:0}figcaption{font:12px var(--mono);color:var(--muted)}
+.callout{border-left:3px solid var(--press);padding:4px 0 4px 12px;margin:0}
+ol,ul{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px;max-width:80ch}
+code{font:12.5px var(--mono);background:var(--soft);padding:1px 4px;border-radius:4px}
+.toast{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:8px 12px;border-radius:8px;font:13px var(--body);z-index:20}
+@media (max-width:1000px){.bench{grid-template-columns:1fr}}
+@media (max-width:820px){.demos{grid-template-columns:1fr}.rail{position:static;max-height:220px}.two{grid-template-columns:1fr}}
+</style>
+
+<div class="wrap">
+<header>
+  <div class="eyebrow">Ctrl hackathon · insulate the wall · Unitree G1</div>
+  <h1>Slab primitive atlas</h1>
+  <p class="lede">The booth recordings of people seating the wool slab, with the labels our segmenter gives them. Watch a demo, judge the automatic labels, and mark your own fine-grained segments. Everything you enter is saved with this page, so Claude can read it and improve the segmenter.</p>
+  <div class="kpis" id="kpis"></div>
+  <div class="store" id="store">Connecting to the label store…</div>
+</header>
+<nav role="tablist" id="tabs">
+  <button role="tab" data-t="demo" aria-selected="true">Label demos</button>
+  <button role="tab" data-t="fb" aria-selected="false">All feedback</button>
+  <button role="tab" data-t="prim" aria-selected="false">Auto primitives</button>
+  <button role="tab" data-t="sim" aria-selected="false">Robot pull in sim</button>
+  <button role="tab" data-t="how" aria-selected="false">Method</button>
+</nav>
+
+<section class="tab" id="demo"><div class="demos"><div class="panel rail" id="rail"></div><div id="detail" style="display:flex;flex-direction:column;gap:14px;min-width:0"></div></div></section>
+<section class="tab" id="fb" hidden></section>
+<section class="tab" id="prim" hidden></section>
+<section class="tab" id="sim" hidden></section>
+<section class="tab" id="how" hidden>
+  <div class="panel"><h2>How to label</h2><ol>
+    <li>Pick a demo on the left. Play it, or step frame by frame with <span class="kbd">←</span> <span class="kbd">→</span>. <span class="kbd">space</span> plays and pauses. The video runs at the capture rate, about 4.2 frames per second.</li>
+    <li>The badge on the video shows the automatic label for the current frame. Judge it with the verdict buttons: right, wrong label, wrong boundaries, or noise.</li>
+    <li>To add your own segment, press <span class="kbd">I</span> at its first frame and <span class="kbd">O</span> at its last, then pick a label (the letter keys work too). Set which hands and where they touch first if it matters. Your segments appear on the second track.</li>
+    <li>Mark the demo done or flag it when you are finished.</li></ol></div>
+  <div class="panel"><h2>Automatic pipeline</h2><ol>
+    <li><b>Depth.</b> GM461 IR stereo → FoundationStereo → metric depth per frame.</li>
+    <li><b>Slab track.</b> Box frame from the box planes; slab along, across, yaw and top height per frame.</li>
+    <li><b>Hand track.</b> MediaPipe palms lifted to 3D with the depth, in the box frame.</li>
+    <li><b>Segmentation</b> (<code>realsim/strategy/segment.py</code>). A hand is on the slab when its palm is inside the slab's top-view outline (+3 cm) and at most 6 cm above it. The label comes from what the slab does meanwhile: pull/push = moves 1.5 cm or more across, towards/away from the person; slide = along; rotate = turns 2° or more; press = top drops; sweep = hands move more than 4 cm over a still, nearly seated slab; carry = slab not on the box; hold = nothing moves.</li></ol>
+    <p class="note">Box frame in cm: along the tray 0–131, across away from the person 0–61.75, 0 = rim top. Seated slab at along 65.5, across 30.9. The slab is 121 × 51.75 × 11.6 cm.</p></div>
+</section>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+let D=null, db=null, me=null;
+const $=(s,e=document)=>e.querySelector(s), $$=(s,e=document)=>[...e.querySelectorAll(s)];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const AUTO=['pull','press','sweep','slide','rotate','push','hold','carry','free','none'];
+const col=l=>`var(--${AUTO.includes(l)?l:'none'})`;
+const chip=l=>`<span class="chip ${esc(l)}" style="background:${col(l)}">${esc(l)}</span>`;
+
+/* Fine-grained label set: group, key, id, name */
+const GROUPS=[
+ {g:'contact',name:'Contact',items:[['a','reach','reach / approach'],['s','place','place hands on slab'],['d','hook','hook fingers over edge'],['f','grip','pinch / grip edge'],['g','regrip','regrip / reposition'],['h','release','release / lift off']]},
+ {g:'move',name:'Move the slab',items:[['q','pull1','pull towards me, one hand'],['w','pull2','pull towards me, two hands'],['e','push','push away'],['r','slide','slide along tray'],['t','drag_corner','drag one end / corner']]},
+ {g:'orient',name:'Orient',items:[['y','rotate','rotate (yaw)'],['u','lift_edge','lift / tilt an edge'],['p','flip_drop','let edge drop in']]},
+ {g:'seat',name:'Seat',items:[['z','press_palm','press, flat palms'],['x','press_tips','press, fingertips / fist'],['c','press_walk','walk presses along edge'],['v','tuck_edge','tuck long edge'],['b','tuck_corner','tuck corner'],['n','sweep','sweep / smooth over top'],['m','squash','squash / compress']]},
+ {g:'other',name:'Other',items:[['j','hold','hold / stabilise'],['k','inspect','look / idle'],['l','carry','carry (slab off the box)'],['9','other','other (write a note)']]}];
+const LAB={};GROUPS.forEach(G=>G.items.forEach(([k,id,name])=>LAB[id]={key:k,id,name,g:G.g}));
+const KEY={};Object.values(LAB).forEach(l=>KEY[l.key]=l.id);
+const gcol=id=>`var(--g-${LAB[id]?.g||'other'})`;
+
+/* ---------- store: db when granted, browser storage otherwise ---------- */
+const local={get(){try{return JSON.parse(localStorage.getItem('slab_atlas_v2')||'{"labels":{},"verdicts":{},"demos":{}}')}catch(e){return{labels:{},verdicts:{},demos:{}}}},put(s){try{localStorage.setItem('slab_atlas_v2',JSON.stringify(s))}catch(e){}}};
+const S={labels:{},verdicts:{},demos:{}}; // id -> body
+let live=false;
+function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeout(toast.h);toast.h=setTimeout(()=>e.hidden=true,1800)}
+async function put(coll,id,body){
+  body={...body,at:Date.now(),by:me||null};S[coll][id]=body;refresh();
+  if(live){try{await db.collection(coll).doc(id).set(body)}catch(e){toast('Not saved: '+(e.code||e.message))}}
+  else{const s=local.get();s[coll][id]=body;local.put(s)}
+}
+async function del(coll,id){delete S[coll][id];refresh();
+  if(live){try{await db.collection(coll).doc(id).delete()}catch(e){toast('Not deleted: '+(e.code||e.message))}}
+  else{const s=local.get();delete s[coll][id];local.put(s)}}
+const newId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+async function connect(){
+  const timer=setTimeout(()=>{if(!live)useLocal('The label store did not answer, so labels are saved in this browser only.')},10000);
+  try{db=await claude.use('db');const u=await claude.use('user');me=u?await u.id().catch(()=>null):null}catch(e){db=null}
+  if(!db){clearTimeout(timer);useLocal('Sign in to claude.ai to save labels with the page. For now they are saved in this browser only.');return}
+  live=true;let first=true;
+  for(const coll of ['labels','verdicts','demos']){
+    db.collection(coll).onSnapshot(snap=>{clearTimeout(timer);S[coll]={};snap.docs.forEach(d=>S[coll][d.id]=d.data());
+      if(first){first=false;$('#store').className='store live';$('#store').textContent='Labels are saved with this page and shared with everyone who can open it.'}refresh()},
+      e=>{clearTimeout(timer);$('#store').className='store local';$('#store').textContent='Label store error: '+(e.code||'')+'. Reload the page to retry.'});
+  }
+}
+function useLocal(msg){live=false;const s=local.get();Object.assign(S,s);$('#store').className='store local';$('#store').textContent=msg;refresh()}
+
+function showTab(t){$$('#tabs button').forEach(b=>b.setAttribute('aria-selected',b.dataset.t===t));$$('section.tab').forEach(s=>s.hidden=s.id!==t);if(t==='fb')renderFb()}
+$$('#tabs button').forEach(b=>b.onclick=()=>showTab(b.dataset.t));
+let cur=null;
+function refresh(){renderKpis();renderRail(cur?.rec);if(cur)cur.redraw();if(!$('#fb').hidden)renderFb()}
+
+function renderKpis(){
+  const labs=Object.values(S.labels),ver=Object.values(S.verdicts),done=Object.values(S.demos).filter(x=>x.status==='done').length;
+  $('#kpis').innerHTML=[[D.demos.length,'demos'],[D.demos.reduce((a,d)=>a+d.sequence.length,0),'automatic phases'],[ver.length,'verdicts given'],[labs.length,'your segments'],[done,'demos done']].map(([v,l])=>`<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join('');
+}
+function renderRail(active){
+  $('#rail').innerHTML=D.demos.map(d=>{const st=S.demos[d.rec]?.status,n=Object.values(S.labels).filter(x=>x.rec===d.rec).length;
+    return `<div class="item" tabindex="0" data-rec="${d.rec}" aria-current="${d.rec===active}"><div class="name"><span>${d.rec}</span><span>${n?`<span class="iqr">${n}</span> `:''}${st==='done'?'<span class="mark-ok">✓</span>':''}${st==='flag'?'<span class="mark-flag">⚑</span>':''}</span></div><div class="bars">${d.sequence.map(l=>`<i style="background:${col(l)}" title="${l}"></i>`).join('')||'<span class="iqr" style="font-size:12px">no phases</span>'}</div></div>`}).join('');
+  $$('#rail .item').forEach(e=>{e.onclick=()=>openDemo(e.dataset.rec);e.onkeydown=k=>{if(k.key==='Enter')openDemo(e.dataset.rec)}});
+}
+
+/* ---------- the labelling bench ---------- */
+function openDemo(rec){
+  showTab('demo');
+  const d=D.demos.find(x=>x.rec===rec),fps=d.video_fps||4.2;
+  const nVid=Math.max(1,...d.frames.map(f=>f.f));
+  const tOfFrame=f=>{const r=d.frames.find(x=>x.f===f);return r&&r.t!=null?r.t:(f-1)*0.237};
+  const T=Math.max(1,tOfFrame(nVid)+0.24,...d.phases.map(p=>p.t1+0.24));
+  const autoAt=t=>d.phases.find(p=>t>=p.t0-0.01&&t<=p.t1+0.24&&!['none','free'].includes(p.label));
+  let frame=1,mIn=null,mOut=null,hands='both',where='',editing=null;
+  $('#detail').innerHTML=`<div class="bench"><div class="panel">
+      <div class="controls" style="justify-content:space-between"><h2 style="font-family:var(--mono)">${rec}</h2>
+        <div class="seg"><button class="btn" id="done">✓ Done</button><button class="btn" id="flag">⚑ Flag</button></div></div>
+      <div class="stage">${d.video?`<video id="vid" src="${d.video}" playsinline muted preload="auto"></video>`:'<div class="novid">no video for this demo</div>'}<div class="badge" id="badge"></div></div>
+      <div class="tracks svgbox" id="tracks"></div>
+      <div class="controls"><button class="btn" id="play">Play <kbd>space</kbd></button><button class="btn" id="prev">‹ <kbd>←</kbd></button><button class="btn" id="next"><kbd>→</kbd> ›</button>
+        <label class="readout">speed <select id="rate"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label><span class="readout" id="readout"></span></div>
+      <div><h3>Automatic label here</h3><div class="controls" style="margin-top:6px"><span id="autolab"></span><div class="verdict" id="verdict"></div></div></div>
+      <label for="dnote"><h3>Notes on this demo</h3></label><textarea id="dnote" placeholder="Anything the labels miss, for example: two separate pull strokes at 3–6 s, the left hand only steadies.">${esc(S.demos[rec]?.note||'')}</textarea>
+    </div>
+    <div class="panel palette"><div><h3>Your segment</h3><p class="note">Press <span class="kbd">I</span> at the first frame and <span class="kbd">O</span> at the last, then pick a label.</p></div>
+      <div class="range" id="range"></div>
+      <div class="controls"><button class="btn" id="setin">In <kbd>I</kbd></button><button class="btn" id="setout">Out <kbd>O</kbd></button><button class="btn" id="clr">Clear</button></div>
+      <div class="group"><h4>Hands</h4><div class="seg" id="hands">${['L','R','both'].map(h=>`<button class="btn" data-h="${h}">${h==='both'?'both':h==='L'?'left':'right'}</button>`).join('')}</div></div>
+      <div class="group"><h4>Touching</h4><div class="seg" id="where">${['near edge','far edge','left end','right end','middle top','corner'].map(w=>`<button class="btn" data-w="${w}">${w}</button>`).join('')}</div></div>
+      ${GROUPS.map(G=>`<div class="group"><h4 style="color:var(--g-${G.g})">${G.name}</h4><div class="opts">${G.items.map(([k,id,name])=>`<button class="lab" data-l="${id}"><i style="background:var(--g-${G.g})"></i>${name}<kbd>${k.toUpperCase()}</kbd></button>`).join('')}</div></div>`).join('')}
+      <input type="text" id="snote" placeholder="note for this segment (optional)" aria-label="segment note">
+      <div><h3>Your segments in this demo</h3><div id="mine" class="scroll" style="margin-top:6px"></div></div>
+    </div></div>`;
+  const v=$('#vid');
+  const W=()=>Math.max(300,$('#tracks').clientWidth||700);
+  function drawTracks(){const w=W(),X=t=>Math.min(w-1,t/T*w);
+    let s=`<svg viewBox="0 0 ${w} 86" width="100%" height="86"><text x="0" y="10">automatic</text><text x="0" y="48">yours</text>`;
+    d.phases.forEach(p=>{if(['none','free'].includes(p.label))return;const x=X(p.t0),ww=Math.max(3,X(p.t1+0.24)-x),vk=S.verdicts[rec+'__'+p.t0]?.v;
+      s+=`<rect data-t="${p.t0}" x="${x}" y="13" width="${ww}" height="18" rx="3" fill="${col(p.label)}" style="cursor:pointer"><title>${p.label} ${p.t0}–${p.t1}s${vk?' · '+vk:''}</title></rect>`;
+      if(ww>36)s+=`<text x="${x+4}" y="26" style="fill:#fff;font-size:10px;pointer-events:none">${p.label}</text>`;
+      if(vk)s+=`<circle cx="${x+ww-5}" cy="16" r="3.5" fill="${vk==='correct'?'var(--ok)':'var(--bad)'}" stroke="#fff"/>`});
+    Object.entries(S.labels).filter(([,l])=>l.rec===rec).forEach(([id,l])=>{const x=X(tOfFrame(l.f0)),ww=Math.max(4,X(tOfFrame(l.f1)+0.24)-x);
+      s+=`<rect data-id="${id}" x="${x}" y="51" width="${ww}" height="18" rx="3" fill="${gcol(l.label)}" style="cursor:pointer" ${editing===id?'stroke="var(--ink)" stroke-width="2"':''}><title>${esc(LAB[l.label]?.name||l.label)} · frames ${l.f0}–${l.f1}</title></rect>`;
+      if(ww>40)s+=`<text x="${x+4}" y="64" style="fill:#fff;font-size:10px;pointer-events:none">${esc(l.label)}</text>`});
+    if(mIn!=null){const a=X(tOfFrame(mIn)),b=X(tOfFrame(mOut??mIn)+0.24);s+=`<rect x="${Math.min(a,b)}" y="49" width="${Math.max(3,Math.abs(b-a))}" height="22" fill="none" stroke="var(--accent)" stroke-dasharray="3 2" stroke-width="2"/>`}
+    for(let t=0;t<=T;t+=2)s+=`<text x="${Math.min(w-14,X(t))}" y="84">${t}s</text>`;
+    const cx=X(tOfFrame(frame));s+=`<line x1="${cx}" x2="${cx}" y1="11" y2="73" stroke="var(--ink)" stroke-width="2"/></svg>`;
+    $('#tracks').innerHTML=s;
+    $$('#tracks rect[data-t]').forEach(r=>r.onclick=()=>seekT(+r.dataset.t));
+    $$('#tracks rect[data-id]').forEach(r=>r.onclick=()=>{const l=S.labels[r.dataset.id];editing=r.dataset.id;mIn=l.f0;mOut=l.f1;hands=l.hands||'both';where=l.where||'';$('#snote').value=l.note||'';seekF(l.f0)})}
+  function drawSide(){
+    $('#range').innerHTML=mIn==null?'<span class="iqr">no range yet: press I at the start</span>':`frames <b>${Math.min(mIn,mOut??mIn)}–${Math.max(mIn,mOut??mIn)}</b> · ${tOfFrame(Math.min(mIn,mOut??mIn)).toFixed(2)}–${(tOfFrame(Math.max(mIn,mOut??mIn))+0.24).toFixed(2)} s${editing?' · <b>editing</b>: pick a label to change it':''}`;
+    $$('#hands .btn').forEach(b=>b.classList.toggle('on',b.dataset.h===hands));$$('#where .btn').forEach(b=>b.classList.toggle('on',b.dataset.w===where));
+    const mine=Object.entries(S.labels).filter(([,l])=>l.rec===rec).sort((a,b)=>a[1].f0-b[1].f0);
+    $('#mine').innerHTML=mine.length?`<table>${mine.map(([id,l])=>`<tr class="clickable" data-id="${id}"><td class="num">${l.f0}–${l.f1}</td><td><span class="chip" style="background:${gcol(l.label)}">${esc(LAB[l.label]?.name||l.label)}</span><div class="iqr" style="font-size:12px">${esc([l.hands,l.where,l.note].filter(Boolean).join(' · '))}</div></td><td><button class="btn" data-del="${id}" aria-label="delete segment">✕</button></td></tr>`).join('')}</table>`:'<p class="note">None yet.</p>';
+    $$('#mine tr[data-id]').forEach(r=>r.onclick=()=>{const l=S.labels[r.dataset.id];editing=r.dataset.id;mIn=l.f0;mOut=l.f1;hands=l.hands||'both';where=l.where||'';$('#snote').value=l.note||'';seekF(l.f0)});
+    $$('#mine button[data-del]').forEach(b=>b.onclick=e=>{e.stopPropagation();if(editing===b.dataset.del)editing=null;del('labels',b.dataset.del);toast('Segment deleted')});
+    $('#done').classList.toggle('on',S.demos[rec]?.status==='done');$('#flag').classList.toggle('on',S.demos[rec]?.status==='flag');
+  }
+  function render(){const t=tOfFrame(frame),a=autoAt(t),mineHere=Object.values(S.labels).filter(l=>l.rec===rec&&frame>=l.f0&&frame<=l.f1);
+    $('#badge').innerHTML=`<div class="row"><span class="tag">auto</span>${a?`<span class="chip big ${a.label}" style="background:${col(a.label)}">${a.label}</span>`:'<span class="chip big free" style="background:var(--free)">no contact</span>'}</div>`+
+      (mineHere.length?`<div class="row"><span class="tag">yours</span>${mineHere.map(l=>`<span class="chip big" style="background:${gcol(l.label)}">${esc(LAB[l.label]?.name||l.label)}</span>`).join('')}</div>`:'');
+    $('#readout').textContent=`frame ${frame} / ${nVid} · ${t.toFixed(2)} s`;
+    const vk=a?S.verdicts[rec+'__'+a.t0]?.v:null;
+    $('#autolab').innerHTML=a?`${chip(a.label)} <span class="iqr">${a.t0.toFixed(1)}–${a.t1.toFixed(1)} s · ${a.hands_on.join('+')||'no'} hand${a.hands_on.length>1?'s':''}</span>`:'<span class="iqr">no automatic phase at this frame</span>';
+    $('#verdict').innerHTML=a?[['correct','✓ right'],['wrong label','wrong label'],['wrong boundaries','wrong boundaries'],['noise','noise']].map(([k,n])=>`<button class="btn ${vk===k?'on':''}" data-v="${k}">${n}</button>`).join(''):'';
+    $$('#verdict .btn').forEach(b=>b.onclick=()=>{const key=rec+'__'+a.t0;if(vk===b.dataset.v)del('verdicts',key);else put('verdicts',key,{rec,t0:a.t0,t1:a.t1,auto:a.label,v:b.dataset.v});toast('Verdict saved')});
+    drawTracks();drawSide()}
+  const frameOfVideo=()=>v?Math.min(nVid,Math.floor((v.currentTime+1e-3)*fps)+1):frame;
+  const seekF=f=>{frame=Math.max(1,Math.min(nVid,f));if(v){v.currentTime=(frame-1+0.5)/fps}render()};
+  const seekT=t=>{let b=1,bd=1e9;for(let f=1;f<=nVid;f++){const dt=Math.abs(tOfFrame(f)-t);if(dt<bd){bd=dt;b=f}}seekF(b)};
+  if(v){const tick=()=>{const f=frameOfVideo();if(f!==frame){frame=f;render()}if(!v.paused&&!v.ended)(v.requestVideoFrameCallback?v.requestVideoFrameCallback(tick):requestAnimationFrame(tick))};
+    v.onplay=()=>{$('#play').firstChild.textContent='Pause ';tick()};v.onpause=v.onended=()=>{$('#play').firstChild.textContent='Play ';frame=frameOfVideo();render()};
+    v.onclick=()=>v.paused?v.play().catch(()=>{}):v.pause();$('#rate').onchange=e=>v.playbackRate=+e.target.value}
+  const playPause=()=>{if(v)v.paused?v.play().catch(()=>{}):v.pause()};
+  $('#play').onclick=playPause;$('#prev').onclick=()=>{v?.pause();seekF(frame-1)};$('#next').onclick=()=>{v?.pause();seekF(frame+1)};
+  const setIn=()=>{mIn=frame;if(mOut==null||mOut<mIn)mOut=frame;render()},setOut=()=>{if(mIn==null)mIn=frame;mOut=frame;render()};
+  $('#setin').onclick=setIn;$('#setout').onclick=setOut;$('#clr').onclick=()=>{mIn=mOut=null;editing=null;$('#snote').value='';render()};
+  $$('#hands .btn').forEach(b=>b.onclick=()=>{hands=b.dataset.h;drawSide()});
+  $$('#where .btn').forEach(b=>b.onclick=()=>{where=where===b.dataset.w?'':b.dataset.w;drawSide()});
+  async function apply(label){const a=mIn??frame,b=mOut??a,f0=Math.min(a,b),f1=Math.max(a,b);
+    const id=editing||newId();await put('labels',id,{rec,f0,f1,t0:+tOfFrame(f0).toFixed(3),t1:+(tOfFrame(f1)+0.24).toFixed(3),label,hands,where,note:$('#snote').value.trim()});
+    toast((editing?'Changed to ':'Saved: ')+LAB[label].name);editing=null;mIn=mOut=null;$('#snote').value='';render()}
+  $$('.lab').forEach(b=>b.onclick=()=>apply(b.dataset.l));
+  $('#done').onclick=()=>{const st=S.demos[rec]?.status==='done'?'':'done';put('demos',rec,{...(S.demos[rec]||{}),status:st});toast(st?'Marked done':'Unmarked')};
+  $('#flag').onclick=()=>{const st=S.demos[rec]?.status==='flag'?'':'flag';put('demos',rec,{...(S.demos[rec]||{}),status:st});toast(st?'Flagged':'Unflagged')};
+  let nt;$('#dnote').oninput=e=>{clearTimeout(nt);nt=setTimeout(()=>put('demos',rec,{...(S.demos[rec]||{}),note:e.target.value}),700)};
+  document.onkeydown=e=>{if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.metaKey||e.ctrlKey||e.altKey||$('#demo').hidden)return;const k=e.key.toLowerCase();
+    if(k===' '){e.preventDefault();playPause()}else if(k==='arrowleft'){e.preventDefault();v?.pause();seekF(frame-1)}else if(k==='arrowright'){e.preventDefault();v?.pause();seekF(frame+1)}
+    else if(k==='i')setIn();else if(k==='o')setOut();else if(KEY[k])apply(KEY[k])};
+  cur={rec,redraw:()=>{render();const dn=$('#dnote');if(dn&&document.activeElement!==dn)dn.value=S.demos[rec]?.note||''}};
+  renderRail(rec);seekF(1);
+}
+
+/* ---------- all feedback ---------- */
+function renderFb(){
+  const labs=Object.values(S.labels),ver=Object.values(S.verdicts);
+  const byLab={};labs.forEach(l=>byLab[l.label]=(byLab[l.label]||0)+1);
+  const vc={};ver.forEach(x=>{vc[x.auto]=vc[x.auto]||{};vc[x.auto][x.v]=(vc[x.auto][x.v]||0)+1});
+  $('#fb').innerHTML=`<div class="panel"><h2>Your segments by label</h2>${labs.length?`<div class="legend">${Object.entries(byLab).sort((a,b)=>b[1]-a[1]).map(([l,n])=>`<span class="chip" style="background:${gcol(l)}">${esc(LAB[l]?.name||l)} · ${n}</span>`).join('')}</div>`:'<p class="note">No segments yet. Open a demo in Label demos and press I, O, then a label.</p>'}</div>
+  <div class="panel"><h2>Verdicts on automatic labels</h2>${ver.length?`<div class="scroll"><table><tr><th>auto label</th><th>right</th><th>wrong label</th><th>wrong boundaries</th><th>noise</th></tr>${Object.entries(vc).map(([a,c])=>`<tr><td>${chip(a)}</td>${['correct','wrong label','wrong boundaries','noise'].map(k=>`<td class="num">${c[k]||0}</td>`).join('')}</tr>`).join('')}</table></div>`:'<p class="note">No verdicts yet.</p>'}</div>
+  <div class="panel"><h2>Every segment</h2><div class="scroll"><table><tr><th>demo</th><th>frames</th><th>label</th><th>hands</th><th>touching</th><th>note</th></tr>${labs.sort((a,b)=>a.rec.localeCompare(b.rec)||a.f0-b.f0).map(l=>`<tr class="clickable" data-rec="${esc(l.rec)}"><td class="num">${esc(l.rec)}</td><td class="num">${l.f0}–${l.f1}</td><td><span class="chip" style="background:${gcol(l.label)}">${esc(LAB[l.label]?.name||l.label)}</span></td><td>${esc(l.hands)}</td><td>${esc(l.where)}</td><td>${esc(l.note)}</td></tr>`).join('')||'<tr><td colspan="6" class="iqr">none yet</td></tr>'}</table></div></div>`;
+  $$('#fb tr[data-rec]').forEach(r=>r.onclick=()=>openDemo(r.dataset.rec));
+}
+
+/* ---------- automatic primitives ---------- */
+function split(s){const m=/^\s*(-?[\d.]+)\s*\[\s*(-?[\d.]+),\s*(-?[\d.]+)\]\s*n=(\d+)/.exec(s||'');return m?{med:+m[1],lo:+m[2],hi:+m[3]}:null}
+function cell(s){const v=split(s);return v?`<td class="num">${v.med.toFixed(1)} <span class="iqr">[${v.lo.toFixed(1)}, ${v.hi.toFixed(1)}]</span></td>`:'<td class="num iqr">–</td>'}
+function renderPrim(){
+  const St=D.stats,order=Object.keys(St);
+  const cols=[['duration_s','duration s'],['hand_span','hand span cm'],['hand_rel_near_edge','hand vs near edge cm'],['hand_dy','hand Δy cm'],['slab_d_across','slab Δacross cm'],['slab_d_along','slab Δalong cm'],['slab_d_yaw','slab Δyaw °'],['slab_d_top','slab Δtop cm'],['start_across','start across cm']];
+  $('#prim').innerHTML=`<div class="panel"><h2>Automatic primitives, all 31 demos</h2><p class="note">From the segmenter's 9 coarse labels. Median with the interquartile range in brackets. Negative Δ = towards the person. Hand vs near edge: 0 is at the slab's person-side edge, positive is on top.</p>
+  <div class="scroll"><table><tr><th>primitive</th><th>phases</th><th>demos</th><th>2 hands</th>${cols.map(c=>`<th>${c[1]}</th>`).join('')}</tr>${order.map(p=>{const s=St[p];return `<tr><td>${chip(p)}</td><td class="num">${s.count}</td><td class="num">${s.recordings}</td><td class="num">${Math.round(s.two_hand_frac*100)}%</td>${cols.map(c=>cell(s[c[0]])).join('')}</tr>`}).join('')}</table></div></div>
+  <div class="panel"><h2>Sequences</h2><div class="scroll"><table>${D.demos.map(d=>`<tr class="clickable" data-rec="${d.rec}"><td class="num">${d.rec}</td><td><div class="seqline">${d.sequence.map(chip).join('')||'<span class="iqr">no phases</span>'}</div></td></tr>`).join('')}</table></div></div>`;
+  $$('#prim tr[data-rec]').forEach(r=>r.onclick=()=>openDemo(r.dataset.rec));
+}
+function renderSim(){
+  const rows=D.sim.map(r=>{const s=r.strokes[0]||{};return `<tr><td>${r.mode==='both'?'two hands':'right hand'}</td><td class="num">${(r.height*100).toFixed(0)} cm</td><td class="num">${r.d_across_cm.toFixed(2)}</td><td class="num">${s.covered_cm??'–'}</td><td class="num">${s.peak_push_n??'–'}</td><td class="iqr">${esc(s.aborted?'unreachable':s.stopped||'ran to the end')}</td></tr>`}).join('');
+  $('#sim').innerHTML=`<div class="panel"><h2>Giving the robot the human pull</h2>
+  <p class="note">The slab starts shifted 6 cm away from the robot. The wrist goes on top, 2 cm inside the slab's near edge, at a set height above the rim, then drags 10 cm towards the robot. Script: <code>sim/pull_experiment.py</code>.</p>
+  <p class="callout"><b>No trial moved the slab.</b> Every result is about −0.5 cm, which is the slab still settling, and the push force stays near 0 N. Shifted 6 cm, the slab rides up on the rail between the trays and tilts steeply; its near edge sinks into the cavity, so the hand skims over it or cannot reach that low.</p>
+  <div class="scroll"><table><tr><th>hands</th><th>wrist above rim</th><th>slab moved, cm</th><th>hand travel, cm</th><th>peak push, N</th><th>outcome</th></tr>${rows||'<tr><td colspan="6" class="iqr">no results yet</td></tr>'}</table></div></div>
+  <div class="two"><figure class="panel"><img src="sim/settled.jpg" alt="Sim: slab shifted 6 cm away, tilted onto the middle rail" style="border-radius:8px"><figcaption>start: slab tilted onto the rail between the trays</figcaption></figure>
+  <figure class="panel"><img src="sim/both_h00.jpg" alt="Sim: after a two-hand pull at rim height, slab unchanged" style="border-radius:8px"><figcaption>after a two-hand pull at rim height: unchanged</figcaption></figure></div>`;
+}
+
+fetch('data.json').then(r=>r.json()).then(j=>{D=j;renderKpis();renderRail();renderPrim();renderSim();openDemo((D.demos.find(d=>d.rec==='booth_21')||D.demos[0]).rec);connect()})
+  .catch(e=>{$('#detail').innerHTML=`<div class="panel"><h2>Data did not load</h2><p class="note">data.json could not be read (${esc(e.message)}). Reload the page.</p></div>`});
+</script>

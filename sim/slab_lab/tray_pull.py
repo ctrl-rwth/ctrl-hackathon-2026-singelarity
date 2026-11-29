@@ -418,6 +418,11 @@ def main():
         R._set_fingers = set_fingers
     for _ in range(50):                                         # let the slab come to rest after the release
         sim.robot.tick()
+    if a.press_after:                                           # finish with a palm press
+        out["after_pull_pose"] = sim.pose()
+        out["press_after"] = press_down(sim, a, a.press_at, a.press_after)
+        for _ in range(50):
+            sim.robot.tick()
     sim.close()
     res.pop("args", None)
     out.update(pinch=res, grasp_after_close_cm=grasp, final_pose=sim.pose(), final_edge_cm=cm(sim.edge(a.x)))

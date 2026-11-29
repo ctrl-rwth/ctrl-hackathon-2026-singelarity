@@ -1,0 +1,238 @@
+== booth_01: 
+  0.0-  8.3s  free   hands -     | slab across 58->58, along 66->58, yaw 0->-0, top 11.2->11.2
+== booth_02: pull > pull > carry > sweep > carry
+  0.0-  2.9s  free   hands -     | slab across 59->59, along 66->58, yaw 0->-0, top 11.2->11.2
+  3.2-  3.2s  pull   hands LR, span 44 cm  L at x46 y30->30; R at x90 y29->29  | slab across 58->58, along 58->58, yaw 0->0, top 11.3->11.3
+  3.9-  3.9s  pull   hands R   R at x91 y13->13  | slab across 42->42, along 58->58, yaw -0->-0, top 11.5->11.5
+  4.1-  7.1s  free   hands LR, span 18 cm  L at x44 y3->3; R at x62 y28->28  | slab across 37->41, along 58->65, yaw 2->-1, top 11.2->5.5
+  7.3-  7.6s  carry  hands -     | 
+  7.8-  9.3s  sweep  hands LR, span 53 cm  L at x45 y20->21; R at x98 y30->36  | slab across 35->32, along 64->61, yaw 4->0, top 3.0->1.3
+  9.5- 10.2s  carry  hands LR, span 60 cm  L at x26 y30->30; R at x86 y38->38  | 
+== booth_03: pull > press > press > carry > sweep
+  0.5-  0.9s  pull   hands R   R at x95 y14->8  | slab across 42->34, along 58->58, yaw 0->5, top 11.1->10.3
+  1.2-  1.4s  press  hands L   L at x41 y5->5  | slab across 33->32, along 57->58, yaw 6->5, top 8.9->7.8
+  2.7-  3.9s  press  hands LR, span 74 cm  L at x28 y19->40; R at x102 y33->19  | slab across 33->33, along 60->64, yaw -2->2, top 4.7->2.9
+  4.1-  5.8s  carry  hands R   R at x85 y39->20  | 
+  6.1-  6.4s  sweep  hands LR, span 65 cm  L at x30 y25->25; R at x95 y18->14  | slab across 32->32, along 65->65, yaw 0->0, top 0.8->0.8 SEATED
+== booth_04: pull > pull > slide > sweep > carry > sweep
+  0.5-  0.5s  pull   hands R   R at x99 y18->18  | slab across 47->47, along 58->58, yaw -0->-0, top 11.4->11.4
+  1.8-  1.8s  pull   hands LR, span 57 cm  L at x40 y3->3; R at x97 y0->0  | slab across 30->30, along 59->59, yaw -1->-1, top 7.9->7.9
+  2.5-  3.9s  slide  hands LR, span 62 cm  L at x41 y7->10; R at x103 y5->16  | slab across 31->32, along 65->58, yaw 1->1, top 5.0->2.1
+  4.2-  5.4s  sweep  hands LR, span 58 cm  L at x30 y13->24; R at x88 y15->19  | slab across 31->32, along 58->63, yaw 0->0, top 1.9->1.1
+  5.6-  6.8s  carry  hands -     | 
+  7.1-  7.3s  sweep  hands LR, span 76 cm  L at x31 y30->15; R at x107 y21->7  | slab across 32->32, along 61->62, yaw 0->0, top 0.6->0.5 SEATED
+== booth_05: pull > pull > carry > sweep > slide
+  0.2-  0.5s  pull   hands R   R at x96 y26->26  | 
+  0.7-  2.7s  free   hands LR, span 40 cm  L at x58 y19->19; R at x98 y14->14  | slab across 43->35, along 58->64, yaw -2->5, top 11.2->5.3
+  2.9-  3.9s  pull   hands LR, span 63 cm  L at x40 y20->25; R at x103 y14->22  | slab across 32->35, along 66->58, yaw -1->4, top 3.1->3.5
+  4.1-  5.3s  carry  hands -     | 
+  5.6-  7.3s  sweep  hands LR, span 64 cm  L at x33 y24->3; R at x97 y14->14  | slab across 32->31, along 64->64, yaw 0->2, top 1.1->0.5
+  7.5-  8.8s  free   hands R   R at x100 y6->6  | slab across 32->32, along 59->65, yaw 1->0, top 0.6->0.6
+  9.0- 10.0s  slide  hands R   R at x102 y6->6  | slab across 32->34, along 65->58, yaw 0->1, top 0.6->8.3
+== booth_06: rotate > pull > pull > slide > sweep > carry > sweep
+  0.2-  0.2s  rotate hands LR, span 59 cm  L at x38 y26->26; R at x97 y-4->-4  | slab across 44->44, along 57->57, yaw -23->-23, top 11.0->11.0
+  0.5-  1.0s  pull   hands LR, span 68 cm  L at x33 y21->12; R at x101 y-4->-2  | slab across 41->35, along 56->57, yaw -20->-10, top 10.9->10.3
+  1.2-  3.2s  free   hands LR, span 37 cm  L at x45 y3->20; R at x82 y18->18  | slab across 33->37, along 57->58, yaw -5->2, top 9.7->6.8
+  3.4-  3.9s  pull   hands LR, span 39 cm  L at x48 y24->22; R at x87 y21->18  | slab across 37->32, along 57->65, yaw 3->0, top 6.1->3.3
+  4.2-  4.4s  slide  hands LR, span 76 cm  L at x31 y16->18; R at x107 y12->12  | slab across 33->32, along 65->64, yaw 0->0, top 2.6->2.1
+  4.7-  4.9s  sweep  hands LR, span 92 cm  L at x22 y27->27; R at x114 y10->12  | slab across 32->32, along 65->62, yaw 0->0, top 2.2->1.9
+  5.1-  6.8s  carry  hands -     | 
+  7.1-  8.3s  sweep  hands LR, span 74 cm  L at x28 y29->11; R at x102 y16->10  | slab across 32->32, along 65->62, yaw 0->1, top 1.0->0.5 SEATED
+== booth_07: rotate > push > carry > sweep > carry
+  0.0-  1.2s  free   hands -     | slab across 37->31, along 45->58, yaw 18->8, top 10.8->10.1
+  1.5-  1.7s  rotate hands L   L at x37 y5->4  | slab across 32->33, along 58->58, yaw 2->2, top 8.2->7.2
+  2.0-  2.2s  push   hands L   L at x36 y6->6  | slab across 33->33, along 58->58, yaw 0->0, top 6.6->6.6
+  3.4-  3.9s  carry  hands -     | 
+  4.2-  4.6s  sweep  hands LR, span 80 cm  L at x26 y18->22; R at x106 y18->20  | slab across 31->34, along 65->57, yaw 0->-2, top 2.9->2.6
+  4.9-  6.6s  carry  hands LR, span 84 cm  L at x28 y25->21; R at x112 y20->20  | 
+== booth_08: pull > rotate > rotate > pull > carry
+  0.0-  1.2s  free   hands -     | slab across 45->35, along 48->58, yaw 17->6, top 10.7->9.6
+  1.5-  1.5s  pull   hands L   L at x82 y9->9  | slab across 34->34, along 58->58, yaw 7->7, top 9.6->9.6
+  2.2-  2.2s  rotate hands R   R at x103 y6->6  | slab across 32->32, along 58->58, yaw 3->3, top 7.7->7.7
+  2.5-  3.7s  free   hands R   R at x44 y16->16  | slab across 32->32, along 58->65, yaw 2->1, top 7.1->5.4
+  3.9-  4.2s  rotate hands LR, span 1 cm  L at x63 y10->10; R at x64 y15->13  | slab across 36->36, along 64->63, yaw 3->4, top 4.9->4.8
+  5.6-  5.9s  pull   hands LR, span 10 cm  L at x103 y16->16; R at x93 y16->16  | slab across 42->38, along 58->58, yaw 0->0, top 3.9->3.8
+  6.8-  8.1s  carry  hands -     | 
+== booth_09: rotate > press > sweep > carry
+  0.0-  5.8s  free   hands -     | slab across 31->30, along 27->50, yaw 19->9, top 10.1->10.5
+  6.1-  7.3s  rotate hands L   L at x83 y5->3  | slab across 30->32, along 56->58, yaw 6->0, top 10.3->5.3
+  8.8-  9.8s  press  hands LR, span 22 cm  L at x51 y18->18; R at x73 y18->22  | slab across 32->32, along 58->58, yaw 0->0, top 4.2->2.2
+ 10.0- 10.5s  sweep  hands LR, span 10 cm  L at x32 y35->35; R at x42 y21->39  | slab across 32->32, along 58->58, yaw 0->0, top 2.0->1.8
+ 10.7- 12.4s  carry  hands -     | 
+== booth_10: pull > slide > press > sweep
+  0.0-  1.9s  free   hands -     | slab across 52->52, along 66->57, yaw 0->-0, top 10.5->11.6
+  2.2-  2.6s  pull   hands L   L at x52 y19->8  | slab across 46->35, along 57->58, yaw 0->2, top 11.7->13.4
+  2.9-  5.8s  free   hands R   R at x99 y-6->4  | slab across 31->32, along 58->57, yaw 4->1, top 9.5->4.3
+  6.1-  6.5s  slide  hands LR, span 45 cm  L at x50 y5->7; R at x95 y6->5  | slab across 32->31, along 58->64, yaw 1->1, top 3.4->1.7
+  6.8-  7.5s  press  hands R   R at x93 y8->7  | slab across 31->32, along 65->64, yaw 0->1, top 0.9->1.3
+  8.3-  9.2s  sweep  hands LR, span 71 cm  L at x29 y14->13; R at x100 y15->13  | slab across 32->32, along 64->65, yaw 1->0, top 0.9->0.8 SEATED
+  9.5- 10.9s  free   hands -     | slab across 32->31, along 64->64, yaw 0->0, top 0.7->0.5 SEATED
+== booth_11: pull > pull > hold > slide > slide > sweep > sweep
+  0.0-  2.6s  free   hands -     | slab across 56->51, along 68->58, yaw 0->0, top 11.1->11.9
+  2.9-  3.4s  pull   hands L   L at x50 y19->10  | slab across 46->37, along 58->58, yaw 0->1, top 12.2->12.9
+  4.4-  4.4s  pull   hands L   L at x44 y-1->-1  | slab across 28->28, along 58->58, yaw 6->6, top 6.3->6.3
+  4.6-  7.3s  free   hands R   R at x92 y-6->4  | slab across 30->32, along 58->58, yaw 3->1, top 6.3->3.4
+  7.5-  7.7s  hold   hands LR, span 45 cm  L at x48 y4->4; R at x93 y4->4  | slab across 32->32, along 58->58, yaw 1->0, top 3.7->3.9
+  9.2-  9.9s  slide  hands LR, span 21 cm  L at x58 y15->13; R at x79 y13->13  | slab across 32->32, along 58->64, yaw 0->0, top 3.1->1.7
+ 10.9- 11.2s  slide  hands LR, span 83 cm  L at x29 y12->12; R at x112 y12->12  | slab across 32->32, along 61->64, yaw 0->0, top 1.0->0.6
+ 11.4- 11.7s  sweep  hands LR, span 84 cm  L at x26 y14->13; R at x110 y12->12  | slab across 32->32, along 61->61, yaw 0->0, top 0.7->0.9 SEATED
+ 12.6- 13.6s  sweep  hands LR, span 54 cm  L at x39 y18->23; R at x93 y17->14  | slab across 32->32, along 61->61, yaw 0->0, top 0.7->0.8 SEATED
+== booth_12: pull > slide > press > sweep > press
+  0.0-  3.2s  free   hands -     | slab across 29->17, along 44->59, yaw 30->6, top 11.1->8.7
+  3.4-  3.4s  pull   hands L   L at x41 y-12->-12  | slab across 16->16, along 58->58, yaw 1->1, top 8.9->8.9
+  3.6-  5.3s  free   hands R   R at x98 y-8->8  | slab across 17->32, along 58->58, yaw 1->1, top 7.9->4.0
+  5.6-  5.8s  slide  hands LR, span 54 cm  L at x43 y3->3; R at x97 y5->6  | slab across 32->32, along 58->64, yaw 1->0, top 3.1->1.9
+  6.1-  6.3s  press  hands R   R at x97 y6->6  | slab across 32->32, along 64->65, yaw 0->0, top 0.7->0.9 SEATED
+  7.8-  8.3s  sweep  hands LR, span 76 cm  L at x28 y12->12; R at x104 y12->11  | slab across 32->31, along 65->66, yaw 0->0, top 1.1->0.7 SEATED
+  8.5- 10.5s  free   hands -     | slab across 32->32, along 66->64, yaw 1->0, top 0.8->0.9 SEATED
+ 10.7- 11.2s  press  hands R   R at x98 y6->5  | slab across 32->32, along 64->64, yaw 0->0, top 0.9->0.8 SEATED
+== booth_13: push > slide > press > slide > sweep
+  0.0-  2.4s  free   hands -     | slab across 31->19, along 90->58, yaw -37->0, top 11.6->7.1
+  2.7-  3.2s  push   hands R   R at x105 y-5->6  | slab across 22->32, along 58->58, yaw 1->1, top 6.3->4.9
+  3.4-  4.2s  slide  hands R   R at x103 y6->6  | slab across 32->32, along 57->64, yaw 1->0, top 3.9->1.2
+  4.4-  4.9s  press  hands R   R at x102 y5->6  | slab across 32->32, along 65->65, yaw 0->0, top 0.8->1.2
+  6.3-  6.6s  slide  hands LR, span 28 cm  L at x56 y14->14; R at x84 y11->14  | slab across 32->32, along 65->65, yaw 0->0, top 1.1->1.0
+  6.8-  7.6s  sweep  hands LR, span 82 cm  L at x24 y14->14; R at x106 y14->11  | slab across 32->32, along 64->65, yaw 0->0, top 1.1->0.8 SEATED
+  7.8-  9.0s  free   hands -     | slab across 32->31, along 64->65, yaw 0->2, top 0.7->0.6 SEATED
+== booth_14: press > sweep > carry > sweep > slide
+  0.0-  6.6s  free   hands L   L at x29 y6->6  | slab across 37->32, along 66->58, yaw -2->0, top 16.5->3.9
+  6.8-  7.3s  press  hands L   L at x24 y18->18  | slab across 32->32, along 58->58, yaw 0->0, top 3.2->2.0
+  7.6-  9.0s  free   hands L   L at x35 y35->20  | slab across 33->32, along 58->62, yaw -1->0, top 2.0->1.2
+  9.2- 10.4s  sweep  hands LR, span 41 cm  L at x66 y25->25; R at x107 y19->24  | slab across 32->32, along 62->62, yaw 0->0, top 0.9->1.4
+ 10.7- 10.9s  carry  hands -     | 
+ 11.2- 12.2s  free   hands -     | slab across 32->32, along 64->61, yaw 0->0, top 0.8->0.8 SEATED
+ 12.4- 12.9s  sweep  hands R   R at x97 y6->6  | slab across 32->32, along 63->64, yaw 0->0, top 0.7->0.8 SEATED
+ 13.1- 13.4s  slide  hands R   R at x100 y7->7  | slab across 32->33, along 58->58, yaw 1->-0, top 2.7->7.0
+== booth_15: slide > press > sweep > carry > sweep > carry > sweep
+  0.5-  1.4s  slide  hands R   R at x92 y11->5  | slab across 32->32, along 57->58, yaw 0->0, top 5.7->4.1
+  1.7-  2.0s  press  hands L   L at x45 y11->13  | slab across 32->32, along 59->58, yaw 0->0, top 3.1->2.1
+  2.7-  3.4s  sweep  hands L   L at x24 y16->15  | slab across 32->32, along 58->59, yaw 0->0, top 2.2->1.7
+  3.6-  4.1s  carry  hands -     | 
+  4.4-  5.1s  sweep  hands R   R at x106 y16->18  | slab across 32->32, along 62->65, yaw 0->0, top 1.2->1.1
+  5.3-  5.8s  carry  hands -     | 
+  6.1-  6.3s  sweep  hands R   R at x75 y13->14  | slab across 32->32, along 62->62, yaw 0->0, top 0.5->0.6 SEATED
+== booth_16: pull > press > press > sweep > press > sweep
+  0.9-  4.1s  pull   hands R   R at x71 y40->13  | slab across 59->31, along 66->66, yaw 0->1, top 11.5->10.4
+  4.4-  5.1s  press  hands R   R at x72 y12->12  | slab across 31->31, along 66->66, yaw 2->0, top 9.7->7.9
+  5.4-  6.8s  free   hands LR, span 28 cm  L at x56 y16->16; R at x84 y15->15  | slab across 31->31, along 66->66, yaw 1->0, top 7.8->5.9
+  7.1-  7.8s  press  hands LR, span 58 cm  L at x39 y14->16; R at x97 y13->14  | slab across 31->31, along 66->66, yaw 0->-0, top 5.4->3.7
+  8.0-  8.5s  sweep  hands LR, span 52 cm  L at x39 y16->34; R at x91 y16->30  | slab across 31->32, along 66->66, yaw 0->-1, top 4.0->4.4
+  8.8-  9.7s  press  hands LR, span 61 cm  L at x36 y33->35; R at x97 y30->25  | slab across 31->32, along 66->67, yaw 0->0, top 3.3->1.9
+ 10.0- 10.7s  sweep  hands LR, span 90 cm  L at x23 y18->6; R at x113 y16->14  | slab across 32->32, along 64->67, yaw 0->-0, top 1.5->1.2
+== booth_17: hold > pull > rotate > push > pull > push > sweep > press
+  0.0-  2.0s  free   hands -     | slab across 36->36, along 76->76, yaw -31->-31, top 11.2->11.5
+  2.2-  3.1s  hold   hands R   R at x80 y22->22  | slab across 36->36, along 76->76, yaw -31->-31, top 11.4->11.6
+  3.4-  5.1s  pull   hands R   R at x75 y22->6  | slab across 35->17, along 75->64, yaw -30->-11, top 11.7->9.0
+  5.3-  5.3s  rotate hands R   R at x74 y6->6  | slab across 18->18, along 64->64, yaw -11->-11, top 8.7->8.7
+  5.6-  6.6s  push   hands R   R at x77 y9->23  | slab across 19->33, along 65->68, yaw -11->0, top 8.6->7.0
+  6.8-  7.6s  pull   hands R   R at x76 y21->12  | slab across 30->23, along 68->65, yaw -2->-10, top 7.3->7.8
+  7.8-  8.3s  push   hands R   R at x78 y15->24  | slab across 24->33, along 65->66, yaw -9->0, top 7.9->6.8
+  8.5-  8.8s  sweep  hands R   R at x79 y24->21  | slab across 33->31, along 67->67, yaw -0->0, top 6.6->6.8
+  9.0- 10.9s  free   hands -     | slab across 32->32, along 66->66, yaw 0->0, top 6.7->5.7
+ 11.2- 12.9s  press  hands LR, span 73 cm  L at x36 y12->40; R at x109 y12->34  | slab across 32->32, along 67->66, yaw 1->0, top 5.7->1.1
+== booth_18: hold > pull > push > press > sweep
+  0.0-  2.4s  free   hands -     | slab across 35->36, along 47->47, yaw 33->32, top 11.2->11.3
+  2.7-  3.4s  hold   hands L   L at x66 y27->29  | slab across 35->36, along 47->47, yaw 34->32, top 11.3->11.6
+  3.6-  5.6s  pull   hands LR, span 9 cm  L at x73 y26->10; R at x82 y15->11  | slab across 35->19, along 48->66, yaw 31->9, top 11.6->7.2
+  5.8-  9.0s  free   hands R   R at x90 y-8->-8  | slab across 19->15, along 67->67, yaw 5->8, top 7.5->8.8
+  9.2- 10.2s  push   hands R   R at x93 y-9->8  | slab across 17->32, along 67->66, yaw 8->1, top 8.7->6.0
+ 10.5- 12.2s  free   hands LR, span 27 cm  L at x59 y12->12; R at x86 y13->13  | slab across 32->31, along 66->66, yaw 0->0, top 5.9->2.5
+ 12.4- 12.7s  press  hands LR, span 86 cm  L at x24 y16->17; R at x110 y14->14  | slab across 31->31, along 66->66, yaw 0->0, top 2.2->1.7
+ 12.9- 13.4s  sweep  hands LR, span 73 cm  L at x26 y16->16; R at x99 y14->3  | slab across 31->31, along 66->66, yaw 0->0, top 1.1->1.1
+== booth_19: 
+  0.0-  1.7s  free   hands -     | slab across 35->36, along 53->53, yaw 29->34, top 10.8->11.2
+== booth_20: pull > push > hold > slide > sweep
+  0.3-  0.7s  pull   hands LR, span 9 cm  L at x80 y13->10; R at x89 y8->8  | slab across 28->23, along 61->64, yaw 18->12, top 12.1->9.0
+  1.0-  4.1s  free   hands -     | slab across 20->17, along 66->66, yaw 9->8, top 7.1->8.5
+  4.4-  5.3s  push   hands R   R at x91 y-6->4  | slab across 19->33, along 67->66, yaw 7->-0, top 8.2->6.6
+  5.6-  5.8s  hold   hands R   R at x89 y4->4  | slab across 31->31, along 66->66, yaw 0->-0, top 6.1->5.9
+  7.3-  9.0s  slide  hands LR, span 57 cm  L at x45 y12->17; R at x102 y13->20  | 
+  9.3- 10.4s  sweep  hands LR, span 62 cm  L at x34 y42->30; R at x96 y40->25  | slab across 31->31, along 66->66, yaw -0->0, top 1.4->0.8 SEATED
+== booth_21: hold > pull > press > sweep > press > slide > sweep
+  0.0-  2.2s  free   hands R   R at x84 y30->30  | slab across 58->58, along 65->66, yaw -0->0, top 11.3->11.3
+  2.4-  3.4s  hold   hands LR, span 32 cm  L at x50 y31->30; R at x82 y30->31  | slab across 58->58, along 66->65, yaw -0->0, top 11.3->11.3
+  3.6-  6.1s  pull   hands LR, span 34 cm  L at x50 y29->3; R at x84 y31->6  | slab across 57->31, along 66->66, yaw 0->0, top 11.4->7.9
+  6.8-  7.8s  press  hands LR, span 39 cm  L at x49 y24->27; R at x88 y23->24  | slab across 32->31, along 66->66, yaw 0->0, top 7.5->4.2
+  8.0-  8.3s  sweep  hands LR, span 96 cm  L at x19 y25->25; R at x115 y20->22  | slab across 31->31, along 66->66, yaw 0->-0, top 3.6->2.7
+  8.5-  9.0s  press  hands LR, span 55 cm  L at x42 y39->40; R at x97 y29->37  | slab across 31->31, along 66->66, yaw 0->-0, top 3.1->2.0
+  9.3-  9.5s  slide  hands LR, span 47 cm  L at x47 y40->40; R at x94 y37->35  | slab across 31->31, along 66->67, yaw -0->-1, top 1.1->1.4
+  9.7- 11.2s  sweep  hands LR, span 92 cm  L at x24 y33->11; R at x116 y28->13  | slab across 31->31, along 62->66, yaw 0->0, top 1.1->0.7 SEATED
+== booth_22: hold > pull > press > press > sweep > sweep > slide > sweep
+  0.0-  4.6s  free   hands L   L at x62 y35->35  | slab across 60->61, along 66->66, yaw 2->1, top 11.4->11.4
+  4.9-  5.8s  hold   hands L   L at x64 y35->37  | slab across 60->60, along 66->67, yaw 2->2, top 11.4->11.4
+  6.1-  8.8s  pull   hands LR, span 11 cm  L at x68 y35->5; R at x79 y6->6  | slab across 58->31, along 66->71, yaw 2->0, top 11.6->7.9
+  9.0-  9.7s  press  hands LR, span 1 cm  L at x68 y4->4; R at x69 y3->3  | slab across 31->31, along 71->71, yaw 0->-1, top 7.0->6.2
+ 10.7- 10.9s  press  hands LR, span 35 cm  L at x83 y7->10; R at x118 y4->7  | slab across 32->32, along 72->70, yaw 1->2, top 5.5->4.0
+ 11.2- 11.4s  sweep  hands LR, span 37 cm  L at x83 y9->7; R at x120 y5->5  | slab across 32->32, along 71->71, yaw 2->1, top 3.7->3.4
+ 12.2- 13.4s  sweep  hands LR, span 40 cm  L at x42 y7->20; R at x82 y8->12  | slab across 31->32, along 72->70, yaw 0->1, top 4.1->3.3
+ 14.3- 15.3s  slide  hands LR, span 44 cm  L at x16 y15->19; R at x60 y12->12  | slab across 31->31, along 72->65, yaw 0->-0, top 4.0->2.9
+ 15.6- 18.2s  sweep  hands LR, span 61 cm  L at x41 y31->20; R at x102 y19->18  | slab across 32->31, along 67->66, yaw 0->0, top 4.0->0.6 SEATED
+== booth_23: sweep > hold > pull > press > sweep > press > sweep > press > sweep
+  0.0-  1.7s  free   hands -     | slab across 58->59, along 66->66, yaw 0->0, top 11.4->11.4
+  1.9-  2.2s  sweep  hands LR, span 34 cm  L at x46 y31->31; R at x80 y32->32  | slab across 59->59, along 66->66, yaw 0->0, top 11.4->11.3
+  2.4-  2.7s  hold   hands LR, span 36 cm  L at x46 y31->32; R at x82 y32->32  | slab across 59->60, along 66->66, yaw -0->0, top 11.4->11.3
+  2.9-  5.3s  pull   hands LR, span 36 cm  L at x46 y31->3; R at x82 y32->6  | slab across 59->31, along 67->66, yaw 0->-0, top 11.4->9.7
+  5.6-  6.0s  press  hands LR, span 38 cm  L at x45 y4->5; R at x83 y7->8  | slab across 31->32, along 66->66, yaw 0->0, top 8.3->7.5
+  6.3-  7.5s  sweep  hands LR, span 38 cm  L at x46 y6->21; R at x84 y7->23  | slab across 31->31, along 66->66, yaw -0->0, top 7.1->4.9
+  7.7-  8.5s  press  hands LR, span 79 cm  L at x26 y19->20; R at x105 y19->17  | slab across 31->31, along 65->66, yaw 0->0, top 3.3->2.8
+  8.7- 12.2s  sweep  hands LR, span 56 cm  L at x44 y38->10; R at x100 y15->13  | slab across 31->31, along 66->66, yaw 0->0, top 2.7->0.8 SEATED
+ 12.4- 12.9s  press  hands LR, span 48 cm  L at x44 y9->10; R at x92 y13->12  | slab across 31->31, along 66->66, yaw 0->0, top 0.7->0.8 SEATED
+ 13.1- 13.3s  sweep  hands LR, span 46 cm  L at x45 y10->11; R at x91 y12->12  | slab across 31->31, along 66->66, yaw 0->0, top 0.8->0.9 SEATED
+== booth_24: rotate > pull > press > sweep > press > sweep
+  0.5-  1.2s  rotate hands LR, span 66 cm  L at x32 y30->22; R at x98 y-3->4  | slab across 41->39, along 72->68, yaw -26->-16, top 11.4->11.2
+  1.4-  2.4s  pull   hands LR, span 75 cm  L at x29 y19->4; R at x104 y6->9  | slab across 39->32, along 68->66, yaw -12->2, top 11.1->8.7
+  2.6-  5.6s  press  hands LR, span 57 cm  L at x39 y5->28; R at x96 y9->27  | slab across 32->31, along 66->66, yaw 2->0, top 7.9->2.6
+  5.8- 10.0s  sweep  hands LR, span 71 cm  L at x34 y24->37; R at x105 y19->35  | slab across 31->31, along 66->66, yaw 0->0, top 2.1->0.6 SEATED
+ 10.2- 10.4s  press  hands LR, span 73 cm  L at x31 y38->35; R at x104 y36->36  | slab across 32->31, along 66->66, yaw 0->0, top 1.1->0.5 SEATED
+ 10.7- 11.4s  sweep  hands LR, span 57 cm  L at x40 y37->34; R at x97 y35->38  | slab across 32->32, along 66->66, yaw 1->0, top 0.6->0.9 SEATED
+== booth_25: hold > pull > press > sweep
+  1.2-  1.7s  hold   hands R   R at x90 y34->35  | slab across 43->43, along 50->50, yaw 31->31, top 11.3->11.4
+  2.0-  3.6s  pull   hands LR, span 65 cm  L at x30 y-1->7; R at x95 y34->7  | slab across 43->31, along 50->66, yaw 30->0, top 11.7->10.3
+  3.9-  4.4s  press  hands LR, span 70 cm  L at x28 y10->7; R at x98 y5->4  | slab across 31->31, along 65->66, yaw 0->0, top 9.1->8.1
+  4.6-  7.1s  free   hands LR, span 61 cm  L at x39 y28->40; R at x100 y24->39  | slab across 31->32, along 66->66, yaw -1->0, top 8.1->1.2
+  7.3-  9.5s  sweep  hands LR, span 83 cm  L at x27 y36->5; R at x110 y38->3  | slab across 31->31, along 66->66, yaw 0->0, top 1.3->0.5 SEATED
+== booth_26: pull > pull > press > sweep > press
+  0.0-  1.4s  free   hands L   L at x44 y31->32  | slab across 57->57, along 67->68, yaw -0->-0, top 11.3->11.3
+  1.7-  2.4s  pull   hands L   L at x43 y30->20  | slab across 57->48, along 68->67, yaw -0->0, top 11.5->12.8
+  3.4-  3.4s  pull   hands R   R at x96 y2->2  | slab across 31->31, along 66->66, yaw 0->0, top 11.2->11.2
+  4.9-  6.8s  press  hands LR, span 50 cm  L at x43 y14->40; R at x93 y14->36  | slab across 31->32, along 65->66, yaw 0->1, top 4.4->0.9 SEATED
+  7.1-  8.3s  sweep  hands LR, span 68 cm  L at x35 y26->11; R at x103 y27->7  | slab across 31->31, along 66->66, yaw 0->0, top 1.0->0.6 SEATED
+  8.5- 11.9s  press  hands LR, span 38 cm  L at x52 y11->11; R at x90 y8->8  | slab across 31->32, along 66->64, yaw 0->0, top 0.6->0.6 SEATED
+== booth_27: pull > rotate > press > press > sweep > press
+  0.2-  0.7s  pull   hands LR, span 42 cm  L at x47 y9->3; R at x89 y10->5  | slab across 35->30, along 66->66, yaw 0->0, top 9.7->8.6
+  1.0-  1.0s  rotate hands LR, span 45 cm  L at x45 y4->4; R at x90 y5->5  | slab across 31->31, along 66->66, yaw 0->0, top 8.2->8.2
+  2.2-  2.7s  press  hands LR, span 25 cm  L at x54 y30->30; R at x79 y30->27  | slab across 30->31, along 66->66, yaw 0->-0, top 7.7->4.8
+  3.4-  5.1s  press  hands LR, span 85 cm  L at x24 y32->40; R at x109 y30->30  | slab across 31->31, along 66->66, yaw 0->0, top 3.9->1.5
+  5.8-  7.3s  sweep  hands LR, span 30 cm  L at x54 y38->11; R at x84 y38->20  | slab across 31->31, along 66->66, yaw 0->0, top 1.1->1.2
+  7.5-  8.3s  press  hands L   L at x53 y11->10  | slab across 31->32, along 66->66, yaw -0->0, top 1.2->1.4
+== booth_28: pull > rotate > hold > slide > sweep > press > sweep > press
+  1.2-  2.4s  pull   hands LR, span 62 cm  L at x39 y-2->1; R at x101 y13->13  | slab across 40->31, along 47->66, yaw 38->10, top 12.8->11.0
+  2.7-  3.2s  rotate hands LR, span 64 cm  L at x39 y-1->3; R at x103 y6->6  | slab across 30->30, along 68->70, yaw 6->0, top 10.2->6.3
+  3.4-  3.9s  hold   hands L   L at x38 y3->2  | slab across 30->30, along 68->70, yaw 0->0, top 6.3->6.4
+  4.9-  5.1s  slide  hands LR, span 64 cm  L at x43 y5->5; R at x107 y3->6  | slab across 31->32, along 69->66, yaw 0->1, top 6.2->6.0
+  5.4-  5.6s  sweep  hands LR, span 61 cm  L at x42 y6->6; R at x103 y7->8  | slab across 32->32, along 65->66, yaw 0->0, top 5.7->5.5
+  6.3-  7.5s  press  hands LR, span 65 cm  L at x43 y19->31; R at x108 y17->30  | slab across 31->31, along 66->64, yaw 0->0, top 4.8->0.9 SEATED
+  7.8-  9.7s  sweep  hands LR, span 56 cm  L at x41 y30->11; R at x97 y23->4  | slab across 31->31, along 61->66, yaw 0->0, top 1.0->0.6 SEATED
+ 10.0- 10.2s  press  hands LR, span 37 cm  L at x53 y10->10; R at x90 y6->6  | slab across 31->31, along 66->66, yaw 0->0, top 0.5->0.5 SEATED
+== booth_29: sweep > rotate > pull > rotate > press > sweep > slide > sweep > slide > sweep > slide > hold > sweep
+  0.7-  0.9s  sweep  hands LR, span 54 cm  L at x44 y25->27; R at x98 y-6->-8  | slab across 34->34, along 80->80, yaw -31->-32, top 10.9->11.0
+  1.2-  2.2s  rotate hands LR, span 57 cm  L at x44 y30->18; R at x101 y-6->-1  | slab across 34->34, along 80->80, yaw -31->-18, top 10.9->10.7
+  2.4-  2.4s  pull   hands LR, span 62 cm  L at x46 y15->15; R at x108 y1->1  | slab across 33->33, along 80->80, yaw -13->-13, top 10.7->10.7
+  2.7-  3.7s  rotate hands LR, span 65 cm  L at x46 y12->8; R at x111 y2->5  | slab across 32->31, along 79->70, yaw -8->0, top 10.1->5.5
+  3.9-  5.6s  free   hands L   L at x58 y6->6  | slab across 31->32, along 71->70, yaw -0->0, top 5.3->4.9
+  5.8-  6.1s  press  hands LR, span 27 cm  L at x76 y24->26; R at x103 y17->20  | slab across 32->31, along 71->71, yaw 0->0, top 3.5->3.2
+  6.3-  6.8s  sweep  hands LR, span 37 cm  L at x42 y27->22; R at x79 y24->17  | slab across 32->32, along 70->70, yaw -1->-1, top 2.9->3.2
+  7.5- 10.0s  slide  hands LR, span 32 cm  L at x61 y29->40; R at x93 y20->34  | slab across 32->32, along 76->70, yaw 0->0, top 2.8->3.0
+ 10.2- 13.6s  sweep  hands LR, span 31 cm  L at x47 y40->24; R at x78 y37->27  | slab across 32->32, along 70->70, yaw -0->0, top 3.0->3.7
+ 13.8- 15.6s  slide  hands LR, span 28 cm  L at x59 y24->24; R at x87 y16->27  | slab across 32->32, along 70->70, yaw -1->0, top 2.8->2.2
+ 15.8- 17.0s  sweep  hands LR, span 32 cm  L at x59 y22->12; R at x91 y26->19  | slab across 32->32, along 70->71, yaw 0->0, top 3.0->2.9
+ 17.3- 18.0s  slide  hands L   L at x72 y10->12  | slab across 32->32, along 71->75, yaw 0->-0, top 2.8->2.7
+ 18.2- 18.5s  hold   hands LR, span 45 cm  L at x72 y12->12; R at x117 y4->4  | slab across 32->32, along 76->76, yaw 0->0, top 2.7->2.9
+ 18.7- 19.5s  sweep  hands LR, span 62 cm  L at x51 y12->15; R at x113 y3->3  | slab across 32->31, along 75->76, yaw -1->0, top 2.7->2.8
+== booth_31: carry
+  0.2-  5.1s  carry  hands -     | 
+  5.4- 11.8s  free   hands LR, span 52 cm  L at x41 y16->16; R at x93 y8->3  | slab across 32->32, along 60->66, yaw 0->0, top 7.6->5.5
+== demo1: carry
+  0.0-  2.4s  free   hands -     | slab across 58->58, along 60->62, yaw -0->-1, top 11.2->11.9
+  4.3-  5.1s  carry  hands -     | 
+  5.3-  9.5s  free   hands -     | slab across 58->58, along 58->58, yaw 0->-0, top 12.7->11.2

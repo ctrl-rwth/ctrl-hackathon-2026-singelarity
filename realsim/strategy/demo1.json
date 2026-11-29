@@ -1,0 +1,62 @@
+{
+ "recording": "demo1",
+ "n_frames": 33,
+ "has_slab_track": true,
+ "phases": [
+  {
+   "label": "free",
+   "t0": 0.0,
+   "t1": 2.43,
+   "hands_on": [],
+   "hand_pos_cm": {},
+   "hand_span_cm": null,
+   "slab_start": {
+    "along_cm": 60.5,
+    "across_cm": 57.65,
+    "yaw_deg": -0.5,
+    "top_mean_cm": 11.173
+   },
+   "slab_end": {
+    "along_cm": 62.5,
+    "across_cm": 57.9,
+    "yaw_deg": -1.0,
+    "top_mean_cm": 11.883,
+    "seated": false
+   }
+  },
+  {
+   "label": "carry",
+   "t0": 4.3,
+   "t1": 5.07,
+   "hands_on": [],
+   "hand_pos_cm": {},
+   "hand_span_cm": null,
+   "slab_start": null,
+   "slab_end": null
+  },
+  {
+   "label": "free",
+   "t0": 5.31,
+   "t1": 9.46,
+   "hands_on": [],
+   "hand_pos_cm": {},
+   "hand_span_cm": null,
+   "slab_start": {
+    "along_cm": 57.76,
+    "across_cm": 58.311,
+    "yaw_deg": 0.0,
+    "top_mean_cm": 12.658
+   },
+   "slab_end": {
+    "along_cm": 57.5,
+    "across_cm": 57.9,
+    "yaw_deg": -0.25,
+    "top_mean_cm": 11.227,
+    "seated": false
+   }
+  }
+ ],
+ "sequence": [
+  "carry"
+ ]
+}
