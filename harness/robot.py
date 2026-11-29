@@ -32,8 +32,10 @@ class GM461Perception:
 
     source = "gm461"
 
-    def __init__(self, along=0.20):
+    def __init__(self, along=0.20, thickness=None):
         self.g = _gm461()
+        if thickness is not None:
+            self.g.SLAB_THICKNESS = thickness
         self.cam = self.g.Camera(None)
         self.along = along
         self.last = None
@@ -48,11 +50,15 @@ class GM461Perception:
         raise RuntimeError(out["error"])
 
     def perceive_slab(self) -> dict:
-        s = self._measure()["slab"]
+        out = self._measure()
+        s = out["slab"]
         known = s["across_cm"] is not None
         return {"visible": known, "along_cm": None, "across_cm": s["across_cm"], "yaw_deg": s["yaw_deg"],
                 "too_far": s["too_far"], "top_above_rim_cm": s["max_proud_cm"],
                 "near_edge": s["near_edge"], "far_gap_cm": s["far_gap_cm"],
+                "grip_edge": {"x": -self.along, "edge_inward_cm": out.get("inward_cm"), "edge_top_cm": out.get("top_cm"),
+                              "note": "near edge where the left hand grips: pass these to pull with this x"},
+                "seated_top_cm": s.get("seated_top_cm"),
                 "note": "across from the far-edge gap (too close) or the near edge (too far); along is not measured; "
                         "yaw + = the robot's left end further away; near_edge keys are press.py along, + = robot's LEFT",
                 "sigma": {"pos_cm": 1.0, "yaw_deg": 2.0, "height_cm": 2.0}, "source": self.source}

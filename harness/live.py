@@ -41,6 +41,7 @@ def main():
     ap.add_argument("--robot", default="enp195s0f0", help="robot: network interface")
     ap.add_argument("--press-args", default="", help="extra press.py options (sim too), e.g. \"--lean-deg 24\" or stance and height")
     ap.add_argument("--sides", default="left", help="robot: hands in use, e.g. left or left,right")
+    ap.add_argument("--slab-thickness", type=float, default=None, help="robot: slab thickness, m (half slab 0.058)")
     a = ap.parse_args()
     out = REPO / "runs/harness" / f"{datetime.now():%Y%m%d-%H%M%S}_{'live' if a.backend == 'sim' else a.backend}"
     if a.backend == "sim":
@@ -52,7 +53,7 @@ def main():
     else:
         from harness.robot import GM461Perception, RobotPrimitives
         sim = None
-        perception = GM461Perception()
+        perception = GM461Perception(thickness=a.slab_thickness)
         h = Harness(perception, RobotPrimitives(a.robot if a.backend == "robot" else None, a.press_args,
                                                 tuple(a.sides.split(","))), out, max_primitives=a.max_primitives)
         start = perception.perceive_slab()
