@@ -8,12 +8,12 @@ from .backends import Backend, DdsBackend, SimBackend
 from .aruco import ArucoLocalizer
 from .camera import make_camera
 from .boxfit import BOX_H, BOX_L, BOX_W, fit_box
-from .geometry import MID360_RPY, MID360_XYZ, T, T_2d, T_rpy, T_TORSO_OPT, inv, pose2d, rpy_to_R
+from .geometry import MID360_RPY, MID360_XYZ, T, T_2d, T_pelvis_torso, T_rpy, T_TORSO_OPT, inv, pose2d, rpy_to_R, yaw_of
 from .localizer import Localizer, tag_R
 from . import slab as slabmod
 from .logger import RerunLogger
 from .types import Action, Obs
-from .worldmodel import WorldModel, torso_tilt
+from .worldmodel import TORSO_TILT_OFFSET as WM_TILT_OFF, WorldModel, T_world_torso, torso_tilt
 
 
 class G1Robot:
@@ -70,6 +70,7 @@ class G1Robot:
         self.log.meta(backend=backend, iface=iface, send=self.send, hz=hz, camera=camera, lidar=lidar, started=time.strftime("%Y-%m-%d %H:%M:%S"))
         self._t_first_act = None
         self._t_tick, self._t_stats, self._dt_max, self._late, self._n_ticks = None, time.time(), 0.0, 0, 0
+        self._q_hist = []                           # (wall time, waist q[12:15]) for tag fixes at image time
         self._last_obs: Obs | None = None
         self.step = 0
 
@@ -84,11 +85,21 @@ class G1Robot:
             time.sleep(0.1)
         raise TimeoutError("no state from robot. Check --iface, 192.168.123.x subnet, robot powered.")
 
+    def _q_at(self, wall_t, q_now):
+        """Joint vector with the waist (12-14) as it was at wall time wall_t (nearest sample of the last ~1 s)."""
+        q = np.array(q_now, dtype=float)
+        if self._q_hist:
+            q[12:15] = min(self._q_hist, key=lambda e: abs(e[0] - wall_t))[1]
+        return q
+
     def observe(self) -> Obs:
         o = self.backend.read()
         if o is None:
             o = self._last_obs
         self._last_obs = o
+        self._q_hist.append((time.time(), np.array(o.q[12:15], dtype=float)))
+        if len(self._q_hist) > 60:
+            del self._q_hist[0]
         self.log.obs(o)
         if self.camera is not None and o.t - self._t_last_cam >= self.cam_period:
             rgb, depth, intr = self.camera.read()
@@ -100,12 +111,17 @@ class G1Robot:
                 if (self.world is not None and self.slab and depth is not None and intr is not None and self.box_world is not None
                         and self.localizer.have_fix and o.t - self._t_last_slab >= self.slab_period):
                     self._t_last_slab = o.t
-                    roll, pitch = torso_tilt(o.rpy, o.q)
-                    T_world_torso = T_2d(*self.localizer.pose()) @ T(rpy_to_R(roll, pitch, 0.0))   # z: learned in the world model
-                    self.world.submit_head(depth, intr, inv(T_2d(*self.box_world)) @ T_world_torso @ T_TORSO_OPT, t_capture)
+                    T_wt = T_world_torso(self.localizer.pose(), o.rpy, o.q)   # pelvis pose + IMU + waist chain; z learned in the world model
+                    self.world.submit_head(depth, intr, inv(T_2d(*self.box_world)) @ T_wt @ T_TORSO_OPT, t_capture)
                 if self.aruco and intr is not None:
                     sightings = self.aruco.detect(rgb, intr)
-                    fix = self.aruco.torso_in_world(sightings)
+                    # localize the PELVIS (what odometry and the walking controller use): the waist may be turned.
+                    # Waist angles at the time the IMAGE was taken (like odom_at for the legs), and no fix while the
+                    # waist is swinging fast (blurred image, and the latency guess matters more).
+                    q_cap = self._q_at(t_capture, o.q)
+                    fix = None
+                    if abs(float(o.dq[12])) < 0.25:
+                        fix = self.aruco.torso_in_world(sightings, T_torso_ref=inv(T_pelvis_torso(q_cap)))
                     accepted = None
                     if fix is not None and o.odom_xyyaw is not None:
                         odom_then = self.backend.odom_at(t_capture) if hasattr(self.backend, "odom_at") else o.odom_xyyaw
@@ -131,9 +147,13 @@ class G1Robot:
             prior = None
             if self.box_world is not None and self.localizer.have_fix:
                 prior = pose2d(inv(T_2d(*self.localizer.pose())) @ T_2d(*self.box_world))[2]
-            roll, pitch = torso_tilt(o.rpy, o.q)
-            M = rpy_to_R(roll, pitch, 0.0) @ self._T_torso_lidar[:3, :3]                 # livox frame -> levelled torso frame
-            pts = (M @ o.lidar[:, :3].T).T + rpy_to_R(roll, pitch, 0.0) @ self._T_torso_lidar[:3, 3]
+            # livox -> torso -> levelled frame that keeps the TORSO heading (pelvis IMU roll/pitch + full waist chain)
+            Rt = rpy_to_R(float(o.rpy[0]), float(o.rpy[1]), 0.0) @ T_pelvis_torso(o.q)[:3, :3] @ rpy_to_R(*WM_TILT_OFF, 0.0)
+            yaw_t = yaw_of(T(Rt))                                             # torso heading relative to the pelvis (~ waist yaw)
+            Rlev = rpy_to_R(0, 0, -yaw_t) @ Rt
+            pts = (Rlev @ self._T_torso_lidar[:3, :3] @ o.lidar[:, :3].T).T + Rlev @ self._T_torso_lidar[:3, 3]
+            if prior is not None:
+                prior = prior - yaw_t                                         # prior was for the pelvis heading
             fit = fit_box(pts.astype(np.float32), prior_yaw=prior)
             if fit is not None and fit.quality > 0.3:
                 self.last_box = fit
@@ -143,17 +163,17 @@ class G1Robot:
                     # Only after a first (tag) fix: the rectangle is 180-degree symmetric and without a heading prior the
                     # fit can pick the mirror image, which the localizer would accept ungated as its first fix.
                     T_torso_box = T_2d(*fit.origin)
-                    z = pose2d(T_2d(*self.box_world) @ inv(T_torso_box))
+                    z = pose2d(T_2d(*self.box_world) @ inv(T_torso_box) @ T_2d(0, 0, -yaw_t))   # -> pelvis heading
                     s_ = (0.05 + 0.04 * math.hypot(fit.x, fit.y)) / max(fit.quality, 0.4)   # walk03: levelled fits 5-12 cm vs tags
                     R = np.diag([s_ * s_, s_ * s_, math.radians(5.0) ** 2])
                     acc = self.localizer.update_fix(z, R=R)
                     self.log.lidar_fix(o, z, acc)
                 elif self.box_world is not None:
-                    z = pose2d(T_2d(*self.box_world) @ inv(T_2d(*fit.origin)))
+                    z = pose2d(T_2d(*self.box_world) @ inv(T_2d(*fit.origin)) @ T_2d(0, 0, -yaw_t))
                     self.log.lidar_fix(o, z, None, "ignored: no tag fix yet (box is 180-degree symmetric)")
                 elif self.localizer.have_fix:
                     # box not known yet: place it in the world from the current pose estimate
-                    self.box_world = pose2d(T_2d(*self.localizer.pose()) @ T_2d(*fit.origin))
+                    self.box_world = pose2d(T_2d(*self.localizer.pose()) @ T_2d(0, 0, yaw_t) @ T_2d(*fit.origin))
                     self.log.text(f"box placed in world at {tuple(round(v, 3) for v in self.box_world)}")
             self.log.box(o, fit, self.box_world)
         if self.world is not None:

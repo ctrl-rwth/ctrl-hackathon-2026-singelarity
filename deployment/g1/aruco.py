@@ -98,14 +98,16 @@ class ArucoLocalizer:
             out.append(TagSighting(int(i), pts, T_opt_tag, err, float(np.linalg.norm(T_opt_tag[:3, 3]))))
         return out
 
-    def torso_in_world(self, sightings: list[TagSighting]):
-        """Weighted 2D pose (x, y, yaw) of the torso in the world frame from all known tags seen, or None."""
+    def torso_in_world(self, sightings: list[TagSighting], T_torso_ref=None):
+        """Weighted 2D pose (x, y, yaw) of the torso in the world frame from all known tags seen, or None.
+        T_torso_ref: pose of another body frame in the torso frame (e.g. inv(T_pelvis_torso(q)) for the pelvis):
+        then that frame's pose is returned instead (the waist turns the head camera relative to the pelvis)."""
         xs, ys, cs, ss, ws = [], [], [], [], []
         for s in sightings:
             if s.id not in self.tags or s.reproj_err > 3.0:
                 continue
             T_world_torso = self.tags[s.id] @ inv(T_TORSO_OPT @ s.T_opt_tag)
-            x, y, yaw = pose2d(T_world_torso)
+            x, y, yaw = pose2d(T_world_torso if T_torso_ref is None else T_world_torso @ T_torso_ref)
             w = 1.0 / (0.3 + s.dist) ** 2
             xs.append(x); ys.append(y); cs.append(math.cos(yaw)); ss.append(math.sin(yaw)); ws.append(w)
         if not ws:

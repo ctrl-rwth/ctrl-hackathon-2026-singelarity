@@ -40,6 +40,14 @@ def torso_tilt(rpy, q):
     return rpy[0] + q[13] + TORSO_TILT_OFFSET[0], rpy[1] + q[14] + TORSO_TILT_OFFSET[1]
 
 
+def T_world_torso(pose_xyyaw, rpy, q):
+    """3D torso pose in the world from the 2D PELVIS pose (localizer), pelvis IMU roll/pitch and the waist joints
+    (yaw too: looking around with the waist turns the head camera). z is relative (learned from the rim)."""
+    from .geometry import T, T_2d, T_pelvis_torso, rpy_to_R
+    return (T_2d(*pose_xyyaw) @ T(rpy_to_R(float(rpy[0]), float(rpy[1]), 0.0)) @ T_pelvis_torso(q)
+            @ T(rpy_to_R(TORSO_TILT_OFFSET[0], TORSO_TILT_OFFSET[1], 0.0)))
+
+
 def head_depth_var(Z):
     """D435 depth noise (m^2) vs range Z (m): ~3 mm + 0.4 % Z^2, plus the pose term."""
     return (0.003 + 0.004 * Z * Z) ** 2 + HEAD_POSE_SIGMA ** 2

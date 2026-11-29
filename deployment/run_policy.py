@@ -84,7 +84,7 @@ def main():
                     box_world=(args.box_world[0], args.box_world[1], math.radians(args.box_world[2])) if args.box_world else None,
                     save=save, spawn=args.spawn, connect=args.connect)
     policy = (REGISTRY[args.policy](goal=goal, waypoints=args.via, look_at=args.look_at, max_fix_age=plan.get("max_fix_age_s", 1.0),
-                                    keepout=plan.get("keepout_m", 0.30), fence=plan.get("fence"))
+                                    keepout=plan.get("keepout_m", 0.30), fence=plan.get("fence"), waist_search=plan.get("waist_search", True))
               if args.policy == "walk_to" else REGISTRY[args.policy]())
     if args.policy == "walk_to":
         robot.log.plan(start=plan.get("start"), via=args.via, goal=args.goal, look_at=args.look_at,

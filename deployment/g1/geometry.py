@@ -44,6 +44,16 @@ def pose2d(M):
     return float(M[0, 3]), float(M[1, 3]), yaw_of(M)
 
 
+WAIST_ROLL_XYZ = (-0.0039635, 0.0, 0.044)    # waist_roll_joint origin in waist_yaw_link (URDF); yaw/pitch joints at 0
+
+
+def T_pelvis_torso(q):
+    """torso_link in the pelvis frame from the waist joints (G1 29-dof URDF): yaw about z at the pelvis origin,
+    then +44 mm up / -4 mm back, roll about x, pitch about y. q = full (29,) joint vector (12 yaw, 13 roll, 14 pitch)."""
+    qy, qr, qp = float(q[12]), float(q[13]), float(q[14])
+    return T(rpy_to_R(0, 0, qy)) @ T(None, WAIST_ROLL_XYZ) @ T(rpy_to_R(qr, 0, 0)) @ T(rpy_to_R(0, qp, 0))
+
+
 def wrap(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
 

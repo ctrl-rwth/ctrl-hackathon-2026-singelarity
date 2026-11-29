@@ -40,7 +40,8 @@ BOX_TOP_Z = 0.80                    # rim top above the floor (world z = 0 on th
 
 # walk_to states as numbers for plotting (stats/walk/state); prefix match on Action.info["state"]
 WALK_STATE_CODES = (("arrived", 0), ("walking", 1), ("turning", 1), ("final", 2), ("waiting for fix", 3), ("no fix", 4),
-                    ("too close?", 5), ("ABORT", 9))
+                    ("too close?", 5), ("searching", 6), ("looking around", 6.5), ("reacquiring", 7), ("search failed", 8),
+                    ("waiting for waist", 3.5), ("ABORT", 9))
 
 
 def _deferred(fn):

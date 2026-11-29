@@ -31,7 +31,7 @@ def default_blueprint() -> rrb.Blueprint:
                     name="world model",
                 ),
                 rrb.Horizontal(
-                    rrb.TimeSeriesView(name="walk state (0 arrived 1 walk 2 final 3 wait fix 4 no fix 5 near box 9 ABORT)", contents=["stats/walk/state"]),
+                    rrb.TimeSeriesView(name="walk state (0 arrived 1 walk 2 final 3 wait fix 5 near box 6 search 7 reacquire 8 search failed 9 ABORT)", contents=["stats/walk/state"]),
                     rrb.TimeSeriesView(name="fix age (s) / box distance (m) / waypoint", contents=["stats/walk/fix_age", "stats/walk/box_dist", "stats/walk/waypoint"]),
                     rrb.TimeSeriesView(name="velocity: wanted (act/vel) vs sent (loco/sent)", contents=["act/vel", "loco/sent"]),
                     rrb.TimeSeriesView(name="loco status (0 idle 1 sent 2 deadman 3 held 4 rejected) / FSM", contents=["loco/status", "loco/fsm"]),
