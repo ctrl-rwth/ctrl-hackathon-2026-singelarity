@@ -16,3 +16,5 @@ Live 50 Hz closed-loop rollouts of trained PPO neural-network policies (`96D obs
   - **Left:** Untrained random policy — `0` steps (final slab top `+2.2 cm` above rim)
   - **Middle:** `half_press_best.npz` — `753,280` steps, `ep_rew = +46.1` (early press-in, final slab top `+1.2 cm`)
   - **Right:** `dr350_press_best.npz` — `4,012,800` steps, `ep_rew = +229.3` (converged domain-randomized press-in, final slab top `-0.3 cm`)
+
+- **`14_RL_ego_head_pov.mp4`** — Simulated visor-level ego-centric POV camera in MuJoCo 4.0.1 looking down at the Unitree G1's Inspire RH56 hands during a live 50 Hz closed-loop rollout of `dr350_press_best.npz` (`4,012,800` steps). *(Note: this is a simulated MuJoCo camera placed in front of the robot's visor for visualization, not a real hardware RGB feed.)*
