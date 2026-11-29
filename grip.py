@@ -131,16 +131,21 @@ def ramp(player, hands, log, sides, start, goal, seconds, label, gain=None):
         log.add(player.clock, label, hands)
 
 
-def line_knots(palm, checker, side, base, start_point, delta, cfg, args, step=0.01):
+def line_knots(palm, checker, side, base, start_point, delta, cfg, args, step=0.01, fingers_up=None):
     """Arm poses that move the palm point from `start_point` by `delta` (metres, robot frame) in `step` pieces,
     keeping the hand palm down; stops early where the arm cannot follow or would touch the tray."""
     knots, pose = [], base.copy()
     count = max(1, int(np.ceil(np.linalg.norm(delta) / step)))
     for k in range(1, count + 1):
-        q, error, _ = palm.solve(side, start_point + delta * k / count, pose, fingers_up=np.radians(args.fingers_up),
+        q, error, _ = palm.solve(side, start_point + delta * k / count, pose,
+                                 fingers_up=np.radians(args.fingers_up if fingers_up is None else fingers_up),
                                  bank=np.radians(8), heading=np.array([1.0, 0.0]), posture=pose)
         candidate = P.with_arm(pose, q, side)
         if error > 0.01 or not checker.clear_line(pose, candidate, slab=False):
+            why = f"out of reach ({100 * error:.1f} cm off)" if error > 0.01 else \
+                  "would touch " + ", ".join(" / ".join(pair) for pair in sorted(checker.touching(candidate)))
+            print(f"  {side} hand: the straight move stops after {100 * np.linalg.norm(delta) * (k - 1) / count:.0f} of "
+                  f"{100 * np.linalg.norm(delta):.0f} cm: {why}")
             break
         knots.append(candidate)
         pose = candidate
@@ -170,6 +175,10 @@ def parse(argv):
     parser.add_argument("--press", type=float, default=8.0, help="downward force that ends the descent (on the slab), N")
     parser.add_argument("--distance", type=float, default=-0.08, help="metres to move along the tray's depth while gripping; "
                         "negative = towards the robot (pull)")
+    parser.add_argument("--pull-fingers-up", type=float, nargs=2, default=(-10.0, 30.0), metavar=("LOW", "HIGH"),
+                        help="degrees the fingers may point above level while pulling and lifting (the wrist may straighten)")
+    parser.add_argument("--pull-lift", type=float, default=0.0, help="raise the hand this much over the move (metres): a pull "
+                        "that lifts the edge (as people do) also keeps the forearm off the near rail")
     parser.add_argument("--pull-limit", type=float, default=30.0, help="stop the move when the slab holds back this hard, N per hand")
     parser.add_argument("--fingers", type=float, default=0.3, help="grip: pinky..index position, 0 closed .. 1 open")
     parser.add_argument("--thumb-bend", type=float, default=1.0, help="grip: thumb bend, 0 closed .. 1 open")
@@ -255,6 +264,9 @@ def main(argv=None):
     body = g.Body(directory, cfg.face)
     scene = P.TrayScene(directory, cfg, viewer=cfg.viewer and not on_robot)
     checker = P.Checker(scene, cfg)
+    # A strongly bent wrist brings its roll and yaw links within the checker's 8 mm margin; they are two joints apart
+    # and the joint limits keep them from colliding, so (as for neighbours at rest) the pair is ignored here.
+    checker.neighbours |= {tuple(sorted((f"{s}_wrist_roll_link", f"{s}_wrist_yaw_link"))) for s in ("left", "right")}
     layout = P.plan(body, checker, cfg)
     if layout is None:
         raise SystemExit("No clear way to bring the arms over the tray from here (see press.py).")
@@ -383,7 +395,8 @@ def main(argv=None):
         moves, pose = [], player.target.copy()
         for side in sides:                                     # both arms move together: plan them on one pose list
             start = palm.contact(side, pose)[0]
-            knots = line_knots(palm, checker, side, pose, start, direction * abs(args.distance), cfg, args)
+            knots = line_knots(palm, checker, side, pose, start, direction * abs(args.distance) + np.array([0, 0, args.pull_lift]), cfg, args,
+                               fingers_up=args.pull_fingers_up)
             moves.append(knots)
         count = min(len(k) for k in moves)
         if count == 0:
@@ -407,12 +420,15 @@ def main(argv=None):
             return net, net > args.pull_limit * len(sides)
 
         before = {side: palm.contact(side, robot.state()[0])[0] for side in sides}
-        outcome = player.move(path, label="pull" if args.distance < 0 else "push", speed=cfg.press_speed, gain=soft,
+        # the arm's normal stiffness: at the soft press gain (~4.5 N per cm of lag) the hand stays behind its target
+        # until the lag builds the 15-20 N it takes to drag a slab, which can be all of a short pull
+        outcome = player.move(path, label="pull" if args.distance < 0 else "push", speed=cfg.press_speed, gain=None,
                               guard=holding_back, settle=0.3)
         after = {side: palm.contact(side, robot.state()[0])[0] for side in sides}
         depth = np.array([np.cos(yaw), np.sin(yaw)])           # + away from the robot
         result["hand_moved_cm"] = {side: round(100 * float((after[side] - before[side])[:2] @ depth), 1) for side in sides}
-        result["planned_cm"] = round(100 * count * abs(args.distance) / max(1, int(np.ceil(abs(args.distance) / 0.01))), 1)
+        steps_total = max(1, int(np.ceil(np.linalg.norm([args.distance, args.pull_lift]) / 0.01)))
+        result["planned_cm"] = round(100 * count * abs(args.distance) / steps_total, 1)
         result["stopped_by_force"] = outcome == "guard"
         result["peak_holding_back_n"] = round(peak[0], 1)
         log.add(player.clock, "moved", hands)
@@ -426,7 +442,8 @@ def main(argv=None):
         ramp(player, hands, log, sides, goal, OPEN, 1.0, "open", gain=soft)
         lifted = player.target.copy()
         for side in sides:
-            up = line_knots(palm, checker, side, lifted, palm.contact(side, lifted)[0], np.array([0, 0, 0.08]), cfg, args, step=0.02)
+            up = line_knots(palm, checker, side, lifted, palm.contact(side, lifted)[0], np.array([0, 0, 0.08]), cfg, args, step=0.02,
+                            fingers_up=args.pull_fingers_up)
             if up:
                 lifted = up[-1]
         player.move([lifted], label="lift", gain=soft)
