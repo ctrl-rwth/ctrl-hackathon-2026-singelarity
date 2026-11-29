@@ -335,7 +335,25 @@ def main(argv=None):
             moved_in = player.move(forward, label=f"in {side}", speed=cfg.press_speed, gain=soft, guard=pushing_in, settle=0.3)
             result[f"{side}_moved_in_cm"] = round(100 * float((palm.contact(side, robot.state()[0])[0] - start) @ inward_dir), 1)
             result[f"{side}_stopped_moving_in"] = moved_in == "guard"
-        pause("Edge grasp: is the slab's edge in the palm, on the thumb? If yes: Enter to close the fingers.") if edge else None
+        while edge and on_robot:                               # nudge in/out until the operator is happy
+            typed = input("Edge grasp: is the slab's edge in the palm, on the thumb? Enter to close the fingers, a number "
+                          "(cm, e.g. +2 or -1) to move the hand(s) that much further in first, Ctrl-C to go back and stop. ")
+            if not typed.strip():
+                break
+            try:
+                nudge = float(typed.replace(",", ".")) / 100
+            except ValueError:
+                print("Enter, or a number of cm like +2 or -1")
+                continue
+            yaw0 = np.radians(cfg.yaw_deg)
+            inward_dir = np.array([np.cos(yaw0), np.sin(yaw0), 0.0])
+            pose = player.target.copy()
+            for side in sides:
+                knots = line_knots(palm, checker, side, pose, palm.contact(side, pose)[0], inward_dir * nudge, cfg, args, step=0.005)
+                if knots:
+                    pose = knots[-1]
+            player.move([pose], label="nudge", speed=cfg.press_speed, gain=soft)
+            result.setdefault("nudges_cm", []).append(round(100 * nudge, 1))
         for side in (() if edge else sides):
             touch = P.Touch(palm, cfg, side, args.press)
             # the knots were planned from the hover pose: take only this arm from them, so that a hand that is
