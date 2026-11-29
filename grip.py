@@ -376,19 +376,23 @@ def main(argv=None):
             while True:                                        # nudge, grip; on 'r' reopen and nudge again
                 while edge and on_robot:                               # nudge in/out until the operator is happy
                     typed = input("Edge grasp: is the slab's edge in the palm, on the thumb? Enter to close the fingers, a number "
-                                  "(cm, e.g. +2 or -1) to move the hand(s) that much further in first, Ctrl-C to go back and stop. ")
+                                  "(cm, e.g. +2 or -1) to move the hand(s) that much further in first, h-3 / h+1 to lower / raise, Ctrl-C to go back and stop. ")
                     if not typed.strip():
                         break
+                    vertical = typed.strip().lower().startswith("h")         # h-3: lower 3 cm, h+1: raise 1 cm
                     try:
-                        nudge = float(typed.replace(",", ".")) / 100
+                        nudge = float(typed.strip().lstrip("hH").replace(",", ".")) / 100
                     except ValueError:
-                        print("Enter, or a number of cm like +2 or -1")
+                        print("Enter, a number of cm like +2 or -1 (in/out), or h-3 / h+1 (lower/raise)")
                         continue
                     yaw0 = np.radians(cfg.yaw_deg)
                     inward_dir = np.array([np.cos(yaw0), np.sin(yaw0), 0.0])
                     pose = player.target.copy()
                     for side in sides:
-                        knots = line_knots(palm, checker, side, pose, palm.contact(side, pose)[0], inward_dir * nudge, cfg, args, step=0.005,
+                        step_vec = np.array([0.0, 0.0, nudge]) if vertical else inward_dir * nudge
+                        if vertical:
+                            result.setdefault("height_nudges_cm", []).append(round(100 * nudge, 1))
+                        knots = line_knots(palm, checker, side, pose, palm.contact(side, pose)[0], step_vec, cfg, args, step=0.005,
                                            trays=not result.get("height_nudges_cm"))
                         if knots:
                             pose = knots[-1]
