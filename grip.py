@@ -131,6 +131,52 @@ def ramp(player, hands, log, sides, start, goal, seconds, label, gain=None):
         log.add(player.clock, label, hands)
 
 
+class SteerDone(Exception):
+    """The operator finished a steered press: go back the way the arm came."""
+
+
+def steer(player, palm, checker, hands, log, side, cfg, args, soft, robot, result):
+    """Operator-steered press: the fist is moved in small steps; moving down into the slab is the press, at the arm's
+    normal stiffness, stopping when the force passes --steer-force."""
+    yaw = np.radians(cfg.yaw_deg)
+    inward = np.array([np.cos(yaw), np.sin(yaw), 0.0])
+    left = np.array([-np.sin(yaw), np.cos(yaw), 0.0])
+    ramp(player, hands, log, [side], OPEN, np.zeros(6), 1.0, "fist", gain=soft)
+    presses = result.setdefault("steer", [])
+    while True:
+        typed = input(f"Steer the {side} fist: +2 / -1 = in / out (cm), l+3 / l-3 = along (+ = robot's left), h-3 / h+1 = "
+                      f"down / up (down into the slab presses, stops at {args.steer_force:.0f} N). Enter = done, go back. ").strip().lower()
+        if not typed:
+            raise SteerDone()
+        axis = {"l": left, "h": np.array([0.0, 0.0, 1.0])}.get(typed[0], inward)
+        try:
+            cm = float(typed.lstrip("lh").replace(",", "."))
+        except ValueError:
+            print("e.g. +2, -1, l+3, h-3, or Enter")
+            continue
+        pose = player.target.copy()
+        knots = line_knots(palm, checker, side, pose, palm.contact(side, pose)[0], axis * cm / 100, cfg, args, step=0.005, trays=False)
+        if not knots:
+            continue
+        zero, peak = [], [0.0]
+
+        def pressing(q, q_des, kp):
+            f = -palm.push_force(side, q, (kp * (q_des - q))[g.SIDES[side]], np.array([0.0, 0.0, -1.0]))
+            if len(zero) < 10:
+                zero.append(f)
+                return 0.0, False
+            net = f - float(np.median(zero))
+            peak[0] = max(peak[0], net)
+            return net, net > args.steer_force
+        down = typed.startswith("h") and cm < 0
+        outcome = player.move(knots, label="steer press" if down else "steer", speed=cfg.press_speed, gain=None,
+                              guard=pressing if down else None, settle=0.3)
+        if down:
+            player.hold(args.steer_hold, label="steer hold")
+            print(f"  pressed: up to {peak[0]:.0f} N" + (" (force limit: stopped there)" if outcome == "guard" else ""))
+            presses.append({"cm": cm, "peak_n": round(peak[0], 1), "stopped_by_force": outcome == "guard"})
+
+
 def line_knots(palm, checker, side, base, start_point, delta, cfg, args, step=0.01, fingers_up=None, trays=True):
     """Arm poses that move the palm point from `start_point` by `delta` (metres, robot frame) in `step` pieces,
     keeping the hand palm down; stops early where the arm cannot follow or would touch the tray."""
@@ -184,6 +230,9 @@ def parse(argv):
                         help="degrees the fingers may point above level while pulling and lifting (the wrist may straighten)")
     parser.add_argument("--pull-lift", type=float, default=0.0, help="raise the hand this much over the move (metres): a pull "
                         "that lifts the edge (as people do) also keeps the forearm off the near rail")
+    parser.add_argument("--steer", action="store_true", help="run: operator-steered press with a fist (nudges; down presses)")
+    parser.add_argument("--steer-force", type=float, default=40.0, help="steer: a downward move stops at this force, N")
+    parser.add_argument("--steer-hold", type=float, default=1.0, help="steer: seconds to keep pressing after a downward move")
     parser.add_argument("--pull-limit", type=float, default=30.0, help="stop the move when the slab holds back this hard, N per hand")
     parser.add_argument("--fingers", type=float, default=0.3, help="grip: pinky..index position, 0 closed .. 1 open")
     parser.add_argument("--thumb-bend", type=float, default=1.0, help="grip: thumb bend, 0 closed .. 1 open")
@@ -330,6 +379,8 @@ def main(argv=None):
         log.add(player.clock, "hover", hands)
         pause("Hand(s) over the tray, palm down, fingers open. " + ("Slab in place for the edge grasp? Step back." if edge else
               "Place the slab under the hand(s) now, then step back."))
+        if args.steer:
+            steer(player, palm, checker, hands, log, sides[0], cfg, args, soft, robot, result)
         for side in (sides if edge else ()):
             touch = P.Touch(palm, cfg, side, 10.0)               # only a guard: nothing should be met on the way down
             knots = [P.with_arm(player.target, k, side) for k in downs[side]]
@@ -502,6 +553,8 @@ def main(argv=None):
         back = checker.route(lifted, hover, slab=False)
         if back is not None:
             player.move(back, label="back to hover")
+    except SteerDone:
+        print("Steered press done: opening the fingers, then going back the way the arm came.")
     except (g.Abort, KeyboardInterrupt) as stop:
         problem = str(stop) or "stopped from the keyboard"
         print(f"\nSTOPPED: {problem}\nOpening the fingers, then going back the way the arms came.")
